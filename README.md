@@ -18,7 +18,8 @@ Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a 
 | **Scorte: "finisce tra X giorni"** | Pezzi venduti negli ultimi 30 giorni su sito + Amazon, ritmo giornaliero e giorni di scorta rimasti (anche per FBA). Classifica dei più venduti. |
 | **Buy Box e altri venditori** | Controlla ogni giorno chi vince la Buy Box sui tuoi ASIN e se altri venditori si sono agganciati alle tue schede. |
 | **Guadagno per canale** | Commissioni Amazon stimate per ogni prodotto, netto Amazon contro netto sito e "prezzo sito a pari guadagno": il prezzo più basso a cui vendere sul sito guadagnando come su Amazon. |
-| **Utile vero** | Scrivi il prezzo di acquisto di ogni SKU direttamente nella tabella: utile e margine su Amazon e sul sito, utile stimato degli ultimi 30 giorni, avviso per i prodotti venduti in perdita. |
+| **Utile vero** | Costi di acquisto senza IVA, per SKU oppure come **composizione di articoli base** (`2x T40X30 + 1x PINZA`): kit e confezioni usano i costi dei singoli. Utile e margine senza IVA su Amazon e sul sito, utile degli ultimi 30 giorni, avviso per i prodotti in perdita. Il filtro `ssfa_composizione_proposta` può proporre le composizioni leggendo il titolo. |
+| **Quantità a mano** | Nella scheda Controlli scrivi la quantità e premi «Aggiorna»: cambia subito su Amazon (offerte spedite da te) e sul sito, senza aprire i prodotti uno per uno. |
 | **Problemi delle schede** | Errori che Amazon segnala sulle tue offerte attive, raggruppati per tipo con spiegazione in parole semplici. Titoli con parole ripetute correggibili con un clic (verifica di Amazon prima dell'invio). Ogni tipo di errore si può ignorare. |
 | **Filtri** | Nella scheda Controlli: per canale (spediti da te / FBA) e per categoria del sito; scorte divise tra venditore e FBA. |
 | **Email di avviso** | I controlli girano ogni mattina; ricevi un'email solo quando c'è qualcosa di nuovo (scorta in esaurimento, Buy Box persa, nuovo venditore, nuovo errore). |
@@ -67,6 +68,7 @@ Un esempio completo è in [`examples/profilo-esempio.php`](examples/profilo-esem
 | `ssfa_aplus_righe` / `ssfa_aplus_valori` | Righe e valori della tabella di confronto |
 | `ssfa_aplus_chiave_confronto` | Come scegliere i prodotti "simili" per la tabella |
 | `ssfa_aplus_locale` | Lingua del documento A+ (predefinito `it-IT`) |
+| `ssfa_composizione_proposta` | Composizione in articoli base proposta per uno SKU partendo dal titolo |
 | `ssfa_monitorati` | Quali SKU/ASIN controllare per Buy Box ed errori nelle email (predefinito: quelli presenti anche sul sito) |
 
 ## Come lavora (in breve)

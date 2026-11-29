@@ -113,4 +113,52 @@ class SSFA_Stock {
 		);
 		return $ok;
 	}
+
+	/**
+	 * Imposta a mano la quantità su Amazon (offerte spedite dal venditore) e allinea il sito.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function imposta( $sku, $qty ) {
+		$l = get_option( 'ssfa_listings', array() )[ $sku ] ?? null;
+		if ( ! $l ) {
+			return new WP_Error( 'ssfa_qta', 'SKU non trovato.' );
+		}
+		if ( 0 === stripos( (string) $l['channel'], 'AMAZON' ) ) {
+			return new WP_Error( 'ssfa_qta', 'Offerta FBA: la quantità la decide il magazzino Amazon (invia una spedizione da Seller Central).' );
+		}
+		$tipo = $l['product_type'] ?? '';
+		if ( ! $tipo ) {
+			$tipo = SSFA_Sync::fetch_product_type( $sku );
+			if ( is_wp_error( $tipo ) ) {
+				return $tipo;
+			}
+		}
+		$qty = max( 0, (int) $qty );
+		$res = SSFA_API::patch_quantity( $sku, $tipo, $qty );
+		if ( is_wp_error( $res ) || 200 !== $res['code'] || 'ACCEPTED' !== ( $res['body']['status'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_qta', SSFA_API::error_text( $res ) );
+		}
+		$elenco                        = get_option( 'ssfa_listings', array() );
+		$prima                         = $elenco[ $sku ]['qty'];
+		$elenco[ $sku ]['qty']          = (string) $qty;
+		$elenco[ $sku ]['product_type'] = $tipo;
+		update_option( 'ssfa_listings', $elenco, false );
+		$pid = wc_get_product_id_by_sku( $sku );
+		$p   = $pid ? wc_get_product( $pid ) : null;
+		if ( $p && ! empty( ssfa_settings()['stock_sync'] ) && 'off' !== SSFA_Sync::mode_for( $p ) ) {
+			$p->set_manage_stock( true );
+			$p->set_stock_quantity( $qty );
+			$p->save();
+		}
+		SSFA_Sync::log(
+			array(
+				'sku'    => $sku,
+				'pid'    => (int) $pid,
+				'dir'    => 'Quantità a mano → Amazon',
+				'result' => 'Quantità ' . $prima . ' → ' . $qty . ( $p ? ' (anche sul sito)' : '' ),
+			)
+		);
+		return true;
+	}
 }

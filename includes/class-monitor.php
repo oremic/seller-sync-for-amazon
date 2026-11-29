@@ -584,31 +584,141 @@ class SSFA_Monitor {
 		return $out;
 	}
 
-	/** Prezzi di acquisto per SKU (IVA esclusa o inclusa, come preferisci: basta essere coerenti). */
+	/*
+	 * Costi di acquisto, SEMPRE SENZA IVA (come nella fattura del fornitore): l'IVA sugli acquisti
+	 * si recupera, quindi il guadagno vero si calcola senza IVA su tutto.
+	 *
+	 * Ogni SKU ha un costo diretto ("12.50") oppure una composizione di articoli base
+	 * ("2x T40x30 + 1x PINZA"): così kit e confezioni da più pezzi usano i costi dei singoli.
+	 */
+
+	/** Articoli base: codice => array( nome, costo senza IVA ). */
+	public static function articoli() {
+		return (array) get_option( 'ssfa_articoli', array() );
+	}
+
+	public static function salva_articoli( $righe ) {
+		$out = array();
+		foreach ( (array) $righe as $r ) {
+			$cod = strtoupper( preg_replace( '/[^A-Za-z0-9_.\-]/', '', (string) ( $r['codice'] ?? '' ) ) );
+			if ( '' === $cod ) {
+				continue;
+			}
+			$c           = trim( str_replace( ',', '.', (string) ( $r['costo'] ?? '' ) ) );
+			$out[ $cod ] = array(
+				'nome'  => sanitize_text_field( (string) ( $r['nome'] ?? '' ) ),
+				'costo' => '' === $c ? null : round( max( 0, (float) $c ), 2 ),
+			);
+		}
+		ksort( $out, SORT_NATURAL );
+		update_option( 'ssfa_articoli', $out, false );
+	}
+
+	/** Costo o composizione scritti per ogni SKU: sku => testo. */
 	public static function costi() {
 		return (array) get_option( 'ssfa_costi', array() );
 	}
 
-	public static function salva_costo( $sku, $costo ) {
-		$c = self::costi();
-		if ( null === $costo ) {
+	public static function salva_costo( $sku, $testo ) {
+		$c     = self::costi();
+		$testo = trim( (string) $testo );
+		if ( '' === $testo ) {
 			unset( $c[ $sku ] );
 		} else {
-			$c[ $sku ] = round( max( 0, (float) $costo ), 2 );
+			$c[ $sku ] = $testo;
 		}
 		update_option( 'ssfa_costi', $c, false );
 	}
 
+	/** Legge "2x T40x30 + 1x PINZA" (anche "2 * T40x30, PINZA"). Restituisce codice => quantità. */
+	public static function composizione( $testo ) {
+		$out = array();
+		foreach ( preg_split( '/\s*[+,;]\s*/', trim( (string) $testo ) ) as $p ) {
+			if ( '' === $p ) {
+				continue;
+			}
+			if ( preg_match( '/^(\d+)\s*[x×*]\s*(.+)$/iu', $p, $m ) ) {
+				$q   = (int) $m[1];
+				$cod = $m[2];
+			} else {
+				$q   = 1;
+				$cod = $p;
+			}
+			$cod         = strtoupper( trim( $cod ) );
+			$out[ $cod ] = ( $out[ $cod ] ?? 0 ) + $q;
+		}
+		return $out;
+	}
+
 	/**
-	 * Guadagno per canale: netto Amazon (prezzo - commissioni) e netto sito (prezzo - costo pagamenti);
-	 * con il prezzo di acquisto anche l'utile vero, il margine e l'utile degli ultimi 30 giorni.
-	 * «pari» = prezzo sito che dà lo stesso guadagno di Amazon.
+	 * Costo senza IVA di uno SKU: array( costo|null, testo, codici mancanti ).
+	 */
+	public static function costo_di( $sku ) {
+		$t = trim( (string) ( self::costi()[ $sku ] ?? '' ) );
+		if ( '' === $t ) {
+			return array( null, '', array() );
+		}
+		$num = str_replace( ',', '.', $t );
+		if ( is_numeric( $num ) ) {
+			return array( (float) $num, $t, array() );
+		}
+		$art      = self::articoli();
+		$tot      = 0.0;
+		$mancanti = array();
+		foreach ( self::composizione( $t ) as $cod => $q ) {
+			if ( ! isset( $art[ $cod ] ) || null === $art[ $cod ]['costo'] ) {
+				$mancanti[] = $cod;
+				continue;
+			}
+			$tot += $q * (float) $art[ $cod ]['costo'];
+		}
+		return array( $mancanti ? null : $tot, $t, $mancanti );
+	}
+
+	/** Composizione proposta per gli SKU senza costo (dal profilo del negozio, filtro ssfa_composizione_proposta). */
+	public static function proponi_composizioni() {
+		$c     = self::costi();
+		$art   = self::articoli();
+		$nuove = 0;
+		foreach ( self::attive() as $sku => $l ) {
+			if ( isset( $c[ $sku ] ) ) {
+				continue;
+			}
+			$prop = (array) apply_filters( 'ssfa_composizione_proposta', array(), $l['title'], $sku );
+			if ( ! $prop ) {
+				continue;
+			}
+			$parti = array();
+			foreach ( $prop as $cod => $x ) {
+				$cod = strtoupper( $cod );
+				if ( ! isset( $art[ $cod ] ) ) {
+					$art[ $cod ] = array(
+						'nome'  => (string) ( $x['nome'] ?? $cod ),
+						'costo' => null,
+					);
+				}
+				$parti[] = (int) ( $x['q'] ?? 1 ) . 'x ' . $cod;
+			}
+			$c[ $sku ] = implode( ' + ', $parti );
+			++$nuove;
+		}
+		ksort( $art, SORT_NATURAL );
+		update_option( 'ssfa_articoli', $art, false );
+		update_option( 'ssfa_costi', $c, false );
+		return $nuove;
+	}
+
+	/**
+	 * Guadagno per canale, tutto SENZA IVA:
+	 * ricavo Amazon = prezzo / (1 + IVA) − commissioni; ricavo sito = prezzo / (1 + IVA) − costo pagamenti.
+	 * Utile = ricavo − costo di acquisto. «pari» = prezzo sito (IVA inclusa) che dà lo stesso ricavo di Amazon.
 	 */
 	public static function guadagni() {
-		$st    = self::stato();
-		$pct   = (float) ssfa_settings()['site_fee_pct'] / 100;
-		$costi = self::costi();
-		$out   = array();
+		$st  = self::stato();
+		$s   = ssfa_settings();
+		$pct = (float) $s['site_fee_pct'] / 100;
+		$iva = 1 + (float) $s['iva_pct'] / 100;
+		$out = array();
 		foreach ( self::attive() as $sku => $l ) {
 			if ( ! isset( $st['commissioni'][ $sku ] ) ) {
 				continue;
@@ -616,12 +726,13 @@ class SSFA_Monitor {
 			$pid        = wc_get_product_id_by_sku( $sku );
 			$p          = $pid ? wc_get_product( $pid ) : null;
 			$sito       = $p && '' !== $p->get_price() ? (float) $p->get_price() : null;
-			$netto      = (float) $l['price'] - $st['commissioni'][ $sku ];
-			$netto_sito = null === $sito ? null : $sito * ( 1 - $pct );
-			$costo      = isset( $costi[ $sku ] ) ? (float) $costi[ $sku ] : null;
-			$v          = $st['vendite'][ $sku ] ?? array();
-			$out[]      = array(
+			$netto      = (float) $l['price'] / $iva - $st['commissioni'][ $sku ];
+			$netto_sito = null === $sito ? null : $sito / $iva - $sito * $pct;
+			list( $costo, $testo, $mancanti ) = self::costo_di( $sku );
+			$v     = $st['vendite'][ $sku ] ?? array();
+			$out[] = array(
 				'sku'         => $sku,
+				'asin'        => $l['asin'],
 				'titolo'      => $l['title'],
 				'fba'         => 0 === stripos( (string) $l['channel'], 'AMAZON' ),
 				'prezzo_amz'  => (float) $l['price'],
@@ -629,15 +740,17 @@ class SSFA_Monitor {
 				'netto_amz'   => $netto,
 				'prezzo_sito' => $sito,
 				'netto_sito'  => $netto_sito,
-				'pari'        => $pct < 1 ? $netto / ( 1 - $pct ) : null,
+				'pari'        => ( 1 / $iva - $pct ) > 0 ? $netto / ( 1 / $iva - $pct ) : null,
 				'costo'       => $costo,
+				'costo_testo' => $testo,
+				'mancanti'    => $mancanti,
 				'utile_amz'   => null === $costo ? null : $netto - $costo,
 				'utile_sito'  => null === $costo || null === $netto_sito ? null : $netto_sito - $costo,
-				'margine_amz' => null === $costo || $l['price'] <= 0 ? null : ( $netto - $costo ) / (float) $l['price'] * 100,
+				'margine_amz' => null === $costo || $l['price'] <= 0 ? null : ( $netto - $costo ) / ( (float) $l['price'] / $iva ) * 100,
 				'utile_30'    => null === $costo ? null : (int) ( $v['amz'] ?? 0 ) * ( $netto - $costo ) + ( null === $netto_sito ? 0 : (int) ( $v['sito'] ?? 0 ) * ( $netto_sito - $costo ) ),
 			);
 		}
-		usort( $out, fn( $a, $b ) => ( $b['utile_30'] ?? -INF ) <=> ( $a['utile_30'] ?? -INF ) ?: ( $b['netto_sito'] ?? 0 ) - $b['netto_amz'] <=> ( $a['netto_sito'] ?? 0 ) - $a['netto_amz'] );
+		usort( $out, fn( $a, $b ) => ( $b['utile_30'] ?? -INF ) <=> ( $a['utile_30'] ?? -INF ) ?: strcmp( $a['sku'], $b['sku'] ) );
 		return $out;
 	}
 
@@ -670,39 +783,54 @@ class SSFA_Monitor {
 
 	/** Avvisi attuali: chiave => testo. */
 	public static function avvisi() {
-		$s   = ssfa_settings();
-		$st  = self::stato();
-		$out = array();
+		$s      = ssfa_settings();
+		$st     = self::stato();
+		$out    = array();
+		$asin_di = array();
+		$titoli  = array();
+		foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+			$asin_di[ $sku ]     = $l['asin'];
+			$titoli[ $l['asin'] ] = $l['title'];
+		}
+		$voce = fn( $tipo, $sku, $asin, $titolo, $dett, $extra = array() ) => array(
+			'tipo'      => $tipo,
+			'sku'       => $sku,
+			'asin'      => $asin,
+			'titolo'    => $titolo,
+			'dettaglio' => $dett,
+			'testo'     => $titolo . ' (' . ( $sku ? $sku : $asin ) . '): ' . $dett,
+		) + $extra;
 		foreach ( self::scorte() as $r ) {
+			$ex = array(
+				'scorta' => $r['scorta'],
+				'fba'    => $r['fba'],
+			);
 			if ( null !== $r['scorta'] && 0 === $r['scorta'] && $r['venduti'] > 0 ) {
-				$out[ 'esaurito:' . $r['sku'] ] = sprintf( 'ESAURITO: %s (%s), venduti %d pezzi in 30 giorni.', $r['titolo'], $r['sku'], $r['venduti'] );
+				$out[ 'esaurito:' . $r['sku'] ] = $voce( 'esaurito', $r['sku'], $asin_di[ $r['sku'] ] ?? '', $r['titolo'], sprintf( 'esaurito, venduti %d pezzi in 30 giorni.', $r['venduti'] ), $ex );
 			} elseif ( null !== $r['giorni'] && $r['giorni'] < (int) $s['alert_days'] ) {
-				$out[ 'scorta:' . $r['sku'] ] = sprintf( 'Scorta bassa: %s (%s), %d pezzi, finisce tra circa %d giorni.', $r['titolo'], $r['sku'], $r['scorta'], $r['giorni'] );
+				$out[ 'scorta:' . $r['sku'] ] = $voce( 'scorta', $r['sku'], $asin_di[ $r['sku'] ] ?? '', $r['titolo'], sprintf( '%d pezzi, finisce tra circa %d giorni (%s al giorno).', $r['scorta'], $r['giorni'], number_format_i18n( $r['giorno'], 1 ) ), $ex );
 			}
 		}
 		foreach ( self::in_perdita() as $g ) {
-			$out[ 'perdita:' . $g['sku'] ] = sprintf( 'In perdita su Amazon: %s (%s), venduto a %s € ti restano %s € dopo commissioni e acquisto.', $g['titolo'], $g['sku'], number_format_i18n( $g['prezzo_amz'], 2 ), number_format_i18n( $g['utile_amz'], 2 ) );
-		}
-		$titoli = array();
-		foreach ( get_option( 'ssfa_listings', array() ) as $l ) {
-			$titoli[ $l['asin'] ] = $l['title'];
+			$out[ 'perdita:' . $g['sku'] ] = $voce( 'perdita', $g['sku'], $asin_di[ $g['sku'] ] ?? '', $g['titolo'], sprintf( 'venduto a %s € (IVA incl.) ti restano %s € dopo IVA, commissioni e acquisto.', number_format_i18n( $g['prezzo_amz'], 2 ), number_format_i18n( $g['utile_amz'], 2 ) ) );
 		}
 		$mon = self::monitorati();
 		foreach ( $st['offerte'] as $asin => $o ) {
 			if ( empty( $mon['asin'][ $asin ] ) ) {
 				continue;
 			}
+			$sku = (string) array_search( $asin, $asin_di, true );
 			if ( 'altro' === $o['bb'] ) {
-				$out[ 'bb:' . $asin ] = sprintf( 'Buy Box persa: %s (%s), la vince un altro venditore a %s €.', $titoli[ $asin ] ?? '', $asin, number_format_i18n( (float) $o['bb_prezzo'], 2 ) );
+				$out[ 'bb:' . $asin ] = $voce( 'bb', $sku, $asin, $titoli[ $asin ] ?? '', sprintf( 'la Buy Box la vince un altro venditore a %s €.', number_format_i18n( (float) $o['bb_prezzo'], 2 ) ) );
 			} elseif ( $o['altri'] > 0 ) {
-				$out[ 'venditori:' . $asin ] = sprintf( 'Altri venditori sul tuo prodotto: %s (%s), %d offerte, la più bassa %s €.', $titoli[ $asin ] ?? '', $asin, $o['altri'], number_format_i18n( (float) $o['min_altri'], 2 ) );
+				$out[ 'venditori:' . $asin ] = $voce( 'venditori', $sku, $asin, $titoli[ $asin ] ?? '', sprintf( '%d altre offerte, la più bassa %s €.', $o['altri'], number_format_i18n( (float) $o['min_altri'], 2 ) ) );
 			}
 		}
 		foreach ( $st['problemi'] as $sku => $pr ) {
 			if ( empty( $mon['sku'][ $sku ] ) ) {
 				continue;
 			}
-			$out[ 'err:' . $sku . ':' . md5( implode( '|', $pr['errori'] ) ) ] = sprintf( 'Problema scheda: %s (%s): %s', $pr['titolo'], $sku, implode( ' / ', $pr['errori'] ) );
+			$out[ 'err:' . $sku . ':' . md5( implode( '|', $pr['errori'] ) ) ] = $voce( 'err', $sku, $asin_di[ $sku ] ?? '', $pr['titolo'], implode( ' / ', $pr['errori'] ) );
 		}
 		return $out;
 	}
@@ -716,10 +844,12 @@ class SSFA_Monitor {
 		if ( ! $nuovi || empty( $s['alerts_on'] ) || ! is_email( $s['alert_email'] ) ) {
 			return 0;
 		}
-		$testo  = "Novità dai controlli Amazon di " . get_bloginfo( 'name' ) . ":\n\n• " . implode( "\n• ", $nuovi ) . "\n";
+		$nomi   = array( 'esaurito' => 'ESAURITO', 'scorta' => 'Scorta bassa', 'perdita' => 'In perdita', 'bb' => 'Buy Box persa', 'venditori' => 'Altri venditori', 'err' => 'Errore scheda' );
+		$riga   = fn( $a ) => ( $nomi[ $a['tipo'] ] ?? '' ) . ': ' . $a['testo'];
+		$testo  = "Novità dai controlli Amazon di " . get_bloginfo( 'name' ) . ":\n\n• " . implode( "\n• ", array_map( $riga, $nuovi ) ) . "\n";
 		$altri  = array_diff_key( $avvisi, $nuovi );
 		if ( $altri ) {
-			$testo .= "\nGià segnalati e ancora aperti:\n• " . implode( "\n• ", $altri ) . "\n";
+			$testo .= "\nGià segnalati e ancora aperti:\n• " . implode( "\n• ", array_map( $riga, $altri ) ) . "\n";
 		}
 		$testo .= "\nDettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli' ) . "\n";
 		wp_mail( $s['alert_email'], sprintf( '[%s] Amazon: %d novità', get_bloginfo( 'name' ), count( $nuovi ) ), $testo );
