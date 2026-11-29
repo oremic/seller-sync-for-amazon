@@ -28,6 +28,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_articoli', array( __CLASS__, 'ajax_articoli' ) );
 		add_action( 'wp_ajax_ssfa_proponi', array( __CLASS__, 'ajax_proponi' ) );
 		add_action( 'wp_ajax_ssfa_logistica', array( __CLASS__, 'ajax_logistica' ) );
+		add_action( 'wp_ajax_ssfa_prezzo', array( __CLASS__, 'ajax_prezzo' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -768,7 +769,7 @@ class SSFA_Admin {
 			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
 			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
 			printf( '<p style="font-size:14px">Prodotti con costo: <strong>%d</strong> di %d. Utile stimato ultimi 30 giorni: <strong style="color:%s">%s</strong></p>', $con, count( $g ), $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
-			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Margine Amazon %</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Margine Amazon %</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th><th style="width:220px">Nuovo prezzo Amazon<br><small>prezzo (46,90) o margine (45%)</small></th></tr></thead><tbody>';
 			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
 			foreach ( $g as $r ) {
 				$sotto = null !== $r['costo'] && ! is_numeric( str_replace( ',', '.', $r['costo_testo'] ) ) ? '= ' . self::money( $r['costo'] ) : '';
@@ -777,7 +778,7 @@ class SSFA_Admin {
 				}
 				echo '<tr data-sku="' . esc_attr( $r['sku'] ) . '">' . self::celle_id( $r['asin'], $r['sku'], $r['fba'] ); // phpcs:ignore
 				printf(
-					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td></tr>',
+					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td class="ssfa-prezzo"><input type="text" placeholder="46,90 o 45%%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div></td></tr>',
 					esc_html( mb_strimwidth( $r['titolo'], 0, 55, '…' ) ),
 					esc_attr( $r['costo_testo'] ),
 					$sotto, // phpcs:ignore
@@ -1176,6 +1177,28 @@ class SSFA_Admin {
 		}
 		update_option( 'ssfa_settings', $s, false );
 		wp_send_json_success( 'Salvato.' );
+	}
+
+	/** Nuovo prezzo Amazon: op=calcola (simulazione) oppure op=applica. */
+	public static function ajax_prezzo() {
+		self::ajax_guard();
+		@set_time_limit( 60 ); // phpcs:ignore
+		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		if ( 'applica' === ( $_POST['op'] ?? '' ) ) {
+			$r = SSFA_Monitor::applica_prezzo( $sku, (float) ( $_POST['prezzo'] ?? 0 ) );
+			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( array( 'msg' => $r ) );
+		}
+		$r = SSFA_Monitor::simula_prezzo( $sku, sanitize_text_field( wp_unslash( $_POST['richiesta'] ?? '' ) ) );
+		if ( is_wp_error( $r ) ) {
+			wp_send_json_error( $r->get_error_message() );
+		}
+		$eur = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
+		wp_send_json_success(
+			array(
+				'prezzo' => $r['prezzo'],
+				'msg'    => sprintf( '%s → commissioni %s', $eur( $r['prezzo'] ), $eur( $r['commissioni'] ) ) . ( null === $r['utile'] ? '' : sprintf( ', utile %s (%s%%)', $eur( $r['utile'] ), number_format_i18n( $r['margine'], 1 ) ) ),
+			)
+		);
 	}
 
 	public static function ajax_proponi() {

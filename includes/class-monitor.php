@@ -769,6 +769,166 @@ class SSFA_Monitor {
 		return $out;
 	}
 
+	/* ---------- Nuovo prezzo Amazon: da prezzo o da margine % ---------- */
+
+	/** Commissioni Amazon stimate per uno SKU a un certo prezzo (IVA inclusa). */
+	public static function commissione_a( $sku, $prezzo, $fba ) {
+		$s = ssfa_settings();
+		$r = SSFA_API::request(
+			'POST',
+			'/products/fees/v0/listings/' . rawurlencode( $sku ) . '/feesEstimate',
+			array(),
+			array(
+				'FeesEstimateRequest' => array(
+					'MarketplaceId'       => $s['marketplace_id'],
+					'IsAmazonFulfilled'   => $fba,
+					'Identifier'          => 'ssfa-' . md5( $sku . $prezzo ),
+					'PriceToEstimateFees' => array(
+						'ListingPrice' => array(
+							'CurrencyCode' => 'EUR',
+							'Amount'       => round( $prezzo, 2 ),
+						),
+					),
+				),
+			)
+		);
+		$res = is_wp_error( $r ) ? array() : ( $r['body']['payload']['FeesEstimateResult'] ?? array() );
+		if ( 'Success' !== ( $res['Status'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_comm', 'Commissioni non calcolabili: ' . SSFA_API::error_text( $r ) );
+		}
+		return (float) ( $res['FeesEstimate']['TotalFeesEstimate']['Amount'] ?? 0 );
+	}
+
+	/**
+	 * Simula un nuovo prezzo Amazon. $richiesta = "46,90" (prezzo IVA inclusa) oppure "45%" (margine voluto).
+	 * Per il margine cerca il prezzo con le commissioni vere di Amazon (poche chiamate, metodo delle secanti).
+	 *
+	 * @return array|WP_Error prezzo, commissioni, utile, margine
+	 */
+	public static function simula_prezzo( $sku, $richiesta ) {
+		$g = null;
+		foreach ( self::guadagni() as $r ) {
+			if ( $r['sku'] === $sku ) {
+				$g = $r;
+			}
+		}
+		if ( ! $g ) {
+			return new WP_Error( 'ssfa_prezzo', 'Prodotto non trovato tra le offerte attive con commissioni (esegui prima i controlli).' );
+		}
+		$s     = ssfa_settings();
+		$iva   = 1 + (float) $s['iva_pct'] / 100;
+		$costo = (float) $g['costo'];
+		$log   = (float) $g['log_amz'];
+		$calc  = function ( $p ) use ( $sku, $g, $iva, $costo, $log ) {
+			$c = self::commissione_a( $sku, $p, $g['fba'] );
+			if ( is_wp_error( $c ) ) {
+				return $c;
+			}
+			$utile = $p / $iva - $c - $costo - $log;
+			return array(
+				'prezzo'      => round( $p, 2 ),
+				'commissioni' => $c,
+				'utile'       => null === $g['costo'] ? null : $utile,
+				'margine'     => null === $g['costo'] ? null : $utile / ( $p / $iva ) * 100,
+			);
+		};
+		$richiesta = trim( str_replace( ',', '.', (string) $richiesta ) );
+		if ( '%' === substr( $richiesta, -1 ) ) {
+			if ( null === $g['costo'] ) {
+				return new WP_Error( 'ssfa_prezzo', 'Per calcolare il prezzo da un margine scrivi prima il costo del prodotto.' );
+			}
+			$m = (float) rtrim( $richiesta, '%' ) / 100;
+			if ( $m <= -1 || $m >= 0.9 ) {
+				return new WP_Error( 'ssfa_prezzo', 'Margine non valido (usa un valore tra 0% e 89%).' );
+			}
+			// Cerca P tale che utile(P) = m × P / IVA.
+			$scarto = function ( $x ) use ( $m, $iva ) {
+				return $x['utile'] - $m * $x['prezzo'] / $iva;
+			};
+			$p0 = $g['prezzo_amz'];
+			$a  = $calc( $p0 );
+			if ( is_wp_error( $a ) ) {
+				return $a;
+			}
+			$p1 = $p0 * 1.15;
+			for ( $i = 0; $i < 5; $i++ ) {
+				usleep( 1100000 ); // limite Amazon: 1 richiesta al secondo
+				$b = $calc( $p1 );
+				if ( is_wp_error( $b ) ) {
+					return $b;
+				}
+				$fa = $scarto( $a );
+				$fb = $scarto( $b );
+				if ( abs( $fb ) < 0.01 || abs( $fb - $fa ) < 1e-9 ) {
+					break;
+				}
+				$p2 = $p1 - $fb * ( $p1 - $p0 ) / ( $fb - $fa );
+				$p0 = $p1;
+				$a  = $b;
+				$p1 = max( 0.5, $p2 );
+			}
+			// Arrotonda al centesimo superiore e ricalcola con le commissioni esatte.
+			usleep( 1100000 );
+			return $calc( ceil( $b['prezzo'] * 100 - 0.0001 ) / 100 );
+		}
+		$p = (float) $richiesta;
+		if ( $p <= 0 ) {
+			return new WP_Error( 'ssfa_prezzo', 'Scrivi un prezzo (es. 46,90) oppure un margine (es. 45%).' );
+		}
+		return $calc( $p );
+	}
+
+	/** Applica il nuovo prezzo su Amazon (e sul sito, se per quel prodotto comanda Amazon). */
+	public static function applica_prezzo( $sku, $prezzo ) {
+		$prezzo = round( (float) $prezzo, 2 );
+		$l      = get_option( 'ssfa_listings', array() );
+		if ( empty( $l[ $sku ] ) || $prezzo <= 0 ) {
+			return new WP_Error( 'ssfa_prezzo', 'Prezzo o SKU non valido.' );
+		}
+		$tipo = $l[ $sku ]['product_type'] ?? '';
+		if ( ! $tipo ) {
+			$tipo = SSFA_Sync::fetch_product_type( $sku );
+			if ( is_wp_error( $tipo ) ) {
+				return $tipo;
+			}
+		}
+		$prima = $l[ $sku ]['price'];
+		$r     = SSFA_API::patch_price( $sku, $tipo, $prezzo );
+		if ( is_wp_error( $r ) || 200 !== $r['code'] || 'ACCEPTED' !== ( $r['body']['status'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_prezzo', 'Amazon non ha accettato il prezzo: ' . SSFA_API::error_text( $r ) );
+		}
+		$l[ $sku ]['price']        = $prezzo;
+		$l[ $sku ]['product_type'] = $tipo;
+		update_option( 'ssfa_listings', $l, false );
+		// Commissioni al nuovo prezzo, per vedere subito utile e margine giusti.
+		$c = self::commissione_a( $sku, $prezzo, 0 === stripos( (string) $l[ $sku ]['channel'], 'AMAZON' ) );
+		if ( ! is_wp_error( $c ) ) {
+			$st                        = self::stato();
+			$st['commissioni'][ $sku ] = $c;
+			self::salva( $st );
+		}
+		$sito = '';
+		$pid  = wc_get_product_id_by_sku( $sku );
+		$p    = $pid ? wc_get_product( $pid ) : null;
+		if ( $p && 'amazon' === SSFA_Sync::mode_for( $p ) ) {
+			$nuovo = round( $prezzo * ( 1 + (float) ssfa_settings()['markup'] / 100 ), 2 );
+			$p->set_regular_price( (string) $nuovo );
+			$p->save();
+			$sito = ' Sul sito: ' . number_format_i18n( $nuovo, 2 ) . ' €.';
+		}
+		SSFA_Sync::log(
+			array(
+				'sku'    => $sku,
+				'pid'    => (int) $pid,
+				'dir'    => 'Prezzo a mano → Amazon',
+				'old'    => $prima,
+				'new'    => $prezzo,
+				'result' => 'Inviato ad Amazon.' . $sito,
+			)
+		);
+		return 'Prezzo ' . number_format_i18n( $prezzo, 2 ) . ' € inviato ad Amazon (visibile in pochi minuti).' . $sito;
+	}
+
 	/** Prodotto in perdita su Amazon (con prezzo di acquisto inserito). */
 	private static function in_perdita() {
 		return array_filter( self::guadagni(), fn( $g ) => null !== $g['utile_amz'] && $g['utile_amz'] < 0 );
