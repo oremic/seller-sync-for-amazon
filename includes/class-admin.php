@@ -27,6 +27,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_qta', array( __CLASS__, 'ajax_qta' ) );
 		add_action( 'wp_ajax_ssfa_articoli', array( __CLASS__, 'ajax_articoli' ) );
 		add_action( 'wp_ajax_ssfa_proponi', array( __CLASS__, 'ajax_proponi' ) );
+		add_action( 'wp_ajax_ssfa_logistica', array( __CLASS__, 'ajax_logistica' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -666,7 +667,7 @@ class SSFA_Admin {
 		foreach ( array( 'avvisi' => 'Avvisi', 'scorte' => 'Scorte e quantità', 'guadagno' => 'Guadagno e utile', 'articoli' => 'Costi articoli', 'buybox' => 'Buy Box', 'errori' => 'Errori schede' ) as $id => $nome ) {
 			printf( '<a class="button button-small" href="#ssfa-%s">%s</a>', esc_attr( $id ), esc_html( $nome ) );
 		}
-		echo '</nav><style>#wpbody-content [id^="ssfa-"]{scroll-margin-top:90px}</style>';
+		echo '</nav><style>#wpbody-content [id^="ssfa-"]{scroll-margin-top:90px}table.ssfa-ord thead th{cursor:pointer;user-select:none}table.ssfa-ord thead th:hover{background:#f6f7f7}</style>';
 
 		// Avvisi raggruppati per tipo.
 		$gruppi = array(
@@ -696,7 +697,7 @@ class SSFA_Admin {
 			}
 			$con_qta = in_array( $g, array( 'esaurito', 'scorta' ), true );
 			printf( '<details %s style="margin:6px 0"><summary style="cursor:pointer;font-size:14px"><strong>%s</strong> (%d)</summary>', 'err' === $g || 'venditori' === $g ? '' : 'open', esc_html( $nome ), count( $per[ $g ] ) );
-			echo '<table class="widefat striped" style="margin-top:6px"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Dettaglio</th>' . ( $con_qta ? '<th style="width:170px">Quantità su Amazon</th>' : '' ) . '</tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" style="margin-top:6px"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Dettaglio</th>' . ( $con_qta ? '<th style="width:170px">Quantità su Amazon</th>' : '' ) . '</tr></thead><tbody>';
 			foreach ( $per[ $g ] as $av ) {
 				echo '<tr>' . self::celle_id( $av['asin'], $av['sku'], $av['fba_riga'] ); // phpcs:ignore
 				printf( '<td>%s</td><td>%s</td>', esc_html( mb_strimwidth( $av['titolo'], 0, 80, '…' ) ), esc_html( $av['dettaglio'] ) );
@@ -723,7 +724,7 @@ class SSFA_Admin {
 				echo '<p>Nessun prodotto.</p>';
 				continue;
 			}
-			echo '<table class="widefat striped"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Venduti Amazon</th><th>Venduti sito</th><th>Al giorno</th><th>Finisce tra</th><th style="width:170px">Quantità</th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Venduti Amazon</th><th>Venduti sito</th><th>Al giorno</th><th>Finisce tra</th><th style="width:170px">Quantità</th></tr></thead><tbody>';
 			foreach ( array_slice( $righe, 0, 120 ) as $r ) {
 				$rosso = ( null !== $r['giorni'] && $r['giorni'] < $giorni ) || ( 0 === $r['scorta'] && $r['venduti'] );
 				echo '<tr' . ( $rosso ? ' style="background:#fde8e8"' : '' ) . '>' . self::celle_id( $asin_di[ $r['sku'] ] ?? '', $r['sku'] ); // phpcs:ignore
@@ -754,13 +755,20 @@ class SSFA_Admin {
 		$iva = (float) ssfa_settings()['iva_pct'];
 		echo '<h2 id="ssfa-guadagno">Guadagno e utile</h2>';
 		printf( '<p class="description">Tutto <strong>senza IVA</strong> (IVA %s%%): i prezzi di vendita sono IVA inclusa e l\'IVA si versa, quella sugli acquisti si recupera. Nella colonna <strong>Costo</strong> scrivi il costo di acquisto senza IVA (es. <code>8.50</code>) oppure la <strong>composizione</strong> con i codici degli articoli base (es. <code>2x T40X30 + 1x PINZA</code>): kit e confezioni usano così i costi dei singoli. Si salva da solo. Ricavo Amazon = prezzo senza IVA − commissioni. Utile = ricavo − costo − spedizione e imballaggio (valori medi in Impostazioni). «Prezzo sito a pari guadagno» (IVA inclusa) = il prezzo più basso a cui vendere sul sito ricavando come su Amazon.</p>', esc_html( number_format_i18n( $iva, 0 ) ) );
+		$so = ssfa_settings();
+		printf(
+			'<div id="ssfa-logistica" style="background:#fff;border:1px solid #dcdcde;padding:8px 12px;margin:8px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><strong>Spedizione e imballaggio (senza IVA):</strong> <label>Corriere per pacco <input name="sped_pacco" value="%s" style="width:70px"> €</label> <label>Imballaggio per pacco <input name="imb_pacco" value="%s" style="width:70px"> €</label> <label>Invio ai magazzini FBA per pezzo <input name="fba_invio" value="%s" style="width:70px"> €</label> <button type="button" class="button button-primary">Salva e ricalcola</button> <span class="ssfa-esito"></span><br><small style="flex-basis:100%%">Corriere e imballo si tolgono da ogni vendita spedita da te (Amazon e sito); per FBA solo l\'invio al magazzino. Per un pacco diverso aggiungi alla composizione un articolo <code>SPED…</code> o <code>IMB…</code>.</small></div>',
+			esc_attr( $so['sped_pacco'] ),
+			esc_attr( $so['imb_pacco'] ),
+			esc_attr( $so['fba_invio'] )
+		);
 		if ( ! $g ) {
 			echo '<p>Nessun dato ancora.</p>';
 		} else {
 			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
 			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
 			printf( '<p style="font-size:14px">Prodotti con costo: <strong>%d</strong> di %d. Utile stimato ultimi 30 giorni: <strong style="color:%s">%s</strong></p>', $con, count( $g ), $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
-			echo '<table class="widefat striped" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
 			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
 			foreach ( $g as $r ) {
 				$sotto = null !== $r['costo'] && ! is_numeric( str_replace( ',', '.', $r['costo_testo'] ) ) ? '= ' . self::money( $r['costo'] ) : '';
@@ -794,7 +802,7 @@ class SSFA_Admin {
 		$art = SSFA_Monitor::articoli();
 		echo '<h2 id="ssfa-articoli">Costi articoli (senza IVA)</h2><p class="description">I pezzi singoli che compri dal fornitore. Scrivi il costo una volta qui e tutti i prodotti che li contengono (singoli, confezioni, kit) si aggiornano. «Proponi composizioni» compila da solo la colonna Costo dei prodotti che ancora non ce l\'hanno, leggendo misure e pezzi dal titolo.</p>';
 		echo '<p><button type="button" class="button" id="ssfa-proponi">Proponi composizioni</button> <span id="ssfa-proponi-esito"></span></p>';
-		echo '<table class="widefat striped" id="ssfa-articoli-tab" style="max-width:760px"><thead><tr><th style="width:160px">Codice</th><th>Descrizione</th><th style="width:130px">Costo senza IVA</th><th style="width:90px">Usato in</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-ord" id="ssfa-articoli-tab" style="max-width:760px"><thead><tr><th style="width:160px">Codice</th><th>Descrizione</th><th style="width:130px">Costo senza IVA</th><th style="width:90px">Usato in</th></tr></thead><tbody>';
 		$uso = array();
 		foreach ( SSFA_Monitor::costi() as $sku => $tx ) {
 			foreach ( array_keys( SSFA_Monitor::composizione( is_numeric( str_replace( ',', '.', $tx ) ) ? '' : $tx ) ) as $cod ) {
@@ -830,7 +838,7 @@ class SSFA_Admin {
 			$titoli = array_column( get_option( 'ssfa_listings', array() ), 'title', 'asin' );
 			$cont   = array_count_values( array_column( $off, 'bb' ) );
 			printf( '<p>Buy Box tua su <strong>%d</strong> prodotti, di altri su <strong>%d</strong>, assente su <strong>%d</strong> (di solito prezzo troppo alto o offerta poco competitiva).</p>', $cont['tua'] ?? 0, $cont['altro'] ?? 0, $cont['nessuna'] ?? 0 );
-			echo '<table class="widefat striped"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri</th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri</th></tr></thead><tbody>';
 			$mon = SSFA_Monitor::monitorati();
 			$ord = array( 'altro', 'nessuna', 'tua' );
 			uksort(
@@ -879,7 +887,7 @@ class SSFA_Admin {
 				printf( '<p style="margin:6px 0;color:#1d2327">💡 %s</p>', esc_html( $sp ) );
 			}
 			printf( '<p style="margin:6px 0"><button type="button" class="button button-small ssfa-ignora" data-codice="%s">Ignora questo tipo di errore</button> <small>Codice Amazon %s</small></p>', esc_attr( $c ), esc_html( $c ) );
-			echo '<table class="widefat striped"><tbody>';
+			echo '<table class="widefat striped ssfa-ord"><tbody>';
 			usort( $t['sku'], fn( $a, $b ) => empty( $mon['sku'][ $a ] ) <=> empty( $mon['sku'][ $b ] ) );
 			foreach ( $t['sku'] as $sku ) {
 				$pr = $st['problemi'][ $sku ];
@@ -1155,6 +1163,17 @@ class SSFA_Admin {
 		$righe = json_decode( wp_unslash( $_POST['righe'] ?? '[]' ), true );
 		SSFA_Monitor::salva_articoli( is_array( $righe ) ? $righe : array() );
 		wp_send_json_success( count( SSFA_Monitor::articoli() ) . ' articoli salvati.' );
+	}
+
+	/** Salva corriere, imballaggio e invio FBA dalla scheda Controlli. */
+	public static function ajax_logistica() {
+		self::ajax_guard();
+		$s = get_option( 'ssfa_settings', array() );
+		foreach ( array( 'sped_pacco', 'imb_pacco', 'fba_invio' ) as $k ) {
+			$s[ $k ] = round( max( 0, (float) str_replace( ',', '.', wp_unslash( $_POST[ $k ] ?? 0 ) ) ), 2 );
+		}
+		update_option( 'ssfa_settings', $s, false );
+		wp_send_json_success( 'Salvato.' );
 	}
 
 	public static function ajax_proponi() {

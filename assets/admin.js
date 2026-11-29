@@ -112,6 +112,43 @@ jQuery(function ($) {
 		});
 	});
 
+	/* Spedizione e imballaggio dalla scheda Controlli. */
+	$('#ssfa-logistica button').on('click', function () {
+		var $box = $('#ssfa-logistica'), dati = { action: 'ssfa_logistica', _ajax_nonce: SSFA.nonce };
+		$box.find('input').each(function () { dati[this.name] = this.value; });
+		$box.find('.ssfa-esito').text('Salvataggio…');
+		$.post(SSFA.ajax, dati, function (r) {
+			$box.find('.ssfa-esito').text(r && r.success ? 'Salvato, ricarico…' : 'Errore');
+			if (r && r.success) { location.reload(); }
+		});
+	});
+
+	/* Ordinamento: clic sull'intestazione di una colonna (di nuovo = ordine inverso). */
+	function valoreCella(td) {
+		var $i = $(td).find('input');
+		var t = $.trim($i.length ? $i.val() : $(td).text());
+		var n = t.replace(/[€%\s]/g, '').replace(/\(.*\)/, '').replace(/\./g, '').replace(',', '.');
+		if (/^[+-]?\d+(\.\d+)?/.test(n)) { return parseFloat(n); }
+		if (t === '—' || t === '' || /nessuna vendita/.test(t)) { return null; }
+		return t.toLowerCase();
+	}
+	$(document).on('click', 'table.ssfa-ord thead th', function () {
+		var $th = $(this), idx = $th.index(), $tb = $th.closest('table').children('tbody');
+		var su = !$th.data('su');
+		$th.closest('tr').children('th').data('su', null).find('.ssfa-freccia').remove();
+		$th.data('su', su).append('<span class="ssfa-freccia"> ' + (su ? '▲' : '▼') + '</span>');
+		var righe = $tb.children('tr').get();
+		righe.sort(function (a, b) {
+			var x = valoreCella(a.children[idx]), y = valoreCella(b.children[idx]);
+			if (x === null && y === null) { return 0; }
+			if (x === null) { return 1; }
+			if (y === null) { return -1; }
+			var r = (typeof x === 'number' && typeof y === 'number') ? x - y : String(x).localeCompare(String(y), 'it', { numeric: true });
+			return su ? r : -r;
+		});
+		$tb.append(righe);
+	});
+
 	$(document).on('click', '.ssfa-ignora', function (e) {
 		e.preventDefault();
 		var si = String($(this).data('si')) !== '0';
