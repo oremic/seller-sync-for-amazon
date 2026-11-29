@@ -18,7 +18,9 @@ Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a 
 | **Scorte: "finisce tra X giorni"** | Pezzi venduti negli ultimi 30 giorni su sito + Amazon, ritmo giornaliero e giorni di scorta rimasti (anche per FBA). Classifica dei più venduti. |
 | **Buy Box e altri venditori** | Controlla ogni giorno chi vince la Buy Box sui tuoi ASIN e se altri venditori si sono agganciati alle tue schede. |
 | **Guadagno per canale** | Commissioni Amazon stimate per ogni prodotto, netto Amazon contro netto sito e "prezzo sito a pari guadagno": il prezzo più basso a cui vendere sul sito guadagnando come su Amazon. |
-| **Problemi delle schede** | Errori che Amazon segnala sulle tue offerte attive (dati mancanti, autorizzazioni, immagini rifiutate…). |
+| **Utile vero** | Scrivi il prezzo di acquisto di ogni SKU direttamente nella tabella: utile e margine su Amazon e sul sito, utile stimato degli ultimi 30 giorni, avviso per i prodotti venduti in perdita. |
+| **Problemi delle schede** | Errori che Amazon segnala sulle tue offerte attive, raggruppati per tipo con spiegazione in parole semplici. Titoli con parole ripetute correggibili con un clic (verifica di Amazon prima dell'invio). Ogni tipo di errore si può ignorare. |
+| **Filtri** | Nella scheda Controlli: per canale (spediti da te / FBA) e per categoria del sito; scorte divise tra venditore e FBA. |
 | **Email di avviso** | I controlli girano ogni mattina; ricevi un'email solo quando c'è qualcosa di nuovo (scorta in esaurimento, Buy Box persa, nuovo venditore, nuovo errore). |
 | **Collegamento per SKU** | Il prodotto WooCommerce e l'offerta Amazon sono collegati dallo stesso SKU. Pulsanti **Collega / Scollega** e filtri (SKU o nome, attivi, disponibili, gestiti dal venditore o da Amazon). |
 | **Protezione pezzi** | Se il titolo Amazon e quello del sito indicano un numero di pezzi diverso ("2 pezzi" contro "1 pezzo"), il prodotto non viene aggiornato e compare un avviso. |
@@ -93,6 +95,7 @@ GPL-2.0-or-later, vedi [LICENSE](LICENSE). Software fornito così com'è, senza 
 
 - **Prices**: per-product priority (Amazon → store by default, or store → Amazon), optional % markup, preview before applying.
 - **Stock**: Amazon quantities update WooCommerce (exact quantity for merchant-fulfilled offers, in/out of stock for FBA); store orders immediately decrement the Amazon quantity (and restore it on cancellation) to prevent overselling.
+- **Real profit**: enter purchase costs per SKU to see profit and margin per channel, 30-day profit and loss-making products; fix repeated words in titles in one click; filter by channel (FBM/FBA) and store category.
 - **Daily checks with email alerts**: days of stock left based on 30-day sales (store + Amazon), best sellers, Buy Box and hijacker detection, Amazon fees and net profit per channel (with the lowest store price that matches Amazon's net), listing errors. Emails only when something new comes up.
 - **SKU linking** with filters, link/unlink buttons and a guard against mismatched pack sizes.
 - **Create on store** from an Amazon offer (title, description, bullets, up to 6 images, price, SKU, EAN).

@@ -274,6 +274,7 @@ class SSFA_Monitor {
 	private static function leggi_problemi() {
 		$s     = ssfa_settings();
 		$elenco = get_option( 'ssfa_listings', array() );
+		$ignora = self::ignorati();
 		$out   = array();
 		$token = '';
 		for ( $pagina = 0; $pagina < 50; $pagina++ ) {
@@ -292,17 +293,26 @@ class SSFA_Monitor {
 			}
 			foreach ( (array) ( $r['body']['items'] ?? array() ) as $it ) {
 				$errori = array();
+				$parole = array();
 				foreach ( (array) ( $it['issues'] ?? array() ) as $is ) {
-					if ( 'ERROR' === ( $is['severity'] ?? '' ) ) {
-						$errori[] = mb_substr( wp_strip_all_tags( (string) ( $is['message'] ?? '' ) ), 0, 220 );
+					if ( 'ERROR' === ( $is['severity'] ?? '' ) && ! in_array( (string) ( $is['code'] ?? '' ), $ignora, true ) ) {
+						$msg      = wp_strip_all_tags( (string) ( $is['message'] ?? '' ) );
+						$errori[ (string) ( $is['code'] ?? '' ) ] = mb_substr( $msg, 0, 220 ); // un messaggio per codice
+						// Parole ripetute nel titolo: "...più di due volte in Titolo: [pizza, teglia]".
+						if ( in_array( 'item_name', (array) ( $is['attributeNames'] ?? array() ), true ) && preg_match( '/\[([^\]]+)\]/u', $msg, $m ) ) {
+							$parole = array_merge( $parole, array_map( 'trim', explode( ',', $m[1] ) ) );
+						}
 					}
 				}
 				$l = $elenco[ $it['sku'] ] ?? null;
 				if ( $errori && $l && 'active' === strtolower( (string) $l['status'] ) ) {
 					$out[ $it['sku'] ] = array(
 						'titolo' => $it['summaries'][0]['itemName'] ?? '',
+						'tipo'   => $it['summaries'][0]['productType'] ?? '',
 						'stato'  => implode( ', ', (array) ( $it['summaries'][0]['status'] ?? array() ) ),
-						'errori' => array_slice( array_unique( $errori ), 0, 3 ),
+						'errori' => array_values( array_slice( $errori, 0, 5, true ) ),
+						'codici' => array_map( 'strval', array_keys( array_slice( $errori, 0, 5, true ) ) ),
+						'parole' => array_values( array_unique( $parole ) ),
 					);
 				}
 			}
@@ -417,6 +427,126 @@ class SSFA_Monitor {
 		return $out;
 	}
 
+	/* ---------- Errori: tipi ignorati, spiegazioni, correzione titoli ---------- */
+
+	/** Codici di errore Amazon che l'utente ha deciso di ignorare. */
+	public static function ignorati() {
+		return array_map( 'strval', (array) get_option( 'ssfa_codici_ignorati', array() ) );
+	}
+
+	/** Ignora (o torna a mostrare) un codice di errore e lo toglie subito dai dati salvati. */
+	public static function ignora( $codice, $si = true ) {
+		$lista = self::ignorati();
+		$lista = $si ? array_values( array_unique( array_merge( $lista, array( (string) $codice ) ) ) ) : array_values( array_diff( $lista, array( (string) $codice ) ) );
+		update_option( 'ssfa_codici_ignorati', $lista, false );
+		if ( $si ) {
+			$st = self::stato();
+			foreach ( $st['problemi'] as $sku => $pr ) {
+				$tieni = array_keys( array_diff( $pr['codici'] ?? array(), array( (string) $codice ) ) );
+				if ( count( $tieni ) === count( $pr['codici'] ?? array() ) ) {
+					continue;
+				}
+				if ( ! $tieni ) {
+					unset( $st['problemi'][ $sku ] );
+					continue;
+				}
+				$st['problemi'][ $sku ]['codici'] = array_values( array_intersect_key( $pr['codici'], array_flip( $tieni ) ) );
+				$st['problemi'][ $sku ]['errori'] = array_values( array_intersect_key( $pr['errori'], array_flip( $tieni ) ) );
+			}
+			$st['avvisi'] = array();
+			self::salva( $st );
+			self::salva( array( 'avvisi' => self::avvisi() ) );
+		}
+	}
+
+	/** Spiegazione in parole semplici dei codici di errore più comuni. */
+	public static function spiegazione( $codice ) {
+		$t = array(
+			'100907' => 'Amazon non riesce più a leggere il documento allegato (di solito le informazioni di sicurezza GPSR) e lo ha nascosto. La scheda resta in vendita: ricarica il documento in Seller Central → Catalogo → Gestisci conformità prodotti.',
+			'100470' => 'Titolo con parole ripetute più di 2 volte: correggilo qui sotto con «Correggi titolo».',
+			'5995'   => 'Un vecchio invio ha provato a cambiare la marca dell\'ASIN: si può ignorare se la marca attuale è giusta.',
+			'500211' => 'Errore interno di Amazon su un vecchio invio: di solito sparisce al prossimo aggiornamento della scheda.',
+			'300403' => 'Amazon non riesce a scaricare un\'immagine o un file indicato da un link: ricaricalo.',
+			'5886'   => 'Hai provato ad agganciarti a un ASIN con dati diversi dai tuoi: controlla marca ed EAN.',
+		);
+		return $t[ (string) $codice ] ?? '';
+	}
+
+	/** Titolo proposto: tiene la prima e l'ultima volta di ogni parola ripetuta, toglie quelle in mezzo. */
+	public static function titolo_proposto( $titolo, $parole ) {
+		foreach ( $parole as $w ) {
+			$re = '/(?<![\p{L}\p{N}])' . preg_quote( $w, '/' ) . '(?![\p{L}\p{N}])/iu';
+			if ( preg_match_all( $re, $titolo, $m, PREG_OFFSET_CAPTURE ) < 3 ) {
+				continue;
+			}
+			$occ = $m[0];
+			foreach ( array_reverse( array_slice( $occ, 1, -1 ) ) as $o ) {
+				$titolo = substr_replace( $titolo, '', $o[1], strlen( $o[0] ) );
+			}
+		}
+		return trim( preg_replace( array( '/\s{2,}/u', '/\s+([,.;:])/u' ), array( ' ', '$1' ), $titolo ) );
+	}
+
+	/** Cambia il titolo su Amazon. $verifica = true: solo controllo di Amazon, non pubblica. */
+	public static function correggi_titolo( $sku, $titolo, $verifica = true ) {
+		$st = self::stato();
+		$pr = $st['problemi'][ $sku ] ?? null;
+		$tipo = $pr['tipo'] ?? '';
+		if ( ! $tipo ) {
+			$tipo = SSFA_Sync::fetch_product_type( $sku );
+			if ( is_wp_error( $tipo ) ) {
+				return $tipo;
+			}
+		}
+		$titolo = trim( wp_strip_all_tags( $titolo ) );
+		if ( mb_strlen( $titolo ) < 10 ) {
+			return new WP_Error( 'ssfa_titolo', 'Titolo troppo corto.' );
+		}
+		$r  = SSFA_API::patch_title( $sku, $tipo, $titolo, $verifica );
+		$ok = ! is_wp_error( $r ) && 200 === $r['code'] && in_array( $r['body']['status'] ?? '', array( 'ACCEPTED', 'VALID' ), true );
+		// Amazon risponde con gli errori che restano: basta che non ci siano errori sul titolo.
+		$sul_titolo = array();
+		foreach ( (array) ( is_wp_error( $r ) ? array() : ( $r['body']['issues'] ?? array() ) ) as $is ) {
+			if ( 'ERROR' === ( $is['severity'] ?? '' ) && in_array( 'item_name', (array) ( $is['attributeNames'] ?? array() ), true ) ) {
+				$sul_titolo[] = $is['message'];
+			}
+		}
+		if ( $sul_titolo || ( ! $ok && is_wp_error( $r ) ) ) {
+			return new WP_Error( 'ssfa_titolo', $sul_titolo ? implode( ' / ', $sul_titolo ) : SSFA_API::error_text( $r ) );
+		}
+		if ( ! $verifica && $ok ) {
+			if ( isset( $st['problemi'][ $sku ] ) ) {
+				$k = array_search( '100470', $st['problemi'][ $sku ]['codici'] ?? array(), true );
+				if ( false !== $k ) {
+					unset( $st['problemi'][ $sku ]['codici'][ $k ], $st['problemi'][ $sku ]['errori'][ $k ] );
+					$st['problemi'][ $sku ]['codici'] = array_values( $st['problemi'][ $sku ]['codici'] );
+					$st['problemi'][ $sku ]['errori'] = array_values( $st['problemi'][ $sku ]['errori'] );
+				}
+				$st['problemi'][ $sku ]['titolo'] = $titolo;
+				$st['problemi'][ $sku ]['parole'] = array();
+				if ( ! $st['problemi'][ $sku ]['codici'] ) {
+					unset( $st['problemi'][ $sku ] );
+				}
+				self::salva( $st );
+				self::salva( array( 'avvisi' => self::avvisi() ) );
+			}
+			$l = get_option( 'ssfa_listings', array() );
+			if ( isset( $l[ $sku ] ) ) {
+				$l[ $sku ]['title'] = $titolo;
+				update_option( 'ssfa_listings', $l, false );
+			}
+			SSFA_Sync::log(
+				array(
+					'sku'    => $sku,
+					'pid'    => (int) wc_get_product_id_by_sku( $sku ),
+					'dir'    => 'Titolo → Amazon',
+					'result' => 'Nuovo titolo inviato: ' . $titolo,
+				)
+			);
+		}
+		return $ok ? true : new WP_Error( 'ssfa_titolo', SSFA_API::error_text( $r ) );
+	}
+
 	/* ---------- Tabelle calcolate ---------- */
 
 	/**
@@ -454,35 +584,66 @@ class SSFA_Monitor {
 		return $out;
 	}
 
+	/** Prezzi di acquisto per SKU (IVA esclusa o inclusa, come preferisci: basta essere coerenti). */
+	public static function costi() {
+		return (array) get_option( 'ssfa_costi', array() );
+	}
+
+	public static function salva_costo( $sku, $costo ) {
+		$c = self::costi();
+		if ( null === $costo ) {
+			unset( $c[ $sku ] );
+		} else {
+			$c[ $sku ] = round( max( 0, (float) $costo ), 2 );
+		}
+		update_option( 'ssfa_costi', $c, false );
+	}
+
 	/**
-	 * Guadagno per canale: netto Amazon (prezzo - commissioni) e netto sito (prezzo - costo pagamenti),
-	 * più il prezzo sito che darebbe lo stesso guadagno di Amazon.
+	 * Guadagno per canale: netto Amazon (prezzo - commissioni) e netto sito (prezzo - costo pagamenti);
+	 * con il prezzo di acquisto anche l'utile vero, il margine e l'utile degli ultimi 30 giorni.
+	 * «pari» = prezzo sito che dà lo stesso guadagno di Amazon.
 	 */
 	public static function guadagni() {
-		$st  = self::stato();
-		$pct = (float) ssfa_settings()['site_fee_pct'] / 100;
-		$out = array();
+		$st    = self::stato();
+		$pct   = (float) ssfa_settings()['site_fee_pct'] / 100;
+		$costi = self::costi();
+		$out   = array();
 		foreach ( self::attive() as $sku => $l ) {
 			if ( ! isset( $st['commissioni'][ $sku ] ) ) {
 				continue;
 			}
-			$pid   = wc_get_product_id_by_sku( $sku );
-			$p     = $pid ? wc_get_product( $pid ) : null;
-			$sito  = $p && '' !== $p->get_price() ? (float) $p->get_price() : null;
-			$netto = (float) $l['price'] - $st['commissioni'][ $sku ];
-			$out[] = array(
+			$pid        = wc_get_product_id_by_sku( $sku );
+			$p          = $pid ? wc_get_product( $pid ) : null;
+			$sito       = $p && '' !== $p->get_price() ? (float) $p->get_price() : null;
+			$netto      = (float) $l['price'] - $st['commissioni'][ $sku ];
+			$netto_sito = null === $sito ? null : $sito * ( 1 - $pct );
+			$costo      = isset( $costi[ $sku ] ) ? (float) $costi[ $sku ] : null;
+			$v          = $st['vendite'][ $sku ] ?? array();
+			$out[]      = array(
 				'sku'         => $sku,
 				'titolo'      => $l['title'],
+				'fba'         => 0 === stripos( (string) $l['channel'], 'AMAZON' ),
 				'prezzo_amz'  => (float) $l['price'],
 				'commissioni' => $st['commissioni'][ $sku ],
 				'netto_amz'   => $netto,
 				'prezzo_sito' => $sito,
-				'netto_sito'  => null === $sito ? null : $sito * ( 1 - $pct ),
+				'netto_sito'  => $netto_sito,
 				'pari'        => $pct < 1 ? $netto / ( 1 - $pct ) : null,
+				'costo'       => $costo,
+				'utile_amz'   => null === $costo ? null : $netto - $costo,
+				'utile_sito'  => null === $costo || null === $netto_sito ? null : $netto_sito - $costo,
+				'margine_amz' => null === $costo || $l['price'] <= 0 ? null : ( $netto - $costo ) / (float) $l['price'] * 100,
+				'utile_30'    => null === $costo ? null : (int) ( $v['amz'] ?? 0 ) * ( $netto - $costo ) + ( null === $netto_sito ? 0 : (int) ( $v['sito'] ?? 0 ) * ( $netto_sito - $costo ) ),
 			);
 		}
-		usort( $out, fn( $a, $b ) => ( $b['netto_sito'] ?? 0 ) - $b['netto_amz'] <=> ( $a['netto_sito'] ?? 0 ) - $a['netto_amz'] );
+		usort( $out, fn( $a, $b ) => ( $b['utile_30'] ?? -INF ) <=> ( $a['utile_30'] ?? -INF ) ?: ( $b['netto_sito'] ?? 0 ) - $b['netto_amz'] <=> ( $a['netto_sito'] ?? 0 ) - $a['netto_amz'] );
 		return $out;
+	}
+
+	/** Prodotto in perdita su Amazon (con prezzo di acquisto inserito). */
+	private static function in_perdita() {
+		return array_filter( self::guadagni(), fn( $g ) => null !== $g['utile_amz'] && $g['utile_amz'] < 0 );
 	}
 
 	/* ---------- Avvisi ed email ---------- */
@@ -518,6 +679,9 @@ class SSFA_Monitor {
 			} elseif ( null !== $r['giorni'] && $r['giorni'] < (int) $s['alert_days'] ) {
 				$out[ 'scorta:' . $r['sku'] ] = sprintf( 'Scorta bassa: %s (%s), %d pezzi, finisce tra circa %d giorni.', $r['titolo'], $r['sku'], $r['scorta'], $r['giorni'] );
 			}
+		}
+		foreach ( self::in_perdita() as $g ) {
+			$out[ 'perdita:' . $g['sku'] ] = sprintf( 'In perdita su Amazon: %s (%s), venduto a %s € ti restano %s € dopo commissioni e acquisto.', $g['titolo'], $g['sku'], number_format_i18n( $g['prezzo_amz'], 2 ), number_format_i18n( $g['utile_amz'], 2 ) );
 		}
 		$titoli = array();
 		foreach ( get_option( 'ssfa_listings', array() ) as $l ) {

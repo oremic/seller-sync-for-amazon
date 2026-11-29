@@ -21,6 +21,9 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_poll', array( __CLASS__, 'ajax_poll' ) );
 		add_action( 'wp_ajax_ssfa_aplus', array( __CLASS__, 'ajax_aplus' ) );
 		add_action( 'wp_ajax_ssfa_controlli', array( __CLASS__, 'ajax_controlli' ) );
+		add_action( 'wp_ajax_ssfa_titolo', array( __CLASS__, 'ajax_titolo' ) );
+		add_action( 'wp_ajax_ssfa_ignora', array( __CLASS__, 'ajax_ignora' ) );
+		add_action( 'wp_ajax_ssfa_costo', array( __CLASS__, 'ajax_costo' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -580,74 +583,205 @@ class SSFA_Admin {
 
 	/* ---------- Scheda Controlli ---------- */
 
+	/** Filtri della scheda Controlli (canale e categoria). */
+	private static function filtri_controlli() {
+		return array(
+			'canale' => in_array( $_GET['canale'] ?? '', array( 'venditore', 'fba' ), true ) ? $_GET['canale'] : '',
+			'cat'    => sanitize_key( $_GET['cat'] ?? '' ),
+		);
+	}
+
+	/** True se lo SKU passa i filtri. $fba = offerta gestita da Amazon. */
+	private static function passa( $sku, $fba, $f ) {
+		static $cache = array();
+		if ( ( 'venditore' === $f['canale'] && $fba ) || ( 'fba' === $f['canale'] && ! $fba ) ) {
+			return false;
+		}
+		if ( '' === $f['cat'] ) {
+			return true;
+		}
+		if ( ! isset( $cache[ $sku ] ) ) {
+			$pid           = wc_get_product_id_by_sku( $sku );
+			$prod          = $pid ? wc_get_product( $pid ) : null;
+			$cache[ $sku ] = $prod ? wp_get_post_terms( $prod->get_parent_id() ? $prod->get_parent_id() : $pid, 'product_cat', array( 'fields' => 'ids' ) ) : null;
+		}
+		if ( 'amz' === $f['cat'] ) {
+			return null === $cache[ $sku ];
+		}
+		return is_array( $cache[ $sku ] ) && in_array( (int) $f['cat'], $cache[ $sku ], true );
+	}
+
 	private static function tab_controlli() {
-		$st  = SSFA_Monitor::stato();
+		$st     = SSFA_Monitor::stato();
+		$f      = self::filtri_controlli();
+		$fba_di = array();
+		foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+			$fba_di[ $sku ]          = 0 === stripos( (string) $l['channel'], 'AMAZON' );
+			$fba_di[ 'a:' . $l['asin'] ] = ( $fba_di[ 'a:' . $l['asin'] ] ?? true ) && $fba_di[ $sku ];
+		}
 		$num = fn( $v, $d = 0 ) => null === $v ? '—' : number_format_i18n( (float) $v, $d );
 		echo '<p style="margin-top:16px"><button type="button" class="button button-primary" id="ssfa-controlli">Esegui i controlli ora</button> ';
 		printf( '<span id="ssfa-controlli-stato">%s</span></p>', esc_html( $st['finished'] ? $st['message'] . ' (' . $st['finished'] . ')' : 'Controlli mai eseguiti: partono da soli ogni mattina alle 6:30, oppure premi il pulsante (1–10 minuti).' ) );
 
-		// Avvisi.
+		// Filtri.
+		echo '<form method="get" style="margin:8px 0 4px;padding:8px 10px;background:#fff;border:1px solid #dcdcde;display:flex;gap:8px;align-items:center;flex-wrap:wrap">';
+		printf( '<input type="hidden" name="page" value="%s"><input type="hidden" name="tab" value="controlli"><strong>Filtra:</strong> ', esc_attr( self::SLUG ) );
+		echo '<select name="canale"><option value="">Tutti i canali</option>';
+		foreach ( array( 'venditore' => 'Spediti da te', 'fba' => 'Gestiti da Amazon (FBA)' ) as $k => $v ) {
+			printf( '<option value="%s" %s>%s</option>', esc_attr( $k ), selected( $f['canale'], $k, false ), esc_html( $v ) );
+		}
+		echo '</select> <select name="cat"><option value="">Tutte le categorie</option>';
+		printf( '<option value="amz" %s>Solo su Amazon (non sul sito)</option>', selected( $f['cat'], 'amz', false ) );
+		foreach ( get_terms( array( 'taxonomy' => 'product_cat', 'hide_empty' => true ) ) as $t ) {
+			printf( '<option value="%d" %s>%s (%d)</option>', (int) $t->term_id, selected( $f['cat'], (string) $t->term_id, false ), esc_html( $t->name ), (int) $t->count );
+		}
+		echo '</select> <button class="button">Applica</button>';
+		if ( $f['canale'] || $f['cat'] ) {
+			printf( ' <a href="%s">Togli filtri</a>', esc_url( self::url( 'controlli' ) ) );
+		}
+		echo '</form>';
+
+		// Avvisi raggruppati per tipo.
+		$gruppi = array(
+			'esaurito'  => 'Esauriti che vendono',
+			'scorta'    => 'Scorta in esaurimento',
+			'perdita'   => 'In perdita su Amazon',
+			'bb'        => 'Buy Box persa',
+			'venditori' => 'Altri venditori sui tuoi prodotti',
+			'err'       => 'Errori nelle schede',
+		);
+		$per = array();
+		foreach ( $st['avvisi'] as $k => $t ) {
+			$parti = explode( ':', $k );
+			$id    = $parti[1] ?? '';
+			$fba   = 'bb' === $parti[0] || 'venditori' === $parti[0] ? ( $fba_di[ 'a:' . $id ] ?? false ) : ( $fba_di[ $id ] ?? false );
+			if ( ( 'bb' === $parti[0] || 'venditori' === $parti[0] ) ? ( $f['canale'] && ( 'fba' === $f['canale'] ) !== $fba ) : ! self::passa( $id, $fba, $f ) ) {
+				continue;
+			}
+			$per[ $parti[0] ][] = $t;
+		}
 		echo '<h2>Avvisi</h2>';
-		if ( ! $st['avvisi'] ) {
+		if ( ! $per ) {
 			echo '<p>Nessun avviso. ✅</p>';
-		} else {
-			echo '<ul style="list-style:disc;margin-left:20px">';
-			foreach ( $st['avvisi'] as $t ) {
+		}
+		foreach ( $gruppi as $g => $nome ) {
+			if ( empty( $per[ $g ] ) ) {
+				continue;
+			}
+			printf( '<details %s style="margin:4px 0"><summary style="cursor:pointer"><strong>%s</strong> (%d)</summary><ul style="list-style:disc;margin:6px 0 6px 22px">', in_array( $g, array( 'esaurito', 'perdita', 'bb' ), true ) ? 'open' : '', esc_html( $nome ), count( $per[ $g ] ) );
+			foreach ( $per[ $g ] as $t ) {
 				printf( '<li>%s</li>', esc_html( $t ) );
 			}
-			echo '</ul>';
+			echo '</ul></details>';
 		}
 
-		// Scorte e vendite.
-		$sc = SSFA_Monitor::scorte();
-		echo '<h2>Scorte e vendite (ultimi 30 giorni)</h2><p class="description">Giorni rimasti = scorta attuale ÷ pezzi venduti al giorno (sito + Amazon). In alto i prodotti che finiscono prima.</p>';
-		echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>SKU</th><th>Venduti Amazon</th><th>Venduti sito</th><th>Al giorno</th><th>Scorta</th><th>Finisce tra</th></tr></thead><tbody>';
+		// Scorte e vendite, divise per canale.
+		$sc     = SSFA_Monitor::scorte();
 		$giorni = (int) ssfa_settings()['alert_days'];
-		foreach ( array_slice( $sc, 0, 60 ) as $r ) {
-			$rosso = null !== $r['giorni'] && $r['giorni'] < $giorni || ( 0 === $r['scorta'] && $r['venduti'] );
-			printf(
-				'<tr%s><td>%s</td><td><code>%s</code>%s</td><td>%d</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>',
-				$rosso ? ' style="background:#fde8e8"' : '',
-				esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ),
-				esc_html( $r['sku'] ),
-				$r['fba'] ? ' <small>FBA</small>' : '',
-				$r['amz'],
-				$r['sito'],
-				esc_html( $num( $r['giorno'], 2 ) ),
-				esc_html( null === $r['scorta'] ? '—' : (string) $r['scorta'] ),
-				esc_html( null === $r['giorni'] ? ( $r['venduti'] ? '—' : 'nessuna vendita' ) : $r['giorni'] . ' giorni' )
-			);
+		echo '<h2>Scorte e vendite (ultimi 30 giorni)</h2><p class="description">Finisce tra = scorta attuale ÷ pezzi venduti al giorno (sito + Amazon). In alto i prodotti che finiscono prima; in rosso quelli sotto ' . (int) $giorni . ' giorni.</p>';
+		foreach ( array( false => 'Spediti da te', true => 'Gestiti da Amazon (FBA)' ) as $fba => $nome ) {
+			if ( ( 'fba' === $f['canale'] && ! $fba ) || ( 'venditore' === $f['canale'] && $fba ) ) {
+				continue;
+			}
+			$righe = array_filter( $sc, fn( $r ) => $r['fba'] === (bool) $fba && self::passa( $r['sku'], $r['fba'], $f ) );
+			printf( '<h3>%s (%d)</h3>', esc_html( $nome ), count( $righe ) );
+			if ( ! $righe ) {
+				echo '<p>Nessun prodotto.</p>';
+				continue;
+			}
+			echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>SKU</th><th>Venduti Amazon</th><th>Venduti sito</th><th>Al giorno</th><th>Scorta</th><th>Finisce tra</th></tr></thead><tbody>';
+			foreach ( array_slice( $righe, 0, 80 ) as $r ) {
+				$rosso = ( null !== $r['giorni'] && $r['giorni'] < $giorni ) || ( 0 === $r['scorta'] && $r['venduti'] );
+				printf(
+					'<tr%s><td>%s</td><td><code>%s</code></td><td>%d</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>',
+					$rosso ? ' style="background:#fde8e8"' : '',
+					esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ),
+					esc_html( $r['sku'] ),
+					$r['amz'],
+					$r['sito'],
+					esc_html( $num( $r['giorno'], 2 ) ),
+					esc_html( null === $r['scorta'] ? '—' : (string) $r['scorta'] ),
+					esc_html( null === $r['giorni'] ? ( $r['venduti'] ? '—' : 'nessuna vendita' ) : $r['giorni'] . ' giorni' )
+				);
+			}
+			echo '</tbody></table>';
 		}
-		echo '</tbody></table>';
-		$top = array_filter( $sc, fn( $r ) => $r['venduti'] > 0 );
+		$top = array_filter( $sc, fn( $r ) => $r['venduti'] > 0 && self::passa( $r['sku'], $r['fba'], $f ) );
 		usort( $top, fn( $a, $b ) => $b['venduti'] <=> $a['venduti'] );
 		if ( $top ) {
 			echo '<h3>I più venduti</h3><ol>';
 			foreach ( array_slice( $top, 0, 10 ) as $r ) {
-				printf( '<li>%s <code>%s</code>: <strong>%d</strong> pezzi (Amazon %d, sito %d)</li>', esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ), esc_html( $r['sku'] ), $r['venduti'], $r['amz'], $r['sito'] );
+				printf( '<li>%s <code>%s</code>%s: <strong>%d</strong> pezzi (Amazon %d, sito %d)</li>', esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ), esc_html( $r['sku'] ), $r['fba'] ? ' <small>FBA</small>' : '', $r['venduti'], $r['amz'], $r['sito'] );
 			}
 			echo '</ol>';
 		}
 
-		// Buy Box.
-		echo '<h2>Buy Box e altri venditori</h2><p class="description">In alto (e nelle email) i prodotti che hai anche sul sito; sotto gli articoli che rivendi solo su Amazon, dove altri venditori sono normali.</p>';
-		if ( ! $st['offerte'] ) {
+		// Guadagno e utile per canale.
+		$g = array_filter( SSFA_Monitor::guadagni(), fn( $r ) => self::passa( $r['sku'], $r['fba'], $f ) );
+		echo '<h2>Guadagno per canale</h2><p class="description">Scrivi il <strong>prezzo di acquisto</strong> nella colonna «Costo» (si salva da solo) per vedere l\'utile vero. Netto Amazon = prezzo − commissioni Amazon stimate. Netto sito = prezzo − costo pagamenti (Impostazioni). «Prezzo sito a pari guadagno» = il prezzo più basso a cui vendere sul sito guadagnando come su Amazon.</p>';
+		if ( ! $g ) {
 			echo '<p>Nessun dato ancora.</p>';
 		} else {
+			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
+			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
+			if ( $con ) {
+				printf( '<p style="font-size:14px">Utile stimato ultimi 30 giorni (%d prodotti con costo): <strong style="color:%s">%s</strong></p>', $con, $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
+			}
+			echo '<table class="widefat striped" id="ssfa-guadagni"><thead><tr><th>Prodotto</th><th>SKU</th><th>Costo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Netto Amazon</th><th>Utile Amazon</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
+			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
+			foreach ( $g as $r ) {
+				printf(
+					'<tr data-sku="%1$s"><td>%2$s</td><td><code>%3$s</code>%4$s</td><td><input type="number" step="0.01" min="0" class="ssfa-costo" value="%5$s" placeholder="€" style="width:80px"></td><td>%6$s</td><td>%7$s</td><td>%8$s</td><td style="%9$s">%10$s</td><td>%11$s</td><td style="%12$s">%13$s</td><td style="%14$s">%15$s</td><td>%16$s</td></tr>',
+					esc_attr( $r['sku'] ),
+					esc_html( mb_strimwidth( $r['titolo'], 0, 55, '…' ) ),
+					esc_html( $r['sku'] ),
+					$r['fba'] ? ' <small>FBA</small>' : '',
+					esc_attr( null === $r['costo'] ? '' : $r['costo'] ),
+					esc_html( self::money( $r['prezzo_amz'] ) ),
+					esc_html( self::money( $r['commissioni'] ) ),
+					esc_html( self::money( $r['netto_amz'] ) ),
+					esc_attr( $col( $r['utile_amz'] ) ),
+					esc_html( null === $r['utile_amz'] ? '—' : self::money( $r['utile_amz'] ) . ' (' . $num( $r['margine_amz'], 0 ) . '%)' ),
+					esc_html( self::money( $r['prezzo_sito'] ) ),
+					esc_attr( $col( $r['utile_sito'] ) ),
+					esc_html( null === $r['utile_sito'] ? '—' : self::money( $r['utile_sito'] ) ),
+					esc_attr( $col( $r['utile_30'] ) ),
+					esc_html( null === $r['utile_30'] ? '—' : self::money( $r['utile_30'] ) ),
+					esc_html( self::money( $r['pari'] ) )
+				);
+			}
+			echo '</tbody></table><p class="description">Dopo aver scritto i costi, ricarica la pagina per vedere utili e totale aggiornati.</p>';
+		}
+
+		// Buy Box.
+		echo '<h2>Buy Box e altri venditori</h2><p class="description">In alto (e nelle email) i prodotti che hai anche sul sito; sotto gli articoli che rivendi solo su Amazon, dove altri venditori sono normali.</p>';
+		$off = array_filter( $st['offerte'], fn( $o, $asin ) => ! $f['canale'] || ( 'fba' === $f['canale'] ) === ( $fba_di[ 'a:' . $asin ] ?? false ), ARRAY_FILTER_USE_BOTH );
+		if ( $f['cat'] ) {
+			$asin_ok = array();
+			foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+				if ( self::passa( $sku, $fba_di[ $sku ], array( 'canale' => '', 'cat' => $f['cat'] ) ) ) {
+					$asin_ok[ $l['asin'] ] = true;
+				}
+			}
+			$off = array_intersect_key( $off, $asin_ok );
+		}
+		if ( ! $off ) {
+			echo '<p>Nessun dato.</p>';
+		} else {
 			$titoli = array_column( get_option( 'ssfa_listings', array() ), 'title', 'asin' );
-			$cont   = array_count_values( array_column( $st['offerte'], 'bb' ) );
+			$cont   = array_count_values( array_column( $off, 'bb' ) );
 			printf( '<p>Buy Box tua su <strong>%d</strong> prodotti, di altri su <strong>%d</strong>, assente su <strong>%d</strong> (di solito prezzo troppo alto o offerta poco competitiva).</p>', $cont['tua'] ?? 0, $cont['altro'] ?? 0, $cont['nessuna'] ?? 0 );
 			echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>ASIN</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri</th></tr></thead><tbody>';
 			$mon = SSFA_Monitor::monitorati();
 			$ord = array( 'altro', 'nessuna', 'tua' );
 			uksort(
-				$st['offerte'],
+				$off,
 				fn( $a, $b ) => empty( $mon['asin'][ $a ] ) <=> empty( $mon['asin'][ $b ] )
-					?: array_search( $st['offerte'][ $a ]['bb'], $ord, true ) <=> array_search( $st['offerte'][ $b ]['bb'], $ord, true )
-					?: $st['offerte'][ $b ]['altri'] <=> $st['offerte'][ $a ]['altri']
+					?: array_search( $off[ $a ]['bb'], $ord, true ) <=> array_search( $off[ $b ]['bb'], $ord, true )
+					?: $off[ $b ]['altri'] <=> $off[ $a ]['altri']
 			);
 			$etich = array( 'tua' => '✅ tua', 'altro' => '❌ di un altro', 'nessuna' => '⚠️ nessuno' );
-			foreach ( $st['offerte'] as $asin => $o ) {
+			foreach ( $off as $asin => $o ) {
 				printf(
 					'<tr%s><td>%s</td><td><a href="https://www.amazon.it/dp/%s" target="_blank"><code>%s</code></a></td><td>%s</td><td>%d</td><td>%s</td></tr>',
 					( 'altro' === $o['bb'] || $o['altri'] ) && ! empty( $mon['asin'][ $asin ] ) ? ' style="background:#fde8e8"' : '',
@@ -662,45 +796,55 @@ class SSFA_Admin {
 			echo '</tbody></table>';
 		}
 
-		// Guadagno per canale.
-		$g = SSFA_Monitor::guadagni();
-		echo '<h2>Guadagno per canale</h2><p class="description">Netto Amazon = prezzo − commissioni Amazon stimate. Netto sito = prezzo − costo pagamenti (Impostazioni). «Prezzo sito a pari guadagno» = il prezzo più basso a cui puoi vendere sul sito guadagnando come su Amazon: sotto quel prezzo il cliente risparmia comprando da te e tu non perdi nulla.</p>';
-		if ( ! $g ) {
-			echo '<p>Nessun dato ancora.</p>';
-		} else {
-			echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>SKU</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Netto Amazon</th><th>Prezzo sito</th><th>Netto sito</th><th>Differenza</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
-			foreach ( $g as $r ) {
-				$diff = null === $r['netto_sito'] ? null : $r['netto_sito'] - $r['netto_amz'];
-				printf(
-					'<tr><td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="color:%s">%s</td><td>%s</td></tr>',
-					esc_html( mb_strimwidth( $r['titolo'], 0, 60, '…' ) ),
-					esc_html( $r['sku'] ),
-					esc_html( self::money( $r['prezzo_amz'] ) ),
-					esc_html( self::money( $r['commissioni'] ) ),
-					esc_html( self::money( $r['netto_amz'] ) ),
-					esc_html( self::money( $r['prezzo_sito'] ) ),
-					esc_html( self::money( $r['netto_sito'] ) ),
-					null !== $diff && $diff < 0 ? '#b32d2e' : '#007017',
-					esc_html( null === $diff ? '—' : ( $diff >= 0 ? '+' : '' ) . self::money( $diff ) ),
-					esc_html( self::money( $r['pari'] ) )
-				);
-			}
-			echo '</tbody></table>';
-		}
-
-		// Problemi schede.
+		// Problemi schede, raggruppati per tipo di errore.
 		echo '<h2>Problemi delle schede Amazon</h2>';
-		if ( ! $st['problemi'] ) {
-			echo '<p>' . ( $st['finished'] ? 'Nessun errore segnalato da Amazon. ✅' : 'Nessun dato ancora.' ) . '</p>';
-		} else {
-			echo '<table class="widefat striped"><thead><tr><th>SKU</th><th>Prodotto</th><th>Stato</th><th>Errori segnalati da Amazon</th></tr></thead><tbody>';
-			$mon = SSFA_Monitor::monitorati();
-			uksort( $st['problemi'], fn( $a, $b ) => empty( $mon['sku'][ $a ] ) <=> empty( $mon['sku'][ $b ] ) );
-			foreach ( $st['problemi'] as $sku => $pr ) {
-				printf( '<tr%s><td><code>%s</code></td>', empty( $mon['sku'][ $sku ] ) ? '' : ' style="background:#fde8e8"', esc_html( $sku ) );
-				printf( '<td>%s</td><td>%s</td><td>%s</td></tr>', esc_html( mb_strimwidth( $pr['titolo'], 0, 60, '…' ) ), esc_html( $pr['stato'] ), esc_html( implode( ' / ', $pr['errori'] ) ) );
+		$mon  = SSFA_Monitor::monitorati();
+		$tipi = array();
+		foreach ( $st['problemi'] as $sku => $pr ) {
+			if ( ! self::passa( $sku, $fba_di[ $sku ] ?? false, $f ) ) {
+				continue;
 			}
-			echo '</tbody></table><p class="description">In rosso (e nelle email) solo i prodotti che hai anche sul sito. Si correggono in Seller Central → Inventario → Gestisci tutto l\'inventario (filtro «Errori»).</p>';
+			foreach ( $pr['codici'] ?? array() as $i => $c ) {
+				$tipi[ $c ]['msg']     = $tipi[ $c ]['msg'] ?? $pr['errori'][ $i ];
+				$tipi[ $c ]['sku'][]   = $sku;
+			}
+		}
+		if ( ! $tipi ) {
+			echo '<p>' . ( $st['finished'] ? 'Nessun errore segnalato da Amazon. ✅' : 'Nessun dato ancora.' ) . '</p>';
+		}
+		uasort( $tipi, fn( $a, $b ) => count( array_filter( $b['sku'], fn( $s ) => ! empty( $mon['sku'][ $s ] ) ) ) <=> count( array_filter( $a['sku'], fn( $s ) => ! empty( $mon['sku'][ $s ] ) ) ) ?: count( $b['sku'] ) <=> count( $a['sku'] ) );
+		foreach ( $tipi as $c => $t ) {
+			$suoi = count( array_filter( $t['sku'], fn( $s ) => ! empty( $mon['sku'][ $s ] ) ) );
+			printf( '<details style="margin:8px 0;background:#fff;border:1px solid #dcdcde;padding:6px 10px" %s><summary style="cursor:pointer"><strong>%s</strong> — %d schede%s</summary>', $suoi ? 'open' : '', esc_html( mb_strimwidth( $t['msg'], 0, 120, '…' ) ), count( $t['sku'] ), $suoi ? ', di cui <strong>' . $suoi . ' sul sito</strong>' : '' );
+			$sp = SSFA_Monitor::spiegazione( $c );
+			if ( $sp ) {
+				printf( '<p style="margin:6px 0;color:#1d2327">💡 %s</p>', esc_html( $sp ) );
+			}
+			printf( '<p style="margin:6px 0"><button type="button" class="button button-small ssfa-ignora" data-codice="%s">Ignora questo tipo di errore</button> <small>Codice Amazon %s</small></p>', esc_attr( $c ), esc_html( $c ) );
+			echo '<table class="widefat striped"><tbody>';
+			usort( $t['sku'], fn( $a, $b ) => empty( $mon['sku'][ $a ] ) <=> empty( $mon['sku'][ $b ] ) );
+			foreach ( $t['sku'] as $sku ) {
+				$pr = $st['problemi'][ $sku ];
+				echo '<tr' . ( empty( $mon['sku'][ $sku ] ) ? '' : ' style="background:#fde8e8"' ) . '>';
+				printf( '<td style="width:180px"><code>%s</code>%s</td><td>%s', esc_html( $sku ), ( $fba_di[ $sku ] ?? false ) ? ' <small>FBA</small>' : '', esc_html( $pr['titolo'] ) );
+				if ( '100470' === (string) $c && ! empty( $pr['parole'] ) ) {
+					printf(
+						'<div class="ssfa-titolo" data-sku="%s" style="margin-top:6px"><textarea rows="2" class="large-text">%s</textarea><button type="button" class="button button-small" data-op="verifica">Verifica con Amazon</button> <button type="button" class="button button-small button-primary" data-op="applica">Correggi titolo su Amazon</button> <span class="ssfa-esito"></span></div>',
+						esc_attr( $sku ),
+						esc_textarea( SSFA_Monitor::titolo_proposto( $pr['titolo'], $pr['parole'] ) )
+					);
+				}
+				echo '</td></tr>';
+			}
+			echo '</tbody></table></details>';
+		}
+		$ign = SSFA_Monitor::ignorati();
+		if ( $ign ) {
+			echo '<p class="description">Tipi di errore ignorati: ';
+			foreach ( $ign as $c ) {
+				printf( '<code>%s</code> <a href="#" class="ssfa-ignora" data-codice="%s" data-si="0">mostra di nuovo</a> ', esc_html( $c ), esc_attr( $c ) );
+			}
+			echo '(vale dal prossimo controllo).</p>';
 		}
 	}
 
@@ -898,6 +1042,38 @@ class SSFA_Admin {
 				'message' => $st['message'],
 			)
 		);
+	}
+
+	private static function ajax_guard() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_send_json_error( 'Permesso negato' );
+		}
+	}
+
+	/** Verifica o applica un nuovo titolo su Amazon. */
+	public static function ajax_titolo() {
+		self::ajax_guard();
+		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		$r   = SSFA_Monitor::correggi_titolo( $sku, sanitize_text_field( wp_unslash( $_POST['titolo'] ?? '' ) ), 'applica' !== ( $_POST['op'] ?? '' ) );
+		if ( is_wp_error( $r ) ) {
+			wp_send_json_error( $r->get_error_message() );
+		}
+		wp_send_json_success( 'applica' === ( $_POST['op'] ?? '' ) ? '✅ Titolo inviato ad Amazon (visibile entro qualche ora).' : '✅ Amazon accetta questo titolo.' );
+	}
+
+	public static function ajax_ignora() {
+		self::ajax_guard();
+		SSFA_Monitor::ignora( sanitize_text_field( wp_unslash( $_POST['codice'] ?? '' ) ), '0' !== ( $_POST['si'] ?? '1' ) );
+		wp_send_json_success();
+	}
+
+	/** Salva il prezzo di acquisto di uno SKU (vuoto = cancella). */
+	public static function ajax_costo() {
+		self::ajax_guard();
+		$v = trim( (string) wp_unslash( $_POST['costo'] ?? '' ) );
+		SSFA_Monitor::salva_costo( sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) ), '' === $v ? null : (float) str_replace( ',', '.', $v ) );
+		wp_send_json_success();
 	}
 
 	public static function ajax_poll() {

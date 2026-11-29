@@ -56,6 +56,30 @@ jQuery(function ($) {
 	}
 	$ctl.on('click', function () { $ctl.prop('disabled', true); $cst.text('Avvio…'); controlli('avvia'); });
 
+	/* ---------- Controlli: costo, titoli, errori ignorati ---------- */
+	$(document).on('change', '.ssfa-costo', function () {
+		var $i = $(this);
+		$i.css('background', '#fff8e5');
+		$.post(SSFA.ajax, { action: 'ssfa_costo', _ajax_nonce: SSFA.nonce, sku: $i.closest('tr').data('sku'), costo: $i.val() }, function (r) {
+			$i.css('background', r && r.success ? '#e7f7ed' : '#fde8e8');
+		});
+	});
+	$(document).on('click', '.ssfa-titolo button', function () {
+		var $b = $(this), $box = $b.closest('.ssfa-titolo'), op = $b.data('op'), $es = $box.find('.ssfa-esito');
+		if (op === 'applica' && !confirm('Inviare il nuovo titolo ad Amazon?')) { return; }
+		$box.find('button').prop('disabled', true); $es.text(op === 'applica' ? 'Invio…' : 'Verifica…');
+		$.post(SSFA.ajax, { action: 'ssfa_titolo', _ajax_nonce: SSFA.nonce, sku: $box.data('sku'), titolo: $box.find('textarea').val(), op: op }, function (r) {
+			$es.text(r && r.success ? r.data : '❌ ' + (r && r.data ? r.data : 'errore'));
+			$box.find('button').prop('disabled', false);
+		}).fail(function () { $es.text('❌ errore di rete'); $box.find('button').prop('disabled', false); });
+	});
+	$(document).on('click', '.ssfa-ignora', function (e) {
+		e.preventDefault();
+		var si = String($(this).data('si')) !== '0';
+		if (si && !confirm('Non mostrare più questo tipo di errore (né nelle email)?')) { return; }
+		$.post(SSFA.ajax, { action: 'ssfa_ignora', _ajax_nonce: SSFA.nonce, codice: $(this).data('codice'), si: si ? 1 : 0 }, function () { location.reload(); });
+	});
+
 	$btn.on('click', function () {
 		$btn.prop('disabled', true);
 		$st.text('Richiesta inviata ad Amazon…');

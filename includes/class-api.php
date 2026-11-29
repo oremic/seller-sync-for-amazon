@@ -248,6 +248,39 @@ class SSFA_API {
 		);
 	}
 
+	/** Cambia il titolo di un'offerta. $preview = true: Amazon controlla soltanto. */
+	public static function patch_title( $sku, $product_type, $title, $preview = true ) {
+		$s     = ssfa_settings();
+		$query = array(
+			'marketplaceIds' => $s['marketplace_id'],
+			'issueLocale'    => 'it_IT',
+		);
+		if ( $preview ) {
+			$query['mode'] = 'VALIDATION_PREVIEW';
+		}
+		return self::request(
+			'PATCH',
+			'/listings/2021-08-01/items/' . rawurlencode( $s['seller_id'] ) . '/' . rawurlencode( $sku ),
+			$query,
+			array(
+				'productType' => $product_type,
+				'patches'     => array(
+					array(
+						'op'    => 'replace',
+						'path'  => '/attributes/item_name',
+						'value' => array(
+							array(
+								'value'          => $title,
+								'language_tag'   => 'it_IT',
+								'marketplace_id' => $s['marketplace_id'],
+							),
+						),
+					),
+				),
+			)
+		);
+	}
+
 	/** Cerca nel catalogo Amazon un prodotto tramite EAN. */
 	public static function search_catalog_ean( $ean ) {
 		$s = ssfa_settings();
