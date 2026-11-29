@@ -711,7 +711,7 @@ class SSFA_Monitor {
 	/**
 	 * Guadagno per canale, tutto SENZA IVA:
 	 * ricavo Amazon = prezzo / (1 + IVA) − commissioni; ricavo sito = prezzo / (1 + IVA) − costo pagamenti.
-	 * Utile = ricavo − costo di acquisto. «pari» = prezzo sito (IVA inclusa) che dà lo stesso ricavo di Amazon.
+	 * Utile = ricavo − costo di acquisto − spedizione e imballaggio. «pari» = prezzo sito (IVA inclusa) con lo stesso utile di Amazon.
 	 */
 	public static function guadagni() {
 		$st  = self::stato();
@@ -729,25 +729,40 @@ class SSFA_Monitor {
 			$netto      = (float) $l['price'] / $iva - $st['commissioni'][ $sku ];
 			$netto_sito = null === $sito ? null : $sito / $iva - $sito * $pct;
 			list( $costo, $testo, $mancanti ) = self::costo_di( $sku );
-			$v     = $st['vendite'][ $sku ] ?? array();
-			$out[] = array(
+			$fba = 0 === stripos( (string) $l['channel'], 'AMAZON' );
+			// Spedizione e imballaggio: già dentro la composizione se contiene articoli SPED…/IMB…, altrimenti valori medi.
+			$codici   = array_keys( self::composizione( is_numeric( str_replace( ',', '.', $testo ) ) ? '' : $testo ) );
+			$ha_sped  = (bool) array_filter( $codici, fn( $c ) => 0 === strpos( $c, 'SPED' ) );
+			$ha_imb   = (bool) array_filter( $codici, fn( $c ) => 0 === strpos( $c, 'IMB' ) );
+			$incluso  = $ha_sped && $ha_imb;
+			$sped     = ( $ha_sped ? 0.0 : (float) $s['sped_pacco'] ) + ( $ha_imb ? 0.0 : (float) $s['imb_pacco'] );
+			$log_amz  = $fba ? (float) $s['fba_invio'] : $sped;
+			$log_sito = $sped;
+			$v        = $st['vendite'][ $sku ] ?? array();
+			$utile_a  = null === $costo ? null : $netto - $costo - $log_amz;
+			$utile_s  = null === $costo || null === $netto_sito ? null : $netto_sito - $costo - $log_sito;
+			$out[]    = array(
 				'sku'         => $sku,
 				'asin'        => $l['asin'],
 				'titolo'      => $l['title'],
-				'fba'         => 0 === stripos( (string) $l['channel'], 'AMAZON' ),
+				'fba'         => $fba,
 				'prezzo_amz'  => (float) $l['price'],
 				'commissioni' => $st['commissioni'][ $sku ],
 				'netto_amz'   => $netto,
 				'prezzo_sito' => $sito,
 				'netto_sito'  => $netto_sito,
-				'pari'        => ( 1 / $iva - $pct ) > 0 ? $netto / ( 1 / $iva - $pct ) : null,
+				'log_amz'     => $log_amz,
+				'log_sito'    => $log_sito,
+				'log_incluso' => $incluso,
+				// Prezzo sito (IVA inclusa) che lascia lo stesso utile di Amazon.
+				'pari'        => ( 1 / $iva - $pct ) > 0 ? ( $netto - $log_amz + $log_sito ) / ( 1 / $iva - $pct ) : null,
 				'costo'       => $costo,
 				'costo_testo' => $testo,
 				'mancanti'    => $mancanti,
-				'utile_amz'   => null === $costo ? null : $netto - $costo,
-				'utile_sito'  => null === $costo || null === $netto_sito ? null : $netto_sito - $costo,
-				'margine_amz' => null === $costo || $l['price'] <= 0 ? null : ( $netto - $costo ) / ( (float) $l['price'] / $iva ) * 100,
-				'utile_30'    => null === $costo ? null : (int) ( $v['amz'] ?? 0 ) * ( $netto - $costo ) + ( null === $netto_sito ? 0 : (int) ( $v['sito'] ?? 0 ) * ( $netto_sito - $costo ) ),
+				'utile_amz'   => $utile_a,
+				'utile_sito'  => $utile_s,
+				'margine_amz' => null === $utile_a || $l['price'] <= 0 ? null : $utile_a / ( (float) $l['price'] / $iva ) * 100,
+				'utile_30'    => null === $costo ? null : (int) ( $v['amz'] ?? 0 ) * $utile_a + ( null === $utile_s ? 0 : (int) ( $v['sito'] ?? 0 ) * $utile_s ),
 			);
 		}
 		usort( $out, fn( $a, $b ) => ( $b['utile_30'] ?? -INF ) <=> ( $a['utile_30'] ?? -INF ) ?: strcmp( $a['sku'], $b['sku'] ) );
@@ -812,7 +827,7 @@ class SSFA_Monitor {
 			}
 		}
 		foreach ( self::in_perdita() as $g ) {
-			$out[ 'perdita:' . $g['sku'] ] = $voce( 'perdita', $g['sku'], $asin_di[ $g['sku'] ] ?? '', $g['titolo'], sprintf( 'venduto a %s € (IVA incl.) ti restano %s € dopo IVA, commissioni e acquisto.', number_format_i18n( $g['prezzo_amz'], 2 ), number_format_i18n( $g['utile_amz'], 2 ) ) );
+			$out[ 'perdita:' . $g['sku'] ] = $voce( 'perdita', $g['sku'], $asin_di[ $g['sku'] ] ?? '', $g['titolo'], sprintf( 'venduto a %s € (IVA incl.) ti restano %s € dopo IVA, commissioni, acquisto e spedizione.', number_format_i18n( $g['prezzo_amz'], 2 ), number_format_i18n( $g['utile_amz'], 2 ) ) );
 		}
 		$mon = self::monitorati();
 		foreach ( $st['offerte'] as $asin => $o ) {

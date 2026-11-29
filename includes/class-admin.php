@@ -575,6 +575,7 @@ class SSFA_Admin {
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
 		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
 		self::row( 'Aliquota IVA dei prezzi (%)', sprintf( '<input name="iva_pct" type="number" step="0.1" min="0" max="30" value="%s" style="width:90px"><p class="description">I prezzi di vendita sono IVA inclusa: l\'utile si calcola togliendo l\'IVA, con i costi di acquisto senza IVA.</p>', esc_attr( $s['iva_pct'] ) ) );
+		self::row( 'Spedizione e imballaggio (senza IVA)', sprintf( 'Corriere per pacco <input name="sped_pacco" type="text" value="%s" style="width:70px"> €&nbsp;&nbsp; Imballaggio per pacco <input name="imb_pacco" type="text" value="%s" style="width:70px"> €&nbsp;&nbsp; Invio ai magazzini Amazon (FBA) per pezzo <input name="fba_invio" type="text" value="%s" style="width:70px"> €<p class="description">Valori medi, tolti dall\'utile: corriere + imballaggio per ogni vendita spedita da te (Amazon e sito); per le offerte FBA solo l\'invio al magazzino (spedizione al cliente e imballo li fa Amazon e sono già nelle commissioni). Per un prodotto diverso (es. pacco grande 60x40) aggiungi alla sua composizione un articolo che inizia con <code>SPED</code> o <code>IMB</code> (es. <code>2x T60X40 + 1x SPED-GRANDE</code>): per quel prodotto sostituisce il valore medio.</p>', esc_attr( $s['sped_pacco'] ), esc_attr( $s['imb_pacco'] ), esc_attr( $s['fba_invio'] ) ) );
 		echo '</table>';
 		submit_button( 'Salva impostazioni' );
 		echo '</form>';
@@ -752,14 +753,14 @@ class SSFA_Admin {
 		$g   = array_filter( SSFA_Monitor::guadagni(), fn( $r ) => self::passa( $r['sku'], $r['fba'], $f ) );
 		$iva = (float) ssfa_settings()['iva_pct'];
 		echo '<h2 id="ssfa-guadagno">Guadagno e utile</h2>';
-		printf( '<p class="description">Tutto <strong>senza IVA</strong> (IVA %s%%): i prezzi di vendita sono IVA inclusa e l\'IVA si versa, quella sugli acquisti si recupera. Nella colonna <strong>Costo</strong> scrivi il costo di acquisto senza IVA (es. <code>8.50</code>) oppure la <strong>composizione</strong> con i codici degli articoli base (es. <code>2x T40X30 + 1x PINZA</code>): kit e confezioni usano così i costi dei singoli. Si salva da solo. Ricavo Amazon = prezzo senza IVA − commissioni. «Prezzo sito a pari guadagno» (IVA inclusa) = il prezzo più basso a cui vendere sul sito ricavando come su Amazon.</p>', esc_html( number_format_i18n( $iva, 0 ) ) );
+		printf( '<p class="description">Tutto <strong>senza IVA</strong> (IVA %s%%): i prezzi di vendita sono IVA inclusa e l\'IVA si versa, quella sugli acquisti si recupera. Nella colonna <strong>Costo</strong> scrivi il costo di acquisto senza IVA (es. <code>8.50</code>) oppure la <strong>composizione</strong> con i codici degli articoli base (es. <code>2x T40X30 + 1x PINZA</code>): kit e confezioni usano così i costi dei singoli. Si salva da solo. Ricavo Amazon = prezzo senza IVA − commissioni. Utile = ricavo − costo − spedizione e imballaggio (valori medi in Impostazioni). «Prezzo sito a pari guadagno» (IVA inclusa) = il prezzo più basso a cui vendere sul sito ricavando come su Amazon.</p>', esc_html( number_format_i18n( $iva, 0 ) ) );
 		if ( ! $g ) {
 			echo '<p>Nessun dato ancora.</p>';
 		} else {
 			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
 			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
 			printf( '<p style="font-size:14px">Prodotti con costo: <strong>%d</strong> di %d. Utile stimato ultimi 30 giorni: <strong style="color:%s">%s</strong></p>', $con, count( $g ), $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
-			echo '<table class="widefat striped" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
+			echo '<table class="widefat striped" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
 			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
 			foreach ( $g as $r ) {
 				$sotto = null !== $r['costo'] && ! is_numeric( str_replace( ',', '.', $r['costo_testo'] ) ) ? '= ' . self::money( $r['costo'] ) : '';
@@ -768,10 +769,11 @@ class SSFA_Admin {
 				}
 				echo '<tr data-sku="' . esc_attr( $r['sku'] ) . '">' . self::celle_id( $r['asin'], $r['sku'], $r['fba'] ); // phpcs:ignore
 				printf(
-					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td></tr>',
+					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td></tr>',
 					esc_html( mb_strimwidth( $r['titolo'], 0, 55, '…' ) ),
 					esc_attr( $r['costo_testo'] ),
 					$sotto, // phpcs:ignore
+					esc_html( $r['log_incluso'] ? 'nella composizione' : self::money( $r['log_amz'] ) . ( $r['log_sito'] !== $r['log_amz'] ? ' / sito ' . self::money( $r['log_sito'] ) : '' ) ),
 					esc_html( self::money( $r['prezzo_amz'] ) ),
 					esc_html( self::money( $r['commissioni'] ) ),
 					esc_html( self::money( $r['netto_amz'] ) ),
@@ -956,6 +958,9 @@ class SSFA_Admin {
 			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
 			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
 			'iva_pct'        => max( 0, min( 30, (float) ( $_POST['iva_pct'] ?? 22 ) ) ),
+			'sped_pacco'     => max( 0, (float) str_replace( ',', '.', $_POST['sped_pacco'] ?? 0 ) ),
+			'imb_pacco'      => max( 0, (float) str_replace( ',', '.', $_POST['imb_pacco'] ?? 0 ) ),
+			'fba_invio'      => max( 0, (float) str_replace( ',', '.', $_POST['fba_invio'] ?? 0 ) ),
 		);
 		// I segreti vuoti significano "non cambiare".
 		foreach ( array( 'client_secret', 'refresh_token' ) as $k ) {
