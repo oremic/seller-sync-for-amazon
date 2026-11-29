@@ -1,0 +1,784 @@
+<?php
+/**
+ * Pagine di amministrazione: WooCommerce → Amazon Sync.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class SSFA_Admin {
+
+	const SLUG = 'seller-sync-for-amazon';
+	const CAP  = 'manage_woocommerce';
+
+	public static function init() {
+		add_action( 'admin_menu', array( __CLASS__, 'menu' ), 99 );
+		foreach ( array( 'save_settings', 'test', 'import', 'link', 'unlink', 'apply', 'clear_log', 'create' ) as $a ) {
+			add_action( 'admin_post_ssfa_' . $a, array( __CLASS__, 'do_' . $a ) );
+		}
+		add_action( 'wp_ajax_ssfa_start', array( __CLASS__, 'ajax_start' ) );
+		add_action( 'wp_ajax_ssfa_poll', array( __CLASS__, 'ajax_poll' ) );
+		add_action( 'wp_ajax_ssfa_aplus', array( __CLASS__, 'ajax_aplus' ) );
+		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
+		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
+	}
+
+	public static function menu() {
+		$hook = add_submenu_page( 'woocommerce', 'Amazon Sync', 'Amazon Sync', self::CAP, self::SLUG, array( __CLASS__, 'page' ) );
+		add_action(
+			'admin_print_scripts-' . $hook,
+			function () {
+				wp_enqueue_script( 'ssfa-admin', SSFA_URL . 'assets/admin.js', array( 'jquery' ), SSFA_VERSION, true );
+				wp_localize_script(
+					'ssfa-admin',
+					'SSFA',
+					array(
+						'ajax'  => admin_url( 'admin-ajax.php' ),
+						'nonce' => wp_create_nonce( 'ssfa_ajax' ),
+					)
+				);
+			}
+		);
+	}
+
+	/* ---------- Utilità ---------- */
+
+	private static function url( $tab = 'prodotti' ) {
+		return admin_url( 'admin.php?page=' . self::SLUG . '&tab=' . $tab );
+	}
+
+	private static function notice( $msg, $type = 'success', $link = '' ) {
+		set_transient( 'ssfa_notice_' . get_current_user_id(), array( $msg, $type, $link ), 120 );
+	}
+
+	private static function guard( $action ) {
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_die( 'Permesso negato.' );
+		}
+		check_admin_referer( $action );
+	}
+
+	/** Id HTML della riga di uno SKU, per tornare esattamente lì. */
+	private static function row_id( $sku ) {
+		return 'r-' . substr( md5( $sku ), 0, 10 );
+	}
+
+	private static function back( $tab, $sku = '' ) {
+		// Torna alla pagina di prima (con i filtri) se era Amazon Sync, sulla riga del prodotto.
+		$ref = wp_get_referer();
+		$url = $ref && false !== strpos( $ref, 'page=' . self::SLUG ) ? strtok( $ref, '#' ) : self::url( $tab );
+		wp_safe_redirect( $url . ( '' !== $sku ? '#' . self::row_id( $sku ) : '' ) );
+		exit;
+	}
+
+	private static function money( $v ) {
+		return null === $v || '' === $v ? '—' : number_format_i18n( (float) $v, 2 ) . ' €';
+	}
+
+	/* ---------- Pagina ---------- */
+
+	public static function page() {
+		$tab  = sanitize_key( $_GET['tab'] ?? 'prodotti' );
+		$tabs = array(
+			'prodotti'     => 'Prodotti Amazon',
+			'solo-sito'    => 'Solo sul sito (' . count( self::solo_sito_items() ) . ')',
+			'aplus'        => 'A+ Amazon',
+			'impostazioni' => 'Impostazioni',
+			'registro'     => 'Registro',
+		);
+		echo '<div class="wrap"><h1>Amazon Sync</h1>';
+		$n = get_transient( 'ssfa_notice_' . get_current_user_id() );
+		if ( $n ) {
+			delete_transient( 'ssfa_notice_' . get_current_user_id() );
+			$link = empty( $n[2] ) ? '' : sprintf( ' <a href="%s" target="_blank">Apri il prodotto</a>', esc_url( $n[2] ) );
+			printf( '<div class="notice notice-%s is-dismissible"><p>%s%s</p></div>', esc_attr( $n[1] ), esc_html( $n[0] ), $link ); // phpcs:ignore
+		}
+		echo '<nav class="nav-tab-wrapper">';
+		foreach ( $tabs as $k => $label ) {
+			$attiva = $tab === $k || ( 'crea' === $tab && 'solo-sito' === $k );
+			printf( '<a href="%s" class="nav-tab %s">%s</a>', esc_url( self::url( $k ) ), $attiva ? 'nav-tab-active' : '', esc_html( $label ) );
+		}
+		echo '</nav>';
+		if ( 'crea' === $tab ) {
+			self::tab_create();
+		} elseif ( 'solo-sito' === $tab ) {
+			self::solo_sito();
+		} elseif ( 'aplus' === $tab ) {
+			self::tab_aplus();
+		} elseif ( 'impostazioni' === $tab ) {
+			self::tab_settings();
+		} elseif ( 'registro' === $tab ) {
+			self::tab_log();
+		} else {
+			self::tab_products();
+		}
+		echo '</div>';
+	}
+
+	private static function tab_products() {
+		$st   = SSFA_Sync::state();
+		$plan = SSFA_Sync::plan();
+		$s    = ssfa_settings();
+		echo '<p style="margin-top:16px">';
+		echo '<button type="button" class="button button-secondary" id="ssfa-refresh">Aggiorna elenco da Amazon</button> ';
+		printf( '<span id="ssfa-status">%s</span>', esc_html( $st['message'] ? $st['message'] . ( $st['finished'] ? ' (' . $st['finished'] . ')' : '' ) : 'Elenco mai scaricato.' ) );
+		echo '</p>';
+
+		if ( ! $plan ) {
+			echo '<p>Nessuna offerta Amazon in memoria. Compila le Impostazioni, poi premi «Aggiorna elenco da Amazon» (Amazon impiega da 1 a 15 minuti a preparare l\'elenco).</p>';
+			return;
+		}
+
+		$todo = array_filter( $plan, fn( $p ) => in_array( $p['action'], array( 'to_site', 'to_amazon' ), true ) );
+		printf(
+			'<p>Prezzo base: <strong>%s</strong> · Ricarico sito: <strong>%s%%</strong> · Aggiornamento automatico dei prezzi: <strong>%s</strong></p>',
+			'amazon' === $s['default_mode'] ? 'comanda Amazon' : 'comanda il sito',
+			esc_html( $s['markup'] ),
+			$s['auto_sync'] ? 'attivo' : 'spento (solo anteprima)'
+		);
+
+		$free = self::products_without_sku();
+		// Filtri: testo (SKU o nome), stato, disponibilità, collegamento.
+		$f = array(
+			'cerca' => sanitize_text_field( wp_unslash( $_GET['cerca'] ?? '' ) ),
+			'stato' => sanitize_key( $_GET['stato'] ?? 'attive' ),
+			'disp'  => sanitize_key( $_GET['disp'] ?? '' ),
+			'coll'  => sanitize_key( $_GET['coll'] ?? '' ),
+			'gest'  => sanitize_key( $_GET['gest'] ?? '' ),
+		);
+		$sel = function ( $name, $opts ) use ( $f ) {
+			$h = '<select name="' . esc_attr( $name ) . '">';
+			foreach ( $opts as $v => $label ) {
+				$h .= sprintf( '<option value="%s" %s>%s</option>', esc_attr( $v ), selected( $f[ $name ], $v, false ), esc_html( $label ) );
+			}
+			return $h . '</select> ';
+		};
+		echo '<form method="get" style="margin:8px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
+		printf( '<input type="hidden" name="page" value="%s"><input type="hidden" name="tab" value="prodotti">', esc_attr( self::SLUG ) );
+		printf( '<input type="search" name="cerca" value="%s" placeholder="SKU o nome (es. NEG_)" style="width:220px"> ', esc_attr( $f['cerca'] ) );
+		echo $sel( 'stato', array( 'attive' => 'Solo attive', 'inattive' => 'Solo inattive', 'tutte' => 'Attive e inattive' ) ); // phpcs:ignore
+		echo $sel( 'disp', array( '' => 'Qualsiasi disponibilità', 'si' => 'Disponibili (qtà > 0)', 'no' => 'Esaurite (qtà 0)', 'fba' => 'Gestite da Amazon (FBA)' ) ); // phpcs:ignore
+		echo $sel( 'gest', array( '' => 'Venditore e Amazon', 'venditore' => 'Gestite dal venditore', 'amazon' => 'Gestite da Amazon (FBA)' ) ); // phpcs:ignore
+		echo $sel( 'coll', array( '' => 'Collegate e non', 'si' => 'Solo collegate', 'no' => 'Solo non collegate' ) ); // phpcs:ignore
+		echo self::per_page_select(); // phpcs:ignore
+		printf( '<button class="button">Filtra</button> <a href="%s">Azzera</a></form>', esc_url( self::url() ) );
+
+		$totale = count( $plan );
+		foreach ( $plan as $k => $r ) {
+			$l   = $r['listing'];
+			$st  = strtolower( $l['status'] );
+			$fba = 0 === stripos( (string) $l['channel'], 'AMAZON' );
+			$qty = (int) $l['qty'];
+			$via = ( '' !== $f['cerca'] && false === mb_stripos( $k, $f['cerca'] ) && false === mb_stripos( $l['title'], $f['cerca'] ) )
+				|| ( 'attive' === $f['stato'] && 'active' !== $st )
+				|| ( 'inattive' === $f['stato'] && 'active' === $st )
+				|| ( 'si' === $f['disp'] && ( $fba || $qty <= 0 ) )
+				|| ( 'no' === $f['disp'] && ( $fba || $qty > 0 ) )
+				|| ( 'fba' === $f['disp'] && ! $fba )
+				|| ( 'venditore' === $f['gest'] && $fba )
+				|| ( 'amazon' === $f['gest'] && ! $fba )
+				|| ( 'si' === $f['coll'] && ! $r['pid'] )
+				|| ( 'no' === $f['coll'] && $r['pid'] );
+			if ( $via ) {
+				unset( $plan[ $k ] );
+			}
+		}
+		printf( '<p>Trovate <strong>%d</strong> offerte su %d.</p>', count( $plan ), (int) $totale );
+		list( $plan, $nav ) = self::paginate( $plan );
+		echo $nav; // phpcs:ignore
+		// Riga appena modificata: spazio per la barra in alto ed evidenziazione.
+		echo '<style>.widefat tr[id]{scroll-margin-top:80px}.widefat tr:target td{background:#fff3b0;transition:background 2s}</style>';
+		echo '<table class="widefat striped"><thead><tr><th>SKU Amazon</th><th>Prodotto Amazon</th><th>Prezzo Amazon</th><th>Prodotto sito</th><th>Prezzo sito</th><th>Comanda</th><th>Cosa succederà</th><th>Azioni</th></tr></thead><tbody>';
+		foreach ( $plan as $sku => $r ) {
+			$l = $r['listing'];
+			printf( '<tr id="%s">', esc_attr( self::row_id( $sku ) ) );
+			printf( '<td><code>%s</code><br><small>%s</small></td>', esc_html( $sku ), esc_html( $l['asin'] ) );
+			printf( '<td>%s<br><small>%s · %s</small></td>', esc_html( $l['title'] ), esc_html( $l['status'] ), esc_html( 0 === stripos( (string) $l['channel'], 'AMAZON' ) ? 'FBA (gestito da Amazon)' : 'qtà ' . $l['qty'] ) );
+			printf( '<td>%s</td>', esc_html( self::money( $l['price'] ) ) );
+			if ( $r['pid'] ) {
+				printf( '<td><a href="%s">%s</a></td>', esc_url( get_edit_post_link( $r['pid'] ) ), esc_html( get_the_title( $r['pid'] ) ) );
+				printf( '<td>%s</td>', esc_html( self::money( $r['site'] ) ) );
+				printf( '<td>%s</td>', esc_html( array( 'amazon' => 'Amazon', 'site' => 'Sito', 'off' => 'Nessuno' )[ $r['mode'] ] ?? '' ) );
+			} else {
+				echo '<td colspan="3"><em>Non collegato</em></td>';
+			}
+			echo '<td>' . esc_html( self::describe( $r ) ) . '</td><td>';
+			if ( ! $r['pid'] ) {
+				self::form_start( 'import' );
+				printf( '<input type="hidden" name="sku" value="%s"><button class="button button-small">Crea sul sito</button></form>', esc_attr( $sku ) );
+				if ( $free ) {
+					self::form_start( 'link', 'margin-top:4px' );
+					$best = self::best_match( $l['title'], $free );
+					printf( '<input type="hidden" name="sku" value="%s"><select name="pid" style="width:320px;max-width:100%%"><option value="">Collega a…</option>', esc_attr( $sku ) );
+					foreach ( $free as $id => $name ) {
+						printf( '<option value="%d" %s>%s</option>', (int) $id, selected( $best, $id, false ), esc_html( $name ) );
+					}
+					echo '</select> <button class="button button-small">Collega</button></form>';
+				}
+			} else {
+				self::form_start( 'unlink' );
+				printf( '<input type="hidden" name="pid" value="%d"><button class="button button-small" onclick="return confirm(\'Scollegare questo prodotto da Amazon? (il suo SKU sul sito verrà svuotato)\')">Scollega</button></form>', (int) $r['pid'] );
+			}
+			echo '</td></tr>';
+		}
+		echo '</tbody></table>';
+		echo $nav; // phpcs:ignore
+
+		$stock = SSFA_Sync::stock_plan();
+		if ( $todo || $stock ) {
+			self::form_start( 'apply', 'margin-top:16px' );
+			$txt = sprintf( 'Applica ora: %d prezzi, %d quantità', count( $todo ), count( $stock ) );
+			printf( '<button class="button button-primary" onclick="return confirm(\'%s?\')">%s</button></form>', esc_js( $txt ), esc_html( $txt ) );
+			if ( $stock ) {
+				echo '<details style="margin-top:8px"><summary>Quantità che cambieranno (' . count( $stock ) . ')</summary><ul style="list-style:disc;margin-left:20px">';
+				foreach ( $stock as $sku => $c ) {
+					printf( '<li><code>%s</code> %s: %s → %s</li>', esc_html( $sku ), esc_html( get_the_title( $c['pid'] ) ), esc_html( $c['prima'] ), esc_html( $c['dopo'] ) );
+				}
+				echo '</ul></details>';
+			}
+		} else {
+			echo '<p style="margin-top:16px"><strong>Prezzi e quantità dei prodotti collegati sono allineati.</strong></p>';
+		}
+	}
+
+	/* ---------- A+ ---------- */
+
+	private static function tab_aplus() {
+		$prod  = SSFA_Aplus::prodotti();
+		$stato = SSFA_Aplus::stato();
+		$esiti = get_option( 'ssfa_aplus_esiti', array() );
+		$vedi  = sanitize_text_field( wp_unslash( $_GET['asin'] ?? '' ) );
+		echo '<p style="margin-top:16px">Contenuti A+ generati per ogni prodotto con foto e testi del sito (personalizzabili dal profilo del negozio). ';
+		echo '<strong>Verifica</strong> = Amazon controlla senza pubblicare. <strong>Invia</strong> = l\'A+ va in revisione da Amazon (di solito 1–7 giorni) e poi sostituisce quello attuale.</p>';
+		if ( $vedi && isset( $prod[ $vedi ] ) ) {
+			printf( '<h2>Anteprima: %s <a class="button" href="%s">Chiudi</a></h2>', esc_html( get_the_title( $prod[ $vedi ]['pid'] ) ), esc_url( self::url( 'aplus' ) ) );
+			echo SSFA_Aplus::anteprima( $vedi ); // phpcs:ignore
+			return;
+		}
+		echo '<p><button class="button" id="ssfa-aplus-verifica-tutti">Verifica tutti</button> <button class="button button-primary" id="ssfa-aplus-invia-tutti">Invia ad Amazon tutti quelli verificati</button> <span id="ssfa-aplus-stato"></span></p>';
+		echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>ASIN</th><th>A+ attuale su Amazon</th><th>Ultima verifica / invio</th><th>Azioni</th></tr></thead><tbody>';
+		foreach ( $prod as $asin => $x ) {
+			$att = isset( $stato[ $asin ] ) ? implode( ', ', array_map( fn( $d ) => $d['nome'] . ' (' . $d['stato'] . ')', $stato[ $asin ] ) ) : '<em>nessuno</em>';
+			$e   = $esiti[ $asin ] ?? null;
+			$es  = $e ? ( ! empty( $e['inviato'] ) ? '📤 Inviato ' . esc_html( $e['tempo'] ) : ( $e['ok'] ? '✅ Valido' : '❌ ' . esc_html( $e['msg'] ) ) ) : '';
+			printf(
+				'<tr data-asin="%1$s" data-ok="%6$s"><td>%2$s</td><td><code>%1$s</code></td><td>%3$s</td><td class="ssfa-esito">%4$s</td><td><a class="button button-small" href="%5$s">Anteprima</a> <button class="button button-small ssfa-aplus-op" data-op="verifica">Verifica</button> <button class="button button-small ssfa-aplus-op" data-op="invia">Invia</button></td></tr>',
+				esc_attr( $asin ),
+				esc_html( get_the_title( $x['pid'] ) ),
+				wp_kses_post( $att ),
+				$es, // phpcs:ignore -- già sanificato sopra.
+				esc_url( add_query_arg( 'asin', $asin, self::url( 'aplus' ) ) ),
+				$e && $e['ok'] && empty( $e['inviato'] ) ? '1' : '0'
+			);
+		}
+		echo '</tbody></table>';
+	}
+
+	public static function ajax_aplus() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_send_json_error( 'Permesso negato' );
+		}
+		@set_time_limit( 180 );
+		$asin  = sanitize_text_field( wp_unslash( $_POST['asin'] ?? '' ) );
+		$op    = 'invia' === ( $_POST['op'] ?? '' ) ? 'invia' : 'verifica';
+		$esiti = get_option( 'ssfa_aplus_esiti', array() );
+		if ( 'invia' === $op ) {
+			$r = SSFA_Aplus::invia( $asin );
+			if ( is_wp_error( $r ) ) {
+				$esiti[ $asin ] = array( 'ok' => false, 'msg' => $r->get_error_message(), 'tempo' => current_time( 'mysql' ) );
+			} else {
+				$esiti[ $asin ] = array( 'ok' => true, 'msg' => 'Inviato', 'inviato' => $r, 'tempo' => current_time( 'mysql' ) );
+			}
+		} else {
+			$r = SSFA_Aplus::verifica( $asin );
+			if ( is_wp_error( $r ) ) {
+				$esiti[ $asin ] = array( 'ok' => false, 'msg' => $r->get_error_message(), 'tempo' => current_time( 'mysql' ) );
+			} else {
+				$msg            = $r['ok'] ? 'Valido' : implode( ' | ', array_map( fn( $e ) => $e['message'] ?? '', $r['errori'] ) );
+				$esiti[ $asin ] = array( 'ok' => $r['ok'], 'msg' => $msg, 'tempo' => current_time( 'mysql' ) );
+			}
+		}
+		update_option( 'ssfa_aplus_esiti', $esiti, false );
+		wp_send_json_success( $esiti[ $asin ] );
+	}
+
+	/* ---------- Paginazione ---------- */
+
+	/** Prodotti per pagina scelti dall'utente (0 = tutti), ricordati per le prossime volte. */
+	private static function per_page() {
+		$ok = array( 10, 25, 50, 100, 0 );
+		if ( isset( $_GET['n'] ) && in_array( (int) $_GET['n'], $ok, true ) ) {
+			update_user_meta( get_current_user_id(), 'ssfa_per_page', (int) $_GET['n'] );
+			return (int) $_GET['n'];
+		}
+		$v = get_user_meta( get_current_user_id(), 'ssfa_per_page', true );
+		return '' === $v ? 25 : (int) $v;
+	}
+
+	private static function per_page_select() {
+		$cur = self::per_page();
+		$h   = '<label>Mostra <select name="n">';
+		foreach ( array( 10, 25, 50, 100, 0 ) as $v ) {
+			$h .= sprintf( '<option value="%d" %s>%s</option>', $v, selected( $cur, $v, false ), $v ? $v : 'tutti' );
+		}
+		return $h . '</select> per pagina</label> ';
+	}
+
+	/** Restituisce array( righe della pagina corrente, html navigazione ). */
+	private static function paginate( $items ) {
+		$per = self::per_page();
+		$tot = count( $items );
+		if ( ! $per || $tot <= $per ) {
+			return array( $items, '' );
+		}
+		$pagine = (int) ceil( $tot / $per );
+		$pg     = min( $pagine, max( 1, absint( $_GET['pg'] ?? 1 ) ) );
+		$nav    = '<div class="tablenav"><div class="tablenav-pages" style="margin:8px 0">';
+		$nav   .= sprintf( '<span class="displaying-num">Pagina %d di %d</span> ', $pg, $pagine );
+		for ( $i = 1; $i <= $pagine; $i++ ) {
+			$nav .= $i === $pg
+				? sprintf( '<span class="button button-primary" style="margin:0 2px">%d</span>', $i )
+				: sprintf( '<a class="button" style="margin:0 2px" href="%s">%d</a>', esc_url( add_query_arg( 'pg', $i ) ), $i );
+		}
+		$nav .= '</div></div>';
+		return array( array_slice( $items, ( $pg - 1 ) * $per, $per, true ), $nav );
+	}
+
+	/** Prodotti pubblicati sul sito senza un'offerta Amazon collegata. */
+	private static function solo_sito_items() {
+		$listings = get_option( 'ssfa_listings', array() );
+		$righe    = array();
+		foreach ( wc_get_products( array( 'limit' => -1, 'status' => 'publish', 'type' => array( 'simple' ) ) ) as $p ) {
+			$sku = $p->get_sku( 'edit' );
+			if ( '' === $sku || ! isset( $listings[ $sku ] ) ) {
+				$righe[] = $p;
+			}
+		}
+		return $righe;
+	}
+
+	/** Scheda "Solo sul sito": prodotti da poter creare su Amazon. */
+	private static function solo_sito() {
+		$righe = self::solo_sito_items();
+		echo '<p style="margin-top:16px">Prodotti pubblicati sul sito che non hanno un\'offerta Amazon collegata. Con <strong>Crea su Amazon</strong> prepari la scheda, la fai verificare ad Amazon e poi la pubblichi.</p>';
+		if ( ! $righe ) {
+			echo '<p><strong>Tutti i prodotti pubblicati sono collegati ad Amazon.</strong></p>';
+			return;
+		}
+		printf( '<form method="get" style="margin:8px 0"><input type="hidden" name="page" value="%s"><input type="hidden" name="tab" value="solo-sito">%s<button class="button">Applica</button></form>', esc_attr( self::SLUG ), self::per_page_select() ); // phpcs:ignore
+		list( $righe, $nav ) = self::paginate( $righe );
+		echo $nav; // phpcs:ignore
+		echo '<table class="widefat striped"><thead><tr><th>Prodotto sito</th><th>SKU sito</th><th>Prezzo</th><th>Disponibilità</th><th></th></tr></thead><tbody>';
+		foreach ( $righe as $p ) {
+			printf(
+				'<tr><td><a href="%s">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td><a class="button button-small" href="%s">Crea su Amazon</a></td></tr>',
+				esc_url( get_edit_post_link( $p->get_id() ) ),
+				esc_html( $p->get_name() ),
+				esc_html( $p->get_sku() ? $p->get_sku() : '—' ),
+				esc_html( self::money( $p->get_regular_price() ) ),
+				esc_html( $p->is_in_stock() ? 'disponibile' : 'esaurito' ),
+				esc_url( add_query_arg( 'pid', $p->get_id(), self::url( 'crea' ) ) )
+			);
+		}
+		echo '</tbody></table>';
+		echo $nav; // phpcs:ignore
+	}
+
+	/** Modulo "Crea su Amazon". */
+	private static function tab_create() {
+		$pid = absint( $_GET['pid'] ?? 0 );
+		$d   = SSFA_Creator::defaults( $pid );
+		if ( ! $d ) {
+			echo '<p>Prodotto non trovato.</p>';
+			return;
+		}
+		$res = get_transient( 'ssfa_crea_' . get_current_user_id() );
+		if ( $res && (int) $res['pid'] === $pid ) {
+			delete_transient( 'ssfa_crea_' . get_current_user_id() );
+			$d = array_merge( $d, $res['in'] );
+		} else {
+			$res = null;
+		}
+		printf( '<p style="margin-top:16px"><a href="%s">← Torna a «Solo sul sito»</a></p>', esc_url( self::url( 'solo-sito' ) ) );
+		printf( '<h2>Crea su Amazon: %s</h2>', esc_html( get_the_title( $pid ) ) );
+
+		if ( $res ) {
+			$r = $res['r'];
+			if ( is_wp_error( $r ) ) {
+				printf( '<div class="notice notice-error inline"><p>%s</p></div>', esc_html( $r->get_error_message() ) );
+			} else {
+				$cls = $r['ok'] ? 'notice-success' : 'notice-error';
+				$msg = $res['preview']
+					? ( $r['ok'] ? 'Verifica superata: Amazon accetterebbe la scheda. Ora puoi pubblicarla.' : 'Amazon ha trovato dei problemi: correggili e riprova la verifica.' )
+					: ( $r['ok'] ? 'Inviato ad Amazon! La pubblicazione richiede da qualche minuto a qualche ora. Il prodotto del sito è già collegato.' : 'Amazon non ha accettato la scheda.' );
+				printf( '<div class="notice %s inline"><p><strong>%s</strong><br>%s · stato Amazon: %s</p>', esc_attr( $cls ), esc_html( $msg ), esc_html( $r['modo'] ), esc_html( $r['stato'] ) );
+				if ( $r['issues'] ) {
+					echo '<ul style="list-style:disc;margin-left:20px">';
+					foreach ( $r['issues'] as $is ) {
+						$campi = isset( $is['attributeNames'] ) ? ' [' . implode( ', ', (array) $is['attributeNames'] ) . ']' : '';
+						printf( '<li><strong>%s</strong> %s%s</li>', esc_html( $is['severity'] ?? '' ), esc_html( $is['message'] ?? '' ), esc_html( $campi ) );
+					}
+					echo '</ul>';
+				}
+				echo '</div>';
+			}
+		}
+
+		$trovato = $d['ean'] ? SSFA_Creator::trova_ean( $d['ean'] ) : null;
+		if ( $trovato ) {
+			printf( '<div class="notice notice-info inline"><p>Questo EAN esiste già su Amazon: <strong>%s</strong> (ASIN %s). Verrà creata solo la <strong>tua offerta</strong> su quel prodotto.</p></div>', esc_html( $trovato['titolo'] ), esc_html( $trovato['asin'] ) );
+		} else {
+			echo '<div class="notice notice-info inline"><p>EAN non trovato su Amazon: verrà creato un <strong>nuovo prodotto</strong>. Marca, materiale, categoria e altri dati tecnici vengono copiati dalla scheda modello; titolo, descrizioni, foto, EAN, prezzo, pezzi e misure dal sito.</p></div>';
+		}
+
+		self::form_start( 'create' );
+		printf( '<input type="hidden" name="pid" value="%d">', (int) $pid );
+		echo '<table class="form-table">';
+		self::row( 'SKU su Amazon', sprintf( '<input name="sku" class="regular-text" value="%s" required><p class="description">Codice che avrà l\'offerta su Amazon; diventa anche lo SKU del prodotto sul sito (collegamento).</p>', esc_attr( $d['sku'] ) ) );
+		self::row( 'Titolo', sprintf( '<input name="titolo" class="large-text" value="%s" maxlength="200">', esc_attr( $d['titolo'] ) ) );
+		self::row( 'EAN', sprintf( '<input name="ean" class="regular-text" value="%s"><p class="description">Senza EAN Amazon di solito rifiuta i prodotti nuovi (serve un\'esenzione GTIN).</p>', esc_attr( $d['ean'] ) ) );
+		if ( ! $trovato ) {
+			self::row( 'Marca', sprintf( '<input name="marca" class="regular-text" value="%s">', esc_attr( $d['marca'] ) ) );
+			self::row( 'Produttore', sprintf( '<input name="produttore" class="regular-text" value="%s">', esc_attr( $d['produttore'] ) ) );
+			self::row( 'Materiale', sprintf( '<input name="materiale" class="regular-text" value="%s"><p class="description">Es. Ferro, Alluminio, Acciaio inox.</p>', esc_attr( $d['materiale'] ) ) );
+			self::row( 'Paese di origine', sprintf( '<input name="origine" value="%s" maxlength="2" style="width:60px"><p class="description">Codice a 2 lettere: IT Italia, CN Cina, DE Germania…</p>', esc_attr( $d['origine'] ) ) );
+		}
+		self::row( 'Numero di modello', sprintf( '<input name="modelnum" class="regular-text" value="%s" placeholder="se vuoto si usa lo SKU">', esc_attr( $d['modelnum'] ) ) );
+		if ( ! $trovato ) {
+			self::row( 'Punti elenco (uno per riga, max 5)', sprintf( '<textarea name="punti" rows="6" class="large-text">%s</textarea><p class="description">Proposti dalla descrizione breve del sito o in automatico: correggili se serve.</p>', esc_textarea( $d['punti'] ) ) );
+		}
+		self::row( 'Prezzo Amazon (IVA incl.)', sprintf( '<input name="prezzo" type="number" step="0.01" value="%s" style="width:110px"> €', esc_attr( $d['prezzo'] ) ) );
+		self::row( 'Quantità disponibile', sprintf( '<input name="quantita" type="number" min="0" value="%d" style="width:90px">', (int) $d['quantita'] ) );
+		self::row( 'Numero di pezzi', sprintf( '<input name="pezzi" type="number" min="1" value="%d" style="width:90px">', (int) $d['pezzi'] ) );
+		self::row(
+			'Misure singola teglia (cm)',
+			sprintf(
+				'<input name="lunghezza" value="%s" style="width:70px"> × <input name="larghezza" value="%s" style="width:70px"> × <input name="altezza" value="%s" style="width:70px">',
+				esc_attr( $d['lunghezza'] ),
+				esc_attr( $d['larghezza'] ),
+				esc_attr( $d['altezza'] )
+			)
+		);
+		self::row( 'Peso (kg)', sprintf( '<input name="peso" value="%s" style="width:90px"><p class="description">Lascia vuoto per usare quello della scheda modello.</p>', esc_attr( $d['peso'] ) ) );
+		if ( ! $trovato ) {
+			$sel = '<select name="modello" style="max-width:100%">';
+			foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+				if ( 'active' === strtolower( $l['status'] ) ) {
+					$sel .= sprintf( '<option value="%s" %s>%s — %s</option>', esc_attr( $sku ), selected( $d['modello'], $sku, false ), esc_html( $sku ), esc_html( mb_substr( $l['title'], 0, 90 ) ) );
+				}
+			}
+			self::row( 'Scheda modello', $sel . '</select><p class="description">Una tua scheda Amazon simile (stesso materiale e tipo): da qui si copiano marca, categoria e dati tecnici.</p>' );
+		}
+		echo '</table>';
+		echo '<p><button class="button button-secondary" name="invio" value="verifica">Verifica con Amazon (non pubblica)</button> ';
+		echo '<button class="button button-primary" name="invio" value="pubblica" onclick="return confirm(\'Pubblicare davvero questo prodotto su Amazon?\')">Pubblica su Amazon</button></p></form>';
+	}
+
+	private static function describe( $r ) {
+		switch ( $r['action'] ) {
+			case 'to_site':
+				return 'Sito: ' . self::money( $r['site'] ) . ' → ' . self::money( $r['target'] );
+			case 'to_amazon':
+				return 'Amazon: ' . self::money( $r['listing']['price'] ) . ' → ' . self::money( $r['target'] );
+			case 'none':
+				return 'Allineato ✓';
+			case 'skip':
+				return $r['note'];
+			default:
+				return 'Crea il prodotto o collegane uno esistente';
+		}
+	}
+
+	private static function form_start( $action, $style = '' ) {
+		printf( '<form method="post" action="%s" style="%s">', esc_url( admin_url( 'admin-post.php' ) ), esc_attr( $style ) );
+		printf( '<input type="hidden" name="action" value="ssfa_%s">', esc_attr( $action ) );
+		wp_nonce_field( 'ssfa_' . $action );
+	}
+
+	/** Prodotto del sito con il nome più simile al titolo Amazon (solo suggerimento). */
+	private static function best_match( $title, $free ) {
+		$t    = mb_strtolower( $title );
+		$best = 0;
+		$max  = 55; // somiglianza minima in %
+		foreach ( $free as $id => $name ) {
+			similar_text( $t, mb_strtolower( $name ), $pct );
+			if ( $pct > $max ) {
+				$max  = $pct;
+				$best = $id;
+			}
+		}
+		return $best;
+	}
+
+	private static function products_without_sku() {
+		$out = array();
+		$ids = wc_get_products(
+			array(
+				'limit'  => 200,
+				'status' => array( 'publish', 'draft', 'private', 'pending' ),
+				'type'   => array( 'simple', 'variable' ),
+				'return' => 'objects',
+			)
+		);
+		foreach ( $ids as $p ) {
+			if ( '' === $p->get_sku( 'edit' ) ) {
+				$out[ $p->get_id() ] = $p->get_name();
+			}
+		}
+		return $out;
+	}
+
+	private static function tab_settings() {
+		$s = ssfa_settings();
+		self::form_start( 'save_settings' );
+		echo '<table class="form-table">';
+		self::row( 'Client ID (LWA)', sprintf( '<input name="client_id" class="regular-text" value="%s" autocomplete="off">', esc_attr( $s['client_id'] ) ) );
+		self::row( 'Client Secret (LWA)', '<input name="client_secret" type="password" class="regular-text" autocomplete="new-password" placeholder="' . ( $s['client_secret'] ? '•••••••• salvato — lascia vuoto per non cambiarlo' : '' ) . '">' );
+		self::row( 'Refresh Token', '<input name="refresh_token" type="password" class="regular-text" autocomplete="new-password" placeholder="' . ( $s['refresh_token'] ? '•••••••• salvato — lascia vuoto per non cambiarlo' : '' ) . '">' );
+		self::row( 'ID venditore (Merchant Token)', sprintf( '<input name="seller_id" class="regular-text" value="%s"><p class="description">Seller Central → Impostazioni → Informazioni account → Le tue informazioni sul venditore → «Token commerciante».</p>', esc_attr( $s['seller_id'] ) ) );
+		self::row( 'ID marketplace', sprintf( '<input name="marketplace_id" class="regular-text" value="%s"><p class="description">amazon.it = APJ6JRA9NG5V4</p>', esc_attr( $s['marketplace_id'] ) ) );
+		self::row(
+			'Chi comanda il prezzo (predefinito)',
+			sprintf(
+				'<select name="default_mode"><option value="amazon" %s>Amazon → sito</option><option value="site" %s>Sito → Amazon</option></select><p class="description">Ogni prodotto può avere un\'impostazione diversa (scheda prodotto → Generale).</p>',
+				selected( $s['default_mode'], 'amazon', false ),
+				selected( $s['default_mode'], 'site', false )
+			)
+		);
+		self::row( 'Ricarico sito rispetto ad Amazon (%)', sprintf( '<input name="markup" type="number" step="0.1" value="%s" style="width:90px"><p class="description">Es. -5 = sul sito costa il 5%% in meno che su Amazon. 0 = stesso prezzo.</p>', esc_attr( $s['markup'] ) ) );
+		self::row(
+			'Aggiornamento elenco da Amazon',
+			sprintf(
+				'<select name="interval"><option value="hourly" %s>Ogni ora</option><option value="twicedaily" %s>Due volte al giorno</option><option value="daily" %s>Una volta al giorno</option><option value="manual" %s>Solo manuale</option></select>',
+				selected( $s['interval'], 'hourly', false ),
+				selected( $s['interval'], 'twicedaily', false ),
+				selected( $s['interval'], 'daily', false ),
+				selected( $s['interval'], 'manual', false )
+			)
+		);
+		self::row( 'Applica i prezzi in automatico', sprintf( '<label><input type="checkbox" name="auto_sync" value="1" %s> Sì, dopo ogni aggiornamento applica le modifiche</label><p class="description">Se spento, le modifiche restano in anteprima nella scheda Prodotti finché non premi «Applica».</p>', checked( $s['auto_sync'], 1, false ) ) );
+		self::row( 'Quantità: Amazon comanda', sprintf( '<label><input type="checkbox" name="stock_sync" value="1" %s> Aggiorna in automatico le quantità del sito con quelle di Amazon</label><p class="description">Offerte spedite da te: quantità esatta (0 = esaurito). Offerte FBA o inattive: solo disponibile/esaurito, senza numeri.</p>', checked( $s['stock_sync'], 1, false ) ) );
+		echo '</table>';
+		submit_button( 'Salva impostazioni' );
+		echo '</form>';
+
+		self::form_start( 'test' );
+		echo '<h2>Prova connessione</h2><p>Verifica che le credenziali funzionino e mostra i marketplace del tuo account.</p>';
+		submit_button( 'Prova connessione ad Amazon', 'secondary' );
+		echo '</form>';
+	}
+
+	private static function row( $label, $html ) {
+		printf( '<tr><th scope="row">%s</th><td>%s</td></tr>', esc_html( $label ), $html ); // phpcs:ignore WordPress.Security.EscapeOutput -- HTML costruito qui sopra con escape.
+	}
+
+	private static function tab_log() {
+		$log = get_option( 'ssfa_log', array() );
+		echo '<table class="widefat striped" style="margin-top:16px"><thead><tr><th>Data</th><th>SKU</th><th>Operazione</th><th>Prima</th><th>Dopo</th><th>Esito</th></tr></thead><tbody>';
+		if ( ! $log ) {
+			echo '<tr><td colspan="6">Registro vuoto.</td></tr>';
+		}
+		foreach ( $log as $e ) {
+			printf(
+				'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
+				esc_html( $e['time'] ),
+				esc_html( $e['sku'] ),
+				esc_html( $e['dir'] ),
+				esc_html( '' === $e['old'] ? '' : self::money( $e['old'] ) ),
+				esc_html( '' === $e['new'] ? '' : self::money( $e['new'] ) ),
+				esc_html( $e['result'] )
+			);
+		}
+		echo '</tbody></table>';
+		if ( $log ) {
+			self::form_start( 'clear_log', 'margin-top:12px' );
+			echo '<button class="button" onclick="return confirm(\'Svuotare il registro?\')">Svuota registro</button></form>';
+		}
+	}
+
+	/* ---------- Azioni ---------- */
+
+	public static function do_save_settings() {
+		self::guard( 'ssfa_save_settings' );
+		$old = ssfa_settings();
+		$new = array(
+			'client_id'      => sanitize_text_field( wp_unslash( $_POST['client_id'] ?? '' ) ),
+			'client_secret'  => trim( wp_unslash( $_POST['client_secret'] ?? '' ) ),
+			'refresh_token'  => trim( wp_unslash( $_POST['refresh_token'] ?? '' ) ),
+			'seller_id'      => sanitize_text_field( wp_unslash( $_POST['seller_id'] ?? '' ) ),
+			'marketplace_id' => sanitize_text_field( wp_unslash( $_POST['marketplace_id'] ?? '' ) ) ?: 'APJ6JRA9NG5V4',
+			'endpoint'       => $old['endpoint'],
+			'default_mode'   => 'site' === ( $_POST['default_mode'] ?? '' ) ? 'site' : 'amazon',
+			'markup'         => max( -90, min( 300, (float) ( $_POST['markup'] ?? 0 ) ) ),
+			'interval'       => in_array( $_POST['interval'] ?? '', array( 'hourly', 'twicedaily', 'daily', 'manual' ), true ) ? $_POST['interval'] : 'twicedaily',
+			'auto_sync'      => empty( $_POST['auto_sync'] ) ? 0 : 1,
+			'stock_sync'     => empty( $_POST['stock_sync'] ) ? 0 : 1,
+		);
+		// I segreti vuoti significano "non cambiare".
+		foreach ( array( 'client_secret', 'refresh_token' ) as $k ) {
+			if ( '' === $new[ $k ] ) {
+				$new[ $k ] = $old[ $k ];
+			}
+		}
+		$creds_changed = $new['client_id'] !== $old['client_id'] || $new['client_secret'] !== $old['client_secret'] || $new['refresh_token'] !== $old['refresh_token'];
+		update_option( 'ssfa_settings', $new, false );
+		if ( $creds_changed ) {
+			delete_transient( 'ssfa_token' );
+		}
+		SSFA_Sync::reschedule();
+		self::notice( 'Impostazioni salvate.' );
+		self::back( 'impostazioni' );
+	}
+
+	public static function do_test() {
+		self::guard( 'ssfa_test' );
+		delete_transient( 'ssfa_token' );
+		$res = SSFA_API::marketplaces();
+		if ( is_wp_error( $res ) || 200 !== $res['code'] ) {
+			self::notice( 'Connessione fallita: ' . SSFA_API::error_text( $res ), 'error' );
+		} else {
+			$names = array();
+			foreach ( (array) ( $res['body']['payload'] ?? array() ) as $m ) {
+				$names[] = ( $m['marketplace']['name'] ?? '' ) . ' (' . ( $m['marketplace']['id'] ?? '' ) . ')' . ( empty( $m['participation']['isParticipating'] ) ? ' [non attivo]' : '' );
+			}
+			self::notice( 'Connessione riuscita. Marketplace: ' . implode( ', ', $names ) );
+		}
+		self::back( 'impostazioni' );
+	}
+
+	public static function do_import() {
+		self::guard( 'ssfa_import' );
+		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		$r   = SSFA_Importer::import( $sku );
+		if ( is_wp_error( $r ) ) {
+			self::notice( $r->get_error_message(), 'error' );
+			self::back( 'prodotti', $sku );
+		}
+		self::notice( 'Prodotto «' . get_the_title( $r ) . '» creato in bozza (SKU ' . $sku . '): controllalo e pubblicalo.', 'success', get_edit_post_link( $r, 'url' ) );
+		self::back( 'prodotti', $sku );
+	}
+
+	public static function do_link() {
+		self::guard( 'ssfa_link' );
+		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		$p   = wc_get_product( absint( $_POST['pid'] ?? 0 ) );
+		if ( ! $p || ! $sku ) {
+			self::notice( 'Scegli un prodotto da collegare.', 'error' );
+			self::back( 'prodotti', $sku );
+		}
+		try {
+			$p->set_sku( $sku );
+			$p->save();
+			self::notice( 'Collegato: «' . $p->get_name() . '» ora ha SKU ' . $sku . '.' );
+		} catch ( WC_Data_Exception $e ) {
+			self::notice( 'Impossibile collegare: ' . $e->getMessage(), 'error' );
+		}
+		self::back( 'prodotti', $sku );
+	}
+
+	public static function do_unlink() {
+		self::guard( 'ssfa_unlink' );
+		$p   = wc_get_product( absint( $_POST['pid'] ?? 0 ) );
+		$old = '';
+		if ( $p ) {
+			$old = $p->get_sku( 'edit' );
+			$p->set_sku( '' );
+			$p->save();
+			self::notice( 'Scollegato: «' . $p->get_name() . '» non ha più SKU (prima: ' . $old . ').' );
+		}
+		self::back( 'prodotti', $old );
+	}
+
+	public static function do_create() {
+		self::guard( 'ssfa_create' );
+		@set_time_limit( 120 );
+		$pid     = absint( $_POST['pid'] ?? 0 );
+		$campi   = array( 'sku', 'titolo', 'ean', 'prezzo', 'quantita', 'pezzi', 'lunghezza', 'larghezza', 'altezza', 'peso', 'modello', 'modelnum', 'marca', 'produttore', 'materiale', 'origine' );
+		$in      = array();
+		foreach ( $campi as $c ) {
+			$in[ $c ] = sanitize_text_field( wp_unslash( $_POST[ $c ] ?? '' ) );
+		}
+		$in['punti'] = sanitize_textarea_field( wp_unslash( $_POST['punti'] ?? '' ) );
+		$preview = 'pubblica' !== ( $_POST['invio'] ?? '' );
+		$r       = SSFA_Creator::invia( $pid, $in, $preview );
+		set_transient(
+			'ssfa_crea_' . get_current_user_id(),
+			array(
+				'pid'     => $pid,
+				'in'      => $in,
+				'preview' => $preview,
+				'r'       => $r,
+			),
+			300
+		);
+		wp_safe_redirect( add_query_arg( 'pid', $pid, self::url( 'crea' ) ) );
+		exit;
+	}
+
+	public static function do_apply() {
+		self::guard( 'ssfa_apply' );
+		$done  = SSFA_Sync::apply( SSFA_Sync::plan() );
+		$stock = SSFA_Sync::apply_stock();
+		self::notice( 'Prezzi aggiornati: ' . $done . '. Quantità aggiornate: ' . $stock . '. Dettagli nel Registro.' );
+		self::back( 'prodotti' );
+	}
+
+	public static function do_clear_log() {
+		self::guard( 'ssfa_clear_log' );
+		update_option( 'ssfa_log', array(), false );
+		self::back( 'registro' );
+	}
+
+	/* ---------- AJAX: aggiornamento elenco ---------- */
+
+	public static function ajax_start() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_send_json_error( 'Permesso negato' );
+		}
+		$r = SSFA_Sync::start_report();
+		if ( is_wp_error( $r ) ) {
+			wp_send_json_error( $r->get_error_message() );
+		}
+		wp_send_json_success( SSFA_Sync::state() );
+	}
+
+	public static function ajax_poll() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_send_json_error( 'Permesso negato' );
+		}
+		wp_send_json_success( SSFA_Sync::poll_report() );
+	}
+
+	/* ---------- Campo nella scheda prodotto ---------- */
+
+	public static function product_field() {
+		global $product_object;
+		$asin = $product_object ? $product_object->get_meta( '_ssfa_asin' ) : '';
+		woocommerce_wp_select(
+			array(
+				'id'          => '_ssfa_mode',
+				'label'       => 'Prezzo Amazon',
+				'value'       => $product_object ? $product_object->get_meta( '_ssfa_mode' ) : '',
+				'options'     => array(
+					''       => 'Predefinito (impostazioni Amazon Sync)',
+					'amazon' => 'Comanda Amazon (Amazon → sito)',
+					'site'   => 'Comanda il sito (sito → Amazon)',
+					'off'    => 'Non sincronizzare',
+				),
+				'desc_tip'    => true,
+				'description' => 'Collegamento tramite SKU uguale su sito e Amazon.' . ( $asin ? ' ASIN: ' . $asin : '' ),
+			)
+		);
+	}
+
+	public static function product_save( $product ) {
+		if ( isset( $_POST['_ssfa_mode'] ) ) {
+			$m = sanitize_key( wp_unslash( $_POST['_ssfa_mode'] ) );
+			$product->update_meta_data( '_ssfa_mode', in_array( $m, array( 'amazon', 'site', 'off' ), true ) ? $m : '' );
+		}
+	}
+}

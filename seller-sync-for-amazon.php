@@ -1,0 +1,105 @@
+<?php
+/**
+ * Plugin Name: Seller Sync for Amazon
+ * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
+ * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
+ * Version: 1.2.0
+ * Author: oremic
+ * Author URI: https://github.com/oremic
+ * Requires PHP: 8.0
+ * Requires Plugins: woocommerce
+ * WC requires at least: 8.0
+ * WC tested up to: 11.3
+ * License: GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: seller-sync-for-amazon
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+define( 'SSFA_VERSION', '1.2.0' );
+define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
+define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
+
+require_once SSFA_DIR . 'includes/class-api.php';
+require_once SSFA_DIR . 'includes/class-sync.php';
+require_once SSFA_DIR . 'includes/class-importer.php';
+require_once SSFA_DIR . 'includes/class-creator.php';
+require_once SSFA_DIR . 'includes/class-aplus.php';
+require_once SSFA_DIR . 'includes/class-admin.php';
+
+/**
+ * Impostazioni con valori predefiniti.
+ */
+function ssfa_settings() {
+	$defaults = array(
+		'client_id'      => '',
+		'client_secret'  => '',
+		'refresh_token'  => '',
+		'seller_id'      => '',
+		'marketplace_id' => 'APJ6JRA9NG5V4', // amazon.it
+		'endpoint'       => 'https://sellingpartnerapi-eu.amazon.com',
+		'default_mode'   => 'amazon',        // amazon = Amazon comanda, site = il sito comanda
+		'markup'         => 0,               // % applicata al prezzo del sito rispetto ad Amazon
+		'interval'       => 'twicedaily',    // frequenza aggiornamento automatico
+		'auto_sync'      => 0,               // 0 = solo anteprima, 1 = applica davvero le modifiche
+		'stock_sync'     => 1,               // 1 = quantità Amazon -> sito in automatico (Amazon comanda)
+	);
+	return wp_parse_args( get_option( 'ssfa_settings', array() ), $defaults );
+}
+
+// Intervallo ogni 5 minuti per controllare lo stato del report Amazon.
+add_filter(
+	'cron_schedules',
+	function ( $s ) {
+		$s['ssfa_5min'] = array(
+			'interval' => 300,
+			'display'  => 'Ogni 5 minuti (Seller Sync)',
+		);
+		return $s;
+	}
+);
+
+register_activation_hook(
+	__FILE__,
+	function () {
+		add_option( 'ssfa_settings', array(), '', false );
+		add_option( 'ssfa_listings', array(), '', false );
+		add_option( 'ssfa_log', array(), '', false );
+		add_option( 'ssfa_state', array(), '', false );
+		SSFA_Sync::reschedule();
+	}
+);
+
+register_deactivation_hook(
+	__FILE__,
+	function () {
+		wp_clear_scheduled_hook( 'ssfa_cron_start' );
+		wp_clear_scheduled_hook( 'ssfa_cron_poll' );
+	}
+);
+
+// Compatibile con la tabella ordini HPOS e con carrello/checkout a blocchi (il plugin non tocca gli ordini).
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
+		}
+	}
+);
+
+add_action( 'ssfa_cron_start', array( 'SSFA_Sync', 'start_report' ) );
+add_action( 'ssfa_cron_poll', array( 'SSFA_Sync', 'poll_report' ) );
+
+add_action(
+	'plugins_loaded',
+	function () {
+		if ( is_admin() ) {
+			SSFA_Admin::init();
+		}
+	}
+);

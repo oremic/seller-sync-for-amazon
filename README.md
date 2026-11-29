@@ -1,0 +1,92 @@
+# Seller Sync for Amazon
+
+Plugin WordPress/WooCommerce per chi vende **sia sul proprio sito sia su Amazon** (Seller Central) e vuole tenere allineati prezzi, quantità e schede prodotto senza copiare tutto a mano.
+
+Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a ogni pagina, tutto lavora a blocchi in background.
+
+*[English below](#english)*
+
+---
+
+## Cosa fa
+
+| Funzione | Descrizione |
+|---|---|
+| **Prezzi** | Confronta i prezzi Amazon con quelli WooCommerce. Per ogni prodotto scegli chi comanda: **Amazon → sito** (predefinito) o **sito → Amazon**. Ricarico/sconto % opzionale. |
+| **Quantità** | Le quantità Amazon aggiornano il sito: quantità esatta per le offerte spedite dal venditore, solo "disponibile/esaurito" per FBA o offerte inattive. |
+| **Collegamento per SKU** | Il prodotto WooCommerce e l'offerta Amazon sono collegati dallo stesso SKU. Pulsanti **Collega / Scollega** e filtri (SKU o nome, attivi, disponibili, gestiti dal venditore o da Amazon). |
+| **Protezione pezzi** | Se il titolo Amazon e quello del sito indicano un numero di pezzi diverso ("2 pezzi" contro "1 pezzo"), il prodotto non viene aggiornato e compare un avviso. |
+| **Crea sul sito** | Da un'offerta Amazon crea una bozza WooCommerce con titolo, descrizione, punti elenco, fino a 6 immagini, prezzo, SKU ed EAN. |
+| **Crea su Amazon** | Da un prodotto del sito crea l'offerta su Amazon: se l'EAN è già nel catalogo aggiunge solo l'offerta, altrimenti crea una scheda nuova copiando i dati tecnici da una tua scheda simile. Pulsante **Verifica** (controllo di Amazon, non pubblica nulla) prima di **Pubblica**. |
+| **Contenuti A+** | Genera un A+ per ogni prodotto con le foto del sito impaginate alle misure Amazon, testi e tabella di confronto cliccabile tra i tuoi prodotti. Verifica e invio in revisione, uno alla volta o tutti insieme. |
+| **Registro** | Ogni modifica (prezzo, quantità, creazione, A+) viene registrata. |
+
+Per sicurezza il plugin parte in **modalità anteprima**: mostra cosa cambierebbe e applica solo quando premi "Applica" (o se attivi l'aggiornamento automatico).
+
+## Requisiti
+
+- WordPress 6.5+ e WooCommerce 8+ (compatibile con HPOS e con carrello/checkout a blocchi)
+- PHP 8.0+ con estensione GD (per le immagini A+)
+- Account **Amazon Seller Central** (testato su amazon.it) con un'**app privata SP-API** registrata nel Solution Provider Portal
+- Per gli A+: marchio registrato in **Amazon Brand Registry**
+
+## Installazione
+
+1. Scarica lo ZIP del repository (Code → Download ZIP) e caricalo da **Plugin → Aggiungi nuovo → Carica plugin**, oppure copia la cartella in `wp-content/plugins/seller-sync-for-amazon/`.
+2. Attiva il plugin. Il menu è in **WooCommerce → Amazon Sync**.
+3. In **Impostazioni** inserisci *Client ID*, *Client Secret* e *Refresh Token* della tua app SP-API e il tuo *Seller ID*, poi premi **Prova connessione**.
+4. Premi **Aggiorna da Amazon**: il plugin scarica l'elenco delle tue offerte (report di Amazon, di solito 1–15 minuti).
+
+Le credenziali restano nel database del tuo sito e vengono usate solo per parlare con l'API di Amazon.
+
+## Personalizzare per il proprio negozio
+
+Il plugin funziona così com'è con dati generici (descrizione breve, punti elenco `<li>`, dimensioni e peso di WooCommerce). Testi A+, immagini della tua libreria A+, categorie e regole specifiche si aggiungono con **filtri WordPress** in un piccolo file tuo (ad esempio un mu-plugin), senza toccare il plugin: così gli aggiornamenti non cancellano le tue modifiche.
+
+Un esempio completo è in [`examples/profilo-esempio.php`](examples/profilo-esempio.php).
+
+| Filtro | A cosa serve |
+|---|---|
+| `ssfa_gruppo` | Gruppo di un prodotto (es. materiale): il modello per "Crea su Amazon" e la tabella di confronto A+ restano nello stesso gruppo |
+| `ssfa_import_categorie` | Categorie WooCommerce da assegnare con "Crea sul sito" |
+| `ssfa_prefisso_sku` | Prefisso degli SKU proposti con "Crea su Amazon" (predefinito `SITO_`) |
+| `ssfa_dati_base` | Marca, produttore, materiale, paese di origine proposti |
+| `ssfa_punti_elenco` | Punti elenco proposti quando il prodotto del sito non ne ha |
+| `ssfa_aplus_idoneo` | Quali prodotti ricevono l'A+ |
+| `ssfa_aplus_info` | Dati extra del prodotto da usare nei testi A+ |
+| `ssfa_aplus_testi` | Tutti i testi e le immagini dell'A+ |
+| `ssfa_aplus_righe` / `ssfa_aplus_valori` | Righe e valori della tabella di confronto |
+| `ssfa_aplus_chiave_confronto` | Come scegliere i prodotti "simili" per la tabella |
+| `ssfa_aplus_locale` | Lingua del documento A+ (predefinito `it-IT`) |
+
+## Come lavora (in breve)
+
+- Elenco offerte: report `GET_MERCHANT_LISTINGS_ALL_DATA` (una sola richiesta per tutto il catalogo), controllato da WP-Cron ogni 5 minuti finché è pronto.
+- Scritture su Amazon: Listings Items API (`patch` del prezzo, `put` per le schede nuove, con `VALIDATION_PREVIEW` prima di pubblicare).
+- A+: A+ Content API e Uploads API (ogni immagine viene caricata una volta sola e memorizzata).
+- Autenticazione: solo token LWA, niente firma AWS.
+
+## Limiti noti
+
+- Interfaccia in italiano; testato su amazon.it (marketplace ed endpoint EU modificabili nelle impostazioni).
+- Prodotti semplici WooCommerce; le varianti non sono gestite.
+- Le offerte FBA non hanno quantità esatte sul sito (solo disponibile/esaurito).
+
+## Licenza
+
+GPL-2.0-or-later, vedi [LICENSE](LICENSE). Software fornito così com'è, senza garanzie: prova sempre prima in modalità anteprima. Amazon e Seller Central sono marchi di Amazon.com, Inc.; questo progetto non è affiliato ad Amazon.
+
+---
+
+## English
+
+**Seller Sync for Amazon** is a lightweight WordPress/WooCommerce plugin for merchants selling both on their own store and on Amazon (Seller Central, SP-API private app).
+
+- **Prices**: per-product priority (Amazon → store by default, or store → Amazon), optional % markup, preview before applying.
+- **Stock**: Amazon quantities update WooCommerce (exact quantity for merchant-fulfilled offers, in/out of stock for FBA).
+- **SKU linking** with filters, link/unlink buttons and a guard against mismatched pack sizes.
+- **Create on store** from an Amazon offer (title, description, bullets, up to 6 images, price, SKU, EAN).
+- **Create on Amazon** from a store product (offer only if the EAN already exists, otherwise a new listing based on one of your similar listings), with Amazon's validation preview before publishing.
+- **A+ content generator** (Brand Registry required): store photos resized to Amazon sizes, texts and a clickable comparison table; validate and submit one by one or in bulk.
+
+Built for shared hosting with tight limits: bulk reports and background cron batches, no Amazon calls on page views. The UI is in Italian. Store-specific texts and rules are added through WordPress filters (see the table above and `examples/profilo-esempio.php`). License: GPL-2.0-or-later. Not affiliated with Amazon.

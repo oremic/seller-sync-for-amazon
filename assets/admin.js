@@ -1,0 +1,55 @@
+/* Aggiornamento elenco da Amazon: avvia il report e controlla ogni 15 secondi. */
+jQuery(function ($) {
+	var $btn = $('#ssfa-refresh'), $st = $('#ssfa-status'), tries = 0;
+
+	function poll() {
+		$.post(SSFA.ajax, { action: 'ssfa_poll', _ajax_nonce: SSFA.nonce }, function (r) {
+			if (!r || !r.success) { $st.text('Errore: ' + (r && r.data ? r.data : 'risposta non valida')); $btn.prop('disabled', false); return; }
+			$st.text(r.data.message);
+			if (r.data.status === 'waiting' && ++tries < 80) { setTimeout(poll, 15000); return; }
+			$btn.prop('disabled', false);
+			if (r.data.status === 'done') { location.reload(); }
+		}).fail(function () { setTimeout(poll, 30000); });
+	}
+
+	/* ---------- A+: verifica / invio, un prodotto alla volta ---------- */
+	function aplus($tr, op) {
+		var $es = $tr.find('.ssfa-esito');
+		$es.text(op === 'invia' ? 'Invio in corso…' : 'Verifica in corso…');
+		return $.post(SSFA.ajax, { action: 'ssfa_aplus', _ajax_nonce: SSFA.nonce, asin: $tr.data('asin'), op: op }).then(function (r) {
+			var d = r && r.data ? r.data : { ok: false, msg: 'risposta non valida' };
+			$es.text(d.inviato ? '📤 Inviato ' + d.tempo : (d.ok ? '✅ Valido' : '❌ ' + d.msg));
+			$tr.attr('data-ok', d.ok && !d.inviato ? '1' : '0');
+		}, function () { $es.text('❌ errore di rete'); });
+	}
+	function inSequenza(righe, op) {
+		var $st = $('#ssfa-aplus-stato'), i = 0;
+		$('#ssfa-aplus-verifica-tutti, #ssfa-aplus-invia-tutti').prop('disabled', true);
+		(function prossimo() {
+			if (i >= righe.length) { $st.text('Fatto: ' + righe.length + ' prodotti.'); $('#ssfa-aplus-verifica-tutti, #ssfa-aplus-invia-tutti').prop('disabled', false); return; }
+			$st.text((op === 'invia' ? 'Invio ' : 'Verifica ') + (i + 1) + ' di ' + righe.length + '…');
+			aplus($(righe[i++]), op).always(prossimo);
+		})();
+	}
+	$(document).on('click', '.ssfa-aplus-op', function () {
+		var op = $(this).data('op');
+		if (op === 'invia' && !confirm('Inviare questo A+ in revisione ad Amazon?')) { return; }
+		aplus($(this).closest('tr'), op);
+	});
+	$('#ssfa-aplus-verifica-tutti').on('click', function () { inSequenza($('tr[data-asin]').get(), 'verifica'); });
+	$('#ssfa-aplus-invia-tutti').on('click', function () {
+		var righe = $('tr[data-asin][data-ok="1"]').get();
+		if (!righe.length) { alert('Nessun prodotto verificato da inviare: premi prima «Verifica tutti».'); return; }
+		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ verificati?')) { inSequenza(righe, 'invia'); }
+	});
+
+	$btn.on('click', function () {
+		$btn.prop('disabled', true);
+		$st.text('Richiesta inviata ad Amazon…');
+		$.post(SSFA.ajax, { action: 'ssfa_start', _ajax_nonce: SSFA.nonce }, function (r) {
+			if (!r || !r.success) { $st.text('Errore: ' + (r && r.data ? r.data : 'risposta non valida')); $btn.prop('disabled', false); return; }
+			$st.text(r.data.message + ' (di solito 1–15 minuti, puoi anche chiudere la pagina)');
+			tries = 0; setTimeout(poll, 15000);
+		});
+	});
+});
