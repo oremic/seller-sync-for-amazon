@@ -64,7 +64,39 @@ class SSFA_Creator {
 			'altezza'   => $d ? $d[3] : '',
 			'peso'      => $p->get_weight(),
 			'modello'   => $modello,
+			// Foto principale per Amazon: deve avere fondo bianco, senza scritte né loghi (filtro ssfa_foto_principale).
+			'foto'      => (int) apply_filters( 'ssfa_foto_principale', (int) $p->get_image_id(), $p ),
 		);
+	}
+
+	/**
+	 * Copia JPG della foto su fondo bianco pieno, quadrata 2000 px (le PNG trasparenti su Amazon diventano nere).
+	 *
+	 * @return string URL (vuoto se non riesce).
+	 */
+	public static function foto_amazon( $att_id ) {
+		$file = get_attached_file( $att_id );
+		$up   = wp_upload_dir();
+		$rel  = '/ssfa-amazon/' . (int) $att_id . '_main.jpg';
+		if ( file_exists( $up['basedir'] . $rel ) ) {
+			return $up['baseurl'] . $rel;
+		}
+		$src = $file && function_exists( 'imagecreatefromstring' ) ? @imagecreatefromstring( (string) file_get_contents( $file ) ) : false; // phpcs:ignore
+		if ( ! $src ) {
+			return '';
+		}
+		$w = imagesx( $src );
+		$h = imagesy( $src );
+		$l = 2000;
+		$c = imagecreatetruecolor( $l, $l );
+		imagefill( $c, 0, 0, imagecolorallocate( $c, 255, 255, 255 ) );
+		$k = min( $l * 0.92 / $w, $l * 0.92 / $h );
+		imagecopyresampled( $c, $src, (int) ( ( $l - $w * $k ) / 2 ), (int) ( ( $l - $h * $k ) / 2 ), 0, 0, (int) ( $w * $k ), (int) ( $h * $k ), $w, $h );
+		wp_mkdir_p( $up['basedir'] . '/ssfa-amazon' );
+		$ok = imagejpeg( $c, $up['basedir'] . $rel, 92 );
+		imagedestroy( $src );
+		imagedestroy( $c );
+		return $ok ? $up['baseurl'] . $rel : '';
 	}
 
 	/**
@@ -232,10 +264,16 @@ class SSFA_Creator {
 				);
 			}
 			// Immagini del sito (principale + galleria, max 9).
-			$imgs = array_filter( array_merge( array( $p->get_image_id() ), $p->get_gallery_image_ids() ) );
-			$i    = 0;
+			$imgs = array_values( array_unique( array_filter( array_merge( array( $p->get_image_id() ), $p->get_gallery_image_ids() ) ) ) );
+			// La foto scelta come principale va per prima (le altre, anche con scritte, restano secondarie).
+			$main = (int) ( $in['foto'] ?? 0 );
+			if ( $main && in_array( $main, $imgs, true ) ) {
+				$imgs = array_merge( array( $main ), array_values( array_diff( $imgs, array( $main ) ) ) );
+			}
+			$i = 0;
 			foreach ( $imgs as $img ) {
-				$url = wp_get_attachment_url( $img );
+				$url = 0 === $i ? self::foto_amazon( $img ) : '';
+				$url = $url ? $url : wp_get_attachment_url( $img );
 				if ( ! $url ) {
 					continue;
 				}

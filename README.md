@@ -63,6 +63,7 @@ Un esempio completo è in [`examples/profilo-esempio.php`](examples/profilo-esem
 | `ssfa_prefisso_sku` | Prefisso degli SKU proposti con "Crea su Amazon" (predefinito `SITO_`) |
 | `ssfa_dati_base` | Marca, produttore, materiale, paese di origine proposti |
 | `ssfa_punti_elenco` | Punti elenco proposti quando il prodotto del sito non ne ha |
+| `ssfa_foto_principale` | Foto proposta come principale su Amazon in «Crea su Amazon» (deve essere senza scritte né loghi) |
 | `ssfa_aplus_idoneo` | Quali prodotti ricevono l'A+ |
 | `ssfa_aplus_info` | Dati extra del prodotto da usare nei testi A+ |
 | `ssfa_aplus_testi` | Tutti i testi e le immagini dell'A+ |

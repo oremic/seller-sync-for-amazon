@@ -497,6 +497,15 @@ class SSFA_Admin {
 				esc_attr( $d['altezza'] )
 			)
 		);
+		$pr   = wc_get_product( $pid );
+		$fx   = $pr ? array_values( array_unique( array_filter( array_merge( array( $pr->get_image_id() ), $pr->get_gallery_image_ids() ) ) ) ) : array();
+		$foto = '';
+		foreach ( $fx as $att ) {
+			$foto .= sprintf( '<label style="display:inline-block;margin:0 8px 8px 0;text-align:center"><img src="%s" style="width:90px;height:90px;object-fit:contain;background:#fff;border:1px solid #ccc;display:block"><input type="radio" name="foto" value="%d" %s></label>', esc_url( wp_get_attachment_image_url( $att, 'thumbnail' ) ), (int) $att, checked( (int) $d['foto'], (int) $att, false ) );
+		}
+		if ( $foto ) {
+			self::row( 'Foto principale Amazon', $foto . '<p class="description">Amazon la vuole su <strong>fondo bianco, senza scritte, loghi o grafiche</strong>, altrimenti nasconde il prodotto dalle ricerche. Le altre foto vanno come secondarie (lì scritte e loghi sono ammessi).</p>' );
+		}
 		self::row( 'Peso (kg)', sprintf( '<input name="peso" value="%s" style="width:90px"><p class="description">Lascia vuoto per usare quello della scheda modello.</p>', esc_attr( $d['peso'] ) ) );
 		if ( ! $trovato ) {
 			$sel = '<select name="modello" style="max-width:100%">';
@@ -1083,6 +1092,7 @@ class SSFA_Admin {
 			$in[ $c ] = sanitize_text_field( wp_unslash( $_POST[ $c ] ?? '' ) );
 		}
 		$in['punti'] = sanitize_textarea_field( wp_unslash( $_POST['punti'] ?? '' ) );
+		$in['foto']  = absint( $_POST['foto'] ?? 0 );
 		$preview = 'pubblica' !== ( $_POST['invio'] ?? '' );
 		$r       = SSFA_Creator::invia( $pid, $in, $preview );
 		set_transient(
