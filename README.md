@@ -14,6 +14,12 @@ Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a 
 |---|---|
 | **Prezzi** | Confronta i prezzi Amazon con quelli WooCommerce. Per ogni prodotto scegli chi comanda: **Amazon → sito** (predefinito) o **sito → Amazon**. Ricarico/sconto % opzionale. |
 | **Quantità** | Le quantità Amazon aggiornano il sito: quantità esatta per le offerte spedite dal venditore, solo "disponibile/esaurito" per FBA o offerte inattive. |
+| **Ordini del sito → Amazon** | Quando arriva un ordine sul sito, la stessa quantità viene tolta subito anche su Amazon (partendo dal valore attuale di Amazon), e rimessa se l'ordine viene annullato. Evita di vendere due volte l'ultimo pezzo. |
+| **Scorte: "finisce tra X giorni"** | Pezzi venduti negli ultimi 30 giorni su sito + Amazon, ritmo giornaliero e giorni di scorta rimasti (anche per FBA). Classifica dei più venduti. |
+| **Buy Box e altri venditori** | Controlla ogni giorno chi vince la Buy Box sui tuoi ASIN e se altri venditori si sono agganciati alle tue schede. |
+| **Guadagno per canale** | Commissioni Amazon stimate per ogni prodotto, netto Amazon contro netto sito e "prezzo sito a pari guadagno": il prezzo più basso a cui vendere sul sito guadagnando come su Amazon. |
+| **Problemi delle schede** | Errori che Amazon segnala sulle tue offerte attive (dati mancanti, autorizzazioni, immagini rifiutate…). |
+| **Email di avviso** | I controlli girano ogni mattina; ricevi un'email solo quando c'è qualcosa di nuovo (scorta in esaurimento, Buy Box persa, nuovo venditore, nuovo errore). |
 | **Collegamento per SKU** | Il prodotto WooCommerce e l'offerta Amazon sono collegati dallo stesso SKU. Pulsanti **Collega / Scollega** e filtri (SKU o nome, attivi, disponibili, gestiti dal venditore o da Amazon). |
 | **Protezione pezzi** | Se il titolo Amazon e quello del sito indicano un numero di pezzi diverso ("2 pezzi" contro "1 pezzo"), il prodotto non viene aggiornato e compare un avviso. |
 | **Crea sul sito** | Da un'offerta Amazon crea una bozza WooCommerce con titolo, descrizione, punti elenco, fino a 6 immagini, prezzo, SKU ed EAN. |
@@ -29,6 +35,7 @@ Per sicurezza il plugin parte in **modalità anteprima**: mostra cosa cambierebb
 - PHP 8.0+ con estensione GD (per le immagini A+)
 - Account **Amazon Seller Central** (testato su amazon.it) con un'**app privata SP-API** registrata nel Solution Provider Portal
 - Per gli A+: marchio registrato in **Amazon Brand Registry**
+- Ruoli dell'app SP-API: Listing prodotti, Prezzi, Inventario e monitoraggio ordini, Amazon Fulfillment (per FBA), Contenuti A+ del marchio
 
 ## Installazione
 
@@ -58,12 +65,14 @@ Un esempio completo è in [`examples/profilo-esempio.php`](examples/profilo-esem
 | `ssfa_aplus_righe` / `ssfa_aplus_valori` | Righe e valori della tabella di confronto |
 | `ssfa_aplus_chiave_confronto` | Come scegliere i prodotti "simili" per la tabella |
 | `ssfa_aplus_locale` | Lingua del documento A+ (predefinito `it-IT`) |
+| `ssfa_monitorati` | Quali SKU/ASIN controllare per Buy Box ed errori nelle email (predefinito: quelli presenti anche sul sito) |
 
 ## Come lavora (in breve)
 
 - Elenco offerte: report `GET_MERCHANT_LISTINGS_ALL_DATA` (una sola richiesta per tutto il catalogo), controllato da WP-Cron ogni 5 minuti finché è pronto.
 - Scritture su Amazon: Listings Items API (`patch` del prezzo, `put` per le schede nuove, con `VALIDATION_PREVIEW` prima di pubblicare).
 - A+: A+ Content API e Uploads API (ogni immagine viene caricata una volta sola e memorizzata).
+- Controlli giornalieri: report ordini `GET_FLAT_FILE_ALL_ORDERS_DATA_BY_ORDER_DATE_GENERAL`, FBA Inventory API, Product Pricing API (`itemOffers` a gruppi di 20), Product Fees API (a gruppi di 20), Listings Items API (`issues`). Un passo per volta, rispettando i limiti di Amazon.
 - Autenticazione: solo token LWA, niente firma AWS.
 
 ## Limiti noti
@@ -83,7 +92,8 @@ GPL-2.0-or-later, vedi [LICENSE](LICENSE). Software fornito così com'è, senza 
 **Seller Sync for Amazon** is a lightweight WordPress/WooCommerce plugin for merchants selling both on their own store and on Amazon (Seller Central, SP-API private app).
 
 - **Prices**: per-product priority (Amazon → store by default, or store → Amazon), optional % markup, preview before applying.
-- **Stock**: Amazon quantities update WooCommerce (exact quantity for merchant-fulfilled offers, in/out of stock for FBA).
+- **Stock**: Amazon quantities update WooCommerce (exact quantity for merchant-fulfilled offers, in/out of stock for FBA); store orders immediately decrement the Amazon quantity (and restore it on cancellation) to prevent overselling.
+- **Daily checks with email alerts**: days of stock left based on 30-day sales (store + Amazon), best sellers, Buy Box and hijacker detection, Amazon fees and net profit per channel (with the lowest store price that matches Amazon's net), listing errors. Emails only when something new comes up.
 - **SKU linking** with filters, link/unlink buttons and a guard against mismatched pack sizes.
 - **Create on store** from an Amazon offer (title, description, bullets, up to 6 images, price, SKU, EAN).
 - **Create on Amazon** from a store product (offer only if the EAN already exists, otherwise a new listing based on one of your similar listings), with Amazon's validation preview before publishing.

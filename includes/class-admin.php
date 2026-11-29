@@ -20,6 +20,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_start', array( __CLASS__, 'ajax_start' ) );
 		add_action( 'wp_ajax_ssfa_poll', array( __CLASS__, 'ajax_poll' ) );
 		add_action( 'wp_ajax_ssfa_aplus', array( __CLASS__, 'ajax_aplus' ) );
+		add_action( 'wp_ajax_ssfa_controlli', array( __CLASS__, 'ajax_controlli' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -84,6 +85,7 @@ class SSFA_Admin {
 			'prodotti'     => 'Prodotti Amazon',
 			'solo-sito'    => 'Solo sul sito (' . count( self::solo_sito_items() ) . ')',
 			'aplus'        => 'A+ Amazon',
+			'controlli'    => 'Controlli' . ( ( $na = count( SSFA_Monitor::stato()['avvisi'] ) ) ? ' (' . $na . ')' : '' ),
 			'impostazioni' => 'Impostazioni',
 			'registro'     => 'Registro',
 		);
@@ -106,6 +108,8 @@ class SSFA_Admin {
 			self::solo_sito();
 		} elseif ( 'aplus' === $tab ) {
 			self::tab_aplus();
+		} elseif ( 'controlli' === $tab ) {
+			self::tab_controlli();
 		} elseif ( 'impostazioni' === $tab ) {
 			self::tab_settings();
 		} elseif ( 'registro' === $tab ) {
@@ -560,6 +564,10 @@ class SSFA_Admin {
 		);
 		self::row( 'Applica i prezzi in automatico', sprintf( '<label><input type="checkbox" name="auto_sync" value="1" %s> Sì, dopo ogni aggiornamento applica le modifiche</label><p class="description">Se spento, le modifiche restano in anteprima nella scheda Prodotti finché non premi «Applica».</p>', checked( $s['auto_sync'], 1, false ) ) );
 		self::row( 'Quantità: Amazon comanda', sprintf( '<label><input type="checkbox" name="stock_sync" value="1" %s> Aggiorna in automatico le quantità del sito con quelle di Amazon</label><p class="description">Offerte spedite da te: quantità esatta (0 = esaurito). Offerte FBA o inattive: solo disponibile/esaurito, senza numeri.</p>', checked( $s['stock_sync'], 1, false ) ) );
+		self::row( 'Ordini del sito → Amazon', sprintf( '<label><input type="checkbox" name="order_push" value="1" %s> Quando arriva un ordine sul sito, scala subito la stessa quantità su Amazon</label><p class="description">Solo offerte spedite da te (non FBA). Se l\'ordine viene annullato la quantità viene rimessa. Evita di vendere due volte l\'ultimo pezzo.</p>', checked( $s['order_push'], 1, false ) ) );
+		self::row( 'Email di avviso', sprintf( '<label><input type="checkbox" name="alerts_on" value="1" %s> Invia un\'email quando i controlli giornalieri trovano novità</label><br><input name="alert_email" type="email" class="regular-text" value="%s"><p class="description">Scorte in esaurimento, Buy Box persa, altri venditori sui tuoi prodotti, errori nelle schede. Un\'email solo per le novità, non ogni giorno.</p>', checked( $s['alerts_on'], 1, false ), esc_attr( $s['alert_email'] ) ) );
+		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
+		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
 		echo '</table>';
 		submit_button( 'Salva impostazioni' );
 		echo '</form>';
@@ -568,6 +576,132 @@ class SSFA_Admin {
 		echo '<h2>Prova connessione</h2><p>Verifica che le credenziali funzionino e mostra i marketplace del tuo account.</p>';
 		submit_button( 'Prova connessione ad Amazon', 'secondary' );
 		echo '</form>';
+	}
+
+	/* ---------- Scheda Controlli ---------- */
+
+	private static function tab_controlli() {
+		$st  = SSFA_Monitor::stato();
+		$num = fn( $v, $d = 0 ) => null === $v ? '—' : number_format_i18n( (float) $v, $d );
+		echo '<p style="margin-top:16px"><button type="button" class="button button-primary" id="ssfa-controlli">Esegui i controlli ora</button> ';
+		printf( '<span id="ssfa-controlli-stato">%s</span></p>', esc_html( $st['finished'] ? $st['message'] . ' (' . $st['finished'] . ')' : 'Controlli mai eseguiti: partono da soli ogni mattina alle 6:30, oppure premi il pulsante (1–10 minuti).' ) );
+
+		// Avvisi.
+		echo '<h2>Avvisi</h2>';
+		if ( ! $st['avvisi'] ) {
+			echo '<p>Nessun avviso. ✅</p>';
+		} else {
+			echo '<ul style="list-style:disc;margin-left:20px">';
+			foreach ( $st['avvisi'] as $t ) {
+				printf( '<li>%s</li>', esc_html( $t ) );
+			}
+			echo '</ul>';
+		}
+
+		// Scorte e vendite.
+		$sc = SSFA_Monitor::scorte();
+		echo '<h2>Scorte e vendite (ultimi 30 giorni)</h2><p class="description">Giorni rimasti = scorta attuale ÷ pezzi venduti al giorno (sito + Amazon). In alto i prodotti che finiscono prima.</p>';
+		echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>SKU</th><th>Venduti Amazon</th><th>Venduti sito</th><th>Al giorno</th><th>Scorta</th><th>Finisce tra</th></tr></thead><tbody>';
+		$giorni = (int) ssfa_settings()['alert_days'];
+		foreach ( array_slice( $sc, 0, 60 ) as $r ) {
+			$rosso = null !== $r['giorni'] && $r['giorni'] < $giorni || ( 0 === $r['scorta'] && $r['venduti'] );
+			printf(
+				'<tr%s><td>%s</td><td><code>%s</code>%s</td><td>%d</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>',
+				$rosso ? ' style="background:#fde8e8"' : '',
+				esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ),
+				esc_html( $r['sku'] ),
+				$r['fba'] ? ' <small>FBA</small>' : '',
+				$r['amz'],
+				$r['sito'],
+				esc_html( $num( $r['giorno'], 2 ) ),
+				esc_html( null === $r['scorta'] ? '—' : (string) $r['scorta'] ),
+				esc_html( null === $r['giorni'] ? ( $r['venduti'] ? '—' : 'nessuna vendita' ) : $r['giorni'] . ' giorni' )
+			);
+		}
+		echo '</tbody></table>';
+		$top = array_filter( $sc, fn( $r ) => $r['venduti'] > 0 );
+		usort( $top, fn( $a, $b ) => $b['venduti'] <=> $a['venduti'] );
+		if ( $top ) {
+			echo '<h3>I più venduti</h3><ol>';
+			foreach ( array_slice( $top, 0, 10 ) as $r ) {
+				printf( '<li>%s <code>%s</code>: <strong>%d</strong> pezzi (Amazon %d, sito %d)</li>', esc_html( mb_strimwidth( $r['titolo'], 0, 70, '…' ) ), esc_html( $r['sku'] ), $r['venduti'], $r['amz'], $r['sito'] );
+			}
+			echo '</ol>';
+		}
+
+		// Buy Box.
+		echo '<h2>Buy Box e altri venditori</h2><p class="description">In alto (e nelle email) i prodotti che hai anche sul sito; sotto gli articoli che rivendi solo su Amazon, dove altri venditori sono normali.</p>';
+		if ( ! $st['offerte'] ) {
+			echo '<p>Nessun dato ancora.</p>';
+		} else {
+			$titoli = array_column( get_option( 'ssfa_listings', array() ), 'title', 'asin' );
+			$cont   = array_count_values( array_column( $st['offerte'], 'bb' ) );
+			printf( '<p>Buy Box tua su <strong>%d</strong> prodotti, di altri su <strong>%d</strong>, assente su <strong>%d</strong> (di solito prezzo troppo alto o offerta poco competitiva).</p>', $cont['tua'] ?? 0, $cont['altro'] ?? 0, $cont['nessuna'] ?? 0 );
+			echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>ASIN</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri</th></tr></thead><tbody>';
+			$mon = SSFA_Monitor::monitorati();
+			$ord = array( 'altro', 'nessuna', 'tua' );
+			uksort(
+				$st['offerte'],
+				fn( $a, $b ) => empty( $mon['asin'][ $a ] ) <=> empty( $mon['asin'][ $b ] )
+					?: array_search( $st['offerte'][ $a ]['bb'], $ord, true ) <=> array_search( $st['offerte'][ $b ]['bb'], $ord, true )
+					?: $st['offerte'][ $b ]['altri'] <=> $st['offerte'][ $a ]['altri']
+			);
+			$etich = array( 'tua' => '✅ tua', 'altro' => '❌ di un altro', 'nessuna' => '⚠️ nessuno' );
+			foreach ( $st['offerte'] as $asin => $o ) {
+				printf(
+					'<tr%s><td>%s</td><td><a href="https://www.amazon.it/dp/%s" target="_blank"><code>%s</code></a></td><td>%s</td><td>%d</td><td>%s</td></tr>',
+					( 'altro' === $o['bb'] || $o['altri'] ) && ! empty( $mon['asin'][ $asin ] ) ? ' style="background:#fde8e8"' : '',
+					esc_html( mb_strimwidth( $titoli[ $asin ] ?? '', 0, 70, '…' ) ),
+					esc_attr( $asin ),
+					esc_html( $asin ),
+					esc_html( $etich[ $o['bb'] ] ?? $o['bb'] ),
+					(int) $o['altri'],
+					esc_html( null === $o['min_altri'] ? '—' : self::money( $o['min_altri'] ) )
+				);
+			}
+			echo '</tbody></table>';
+		}
+
+		// Guadagno per canale.
+		$g = SSFA_Monitor::guadagni();
+		echo '<h2>Guadagno per canale</h2><p class="description">Netto Amazon = prezzo − commissioni Amazon stimate. Netto sito = prezzo − costo pagamenti (Impostazioni). «Prezzo sito a pari guadagno» = il prezzo più basso a cui puoi vendere sul sito guadagnando come su Amazon: sotto quel prezzo il cliente risparmia comprando da te e tu non perdi nulla.</p>';
+		if ( ! $g ) {
+			echo '<p>Nessun dato ancora.</p>';
+		} else {
+			echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>SKU</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Netto Amazon</th><th>Prezzo sito</th><th>Netto sito</th><th>Differenza</th><th>Prezzo sito a pari guadagno</th></tr></thead><tbody>';
+			foreach ( $g as $r ) {
+				$diff = null === $r['netto_sito'] ? null : $r['netto_sito'] - $r['netto_amz'];
+				printf(
+					'<tr><td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="color:%s">%s</td><td>%s</td></tr>',
+					esc_html( mb_strimwidth( $r['titolo'], 0, 60, '…' ) ),
+					esc_html( $r['sku'] ),
+					esc_html( self::money( $r['prezzo_amz'] ) ),
+					esc_html( self::money( $r['commissioni'] ) ),
+					esc_html( self::money( $r['netto_amz'] ) ),
+					esc_html( self::money( $r['prezzo_sito'] ) ),
+					esc_html( self::money( $r['netto_sito'] ) ),
+					null !== $diff && $diff < 0 ? '#b32d2e' : '#007017',
+					esc_html( null === $diff ? '—' : ( $diff >= 0 ? '+' : '' ) . self::money( $diff ) ),
+					esc_html( self::money( $r['pari'] ) )
+				);
+			}
+			echo '</tbody></table>';
+		}
+
+		// Problemi schede.
+		echo '<h2>Problemi delle schede Amazon</h2>';
+		if ( ! $st['problemi'] ) {
+			echo '<p>' . ( $st['finished'] ? 'Nessun errore segnalato da Amazon. ✅' : 'Nessun dato ancora.' ) . '</p>';
+		} else {
+			echo '<table class="widefat striped"><thead><tr><th>SKU</th><th>Prodotto</th><th>Stato</th><th>Errori segnalati da Amazon</th></tr></thead><tbody>';
+			$mon = SSFA_Monitor::monitorati();
+			uksort( $st['problemi'], fn( $a, $b ) => empty( $mon['sku'][ $a ] ) <=> empty( $mon['sku'][ $b ] ) );
+			foreach ( $st['problemi'] as $sku => $pr ) {
+				printf( '<tr%s><td><code>%s</code></td>', empty( $mon['sku'][ $sku ] ) ? '' : ' style="background:#fde8e8"', esc_html( $sku ) );
+				printf( '<td>%s</td><td>%s</td><td>%s</td></tr>', esc_html( mb_strimwidth( $pr['titolo'], 0, 60, '…' ) ), esc_html( $pr['stato'] ), esc_html( implode( ' / ', $pr['errori'] ) ) );
+			}
+			echo '</tbody></table><p class="description">In rosso (e nelle email) solo i prodotti che hai anche sul sito. Si correggono in Seller Central → Inventario → Gestisci tutto l\'inventario (filtro «Errori»).</p>';
+		}
 	}
 
 	private static function row( $label, $html ) {
@@ -615,6 +749,11 @@ class SSFA_Admin {
 			'interval'       => in_array( $_POST['interval'] ?? '', array( 'hourly', 'twicedaily', 'daily', 'manual' ), true ) ? $_POST['interval'] : 'twicedaily',
 			'auto_sync'      => empty( $_POST['auto_sync'] ) ? 0 : 1,
 			'stock_sync'     => empty( $_POST['stock_sync'] ) ? 0 : 1,
+			'order_push'     => empty( $_POST['order_push'] ) ? 0 : 1,
+			'alerts_on'      => empty( $_POST['alerts_on'] ) ? 0 : 1,
+			'alert_email'    => sanitize_email( wp_unslash( $_POST['alert_email'] ?? '' ) ),
+			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
+			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
 		);
 		// I segreti vuoti significano "non cambiare".
 		foreach ( array( 'client_secret', 'refresh_token' ) as $k ) {
@@ -743,6 +882,22 @@ class SSFA_Admin {
 			wp_send_json_error( $r->get_error_message() );
 		}
 		wp_send_json_success( SSFA_Sync::state() );
+	}
+
+	/** Controlli: op=avvia oppure op=passo (un passo alla volta). */
+	public static function ajax_controlli() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_send_json_error( 'Permesso negato' );
+		}
+		$st = 'avvia' === ( $_POST['op'] ?? '' ) ? SSFA_Monitor::avvia() : SSFA_Monitor::passo();
+		wp_send_json_success(
+			array(
+				'status'  => $st['status'],
+				'attesa'  => ! empty( $st['attesa'] ),
+				'message' => $st['message'],
+			)
+		);
 	}
 
 	public static function ajax_poll() {

@@ -43,6 +43,19 @@ jQuery(function ($) {
 		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ verificati?')) { inSequenza(righe, 'invia'); }
 	});
 
+	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
+	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
+	function controlli(op) {
+		$.post(SSFA.ajax, { action: 'ssfa_controlli', _ajax_nonce: SSFA.nonce, op: op }, function (r) {
+			if (!r || !r.success) { $cst.text('Errore: ' + (r && r.data ? r.data : 'risposta non valida')); $ctl.prop('disabled', false); return; }
+			$cst.text(r.data.message);
+			if (r.data.status === 'waiting') { setTimeout(function () { controlli('passo'); }, r.data.attesa ? 15000 : 500); return; }
+			$ctl.prop('disabled', false);
+			if (r.data.status === 'done') { location.reload(); }
+		}).fail(function () { setTimeout(function () { controlli('passo'); }, 20000); });
+	}
+	$ctl.on('click', function () { $ctl.prop('disabled', true); $cst.text('Avvio…'); controlli('avvia'); });
+
 	$btn.on('click', function () {
 		$btn.prop('disabled', true);
 		$st.text('Richiesta inviata ad Amazon…');

@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.2.0' );
+define( 'SSFA_VERSION', '1.3.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -28,6 +28,8 @@ require_once SSFA_DIR . 'includes/class-sync.php';
 require_once SSFA_DIR . 'includes/class-importer.php';
 require_once SSFA_DIR . 'includes/class-creator.php';
 require_once SSFA_DIR . 'includes/class-aplus.php';
+require_once SSFA_DIR . 'includes/class-stock.php';
+require_once SSFA_DIR . 'includes/class-monitor.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
 
 /**
@@ -46,6 +48,11 @@ function ssfa_settings() {
 		'interval'       => 'twicedaily',    // frequenza aggiornamento automatico
 		'auto_sync'      => 0,               // 0 = solo anteprima, 1 = applica davvero le modifiche
 		'stock_sync'     => 1,               // 1 = quantità Amazon -> sito in automatico (Amazon comanda)
+		'order_push'     => 1,               // 1 = un ordine sul sito scala subito la quantità su Amazon
+		'alerts_on'      => 1,               // 1 = email quando i controlli trovano novità
+		'alert_email'    => get_option( 'admin_email' ),
+		'alert_days'     => 14,              // avviso se la scorta finisce entro questi giorni
+		'site_fee_pct'   => 0,               // costo dei pagamenti sul sito in % (PayPal, Stripe…)
 	);
 	return wp_parse_args( get_option( 'ssfa_settings', array() ), $defaults );
 }
@@ -70,6 +77,7 @@ register_activation_hook(
 		add_option( 'ssfa_log', array(), '', false );
 		add_option( 'ssfa_state', array(), '', false );
 		SSFA_Sync::reschedule();
+		SSFA_Monitor::pianifica();
 	}
 );
 
@@ -78,6 +86,8 @@ register_deactivation_hook(
 	function () {
 		wp_clear_scheduled_hook( 'ssfa_cron_start' );
 		wp_clear_scheduled_hook( 'ssfa_cron_poll' );
+		wp_clear_scheduled_hook( 'ssfa_cron_controlli' );
+		wp_clear_scheduled_hook( 'ssfa_cron_controlli_poll' );
 	}
 );
 
@@ -94,12 +104,16 @@ add_action(
 
 add_action( 'ssfa_cron_start', array( 'SSFA_Sync', 'start_report' ) );
 add_action( 'ssfa_cron_poll', array( 'SSFA_Sync', 'poll_report' ) );
+add_action( 'ssfa_cron_controlli', array( 'SSFA_Monitor', 'avvia' ) );
+add_action( 'ssfa_cron_controlli_poll', array( 'SSFA_Monitor', 'cron_poll' ) );
+SSFA_Stock::init();
 
 add_action(
 	'plugins_loaded',
 	function () {
 		if ( is_admin() ) {
 			SSFA_Admin::init();
+			add_action( 'admin_init', array( 'SSFA_Monitor', 'pianifica' ) );
 		}
 	}
 );

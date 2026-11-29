@@ -220,6 +220,34 @@ class SSFA_API {
 		);
 	}
 
+	/** Imposta la quantità di un'offerta spedita dal venditore (non FBA). */
+	public static function patch_quantity( $sku, $product_type, $qty ) {
+		$s = ssfa_settings();
+		return self::request(
+			'PATCH',
+			'/listings/2021-08-01/items/' . rawurlencode( $s['seller_id'] ) . '/' . rawurlencode( $sku ),
+			array(
+				'marketplaceIds' => $s['marketplace_id'],
+				'issueLocale'    => 'it_IT',
+			),
+			array(
+				'productType' => $product_type,
+				'patches'     => array(
+					array(
+						'op'    => 'replace',
+						'path'  => '/attributes/fulfillment_availability',
+						'value' => array(
+							array(
+								'fulfillment_channel_code' => 'DEFAULT',
+								'quantity'                 => max( 0, (int) $qty ),
+							),
+						),
+					),
+				),
+			)
+		);
+	}
+
 	/** Cerca nel catalogo Amazon un prodotto tramite EAN. */
 	public static function search_catalog_ean( $ean ) {
 		$s = ssfa_settings();
