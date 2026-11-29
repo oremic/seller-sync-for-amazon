@@ -169,6 +169,12 @@ class SSFA_Sync {
 				'product_type' => $old[ $sku ]['product_type'] ?? '',
 			);
 		}
+		// Le offerte appena create (ultimi 3 giorni) possono non essere ancora nel report: si tengono.
+		foreach ( (array) $old as $sku => $l ) {
+			if ( ! isset( $out[ $sku ] ) && ! empty( $l['creato'] ) && $l['creato'] > time() - 3 * DAY_IN_SECONDS ) {
+				$out[ $sku ] = $l;
+			}
+		}
 		update_option( 'ssfa_listings', $out, false );
 		return count( $out );
 	}

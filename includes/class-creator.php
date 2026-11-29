@@ -379,6 +379,7 @@ class SSFA_Creator {
 				// Vuoto di proposito: Amazon può cambiare il tipo (es. SHEET_PAN -> BAKING_PAN);
 				// verrà riletto da Amazon al primo aggiornamento di prezzo.
 				'product_type' => '',
+				'creato'       => time(),
 			);
 			update_option( 'ssfa_listings', $listings, false );
 			SSFA_Sync::log(
