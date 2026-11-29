@@ -28,7 +28,7 @@ Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a 
 | **Protezione pezzi** | Se il titolo Amazon e quello del sito indicano un numero di pezzi diverso ("2 pezzi" contro "1 pezzo"), il prodotto non viene aggiornato e compare un avviso. |
 | **Crea sul sito** | Da un'offerta Amazon crea una bozza WooCommerce con titolo, descrizione, punti elenco, fino a 6 immagini, prezzo, SKU ed EAN. |
 | **Crea su Amazon** | Da un prodotto del sito crea l'offerta su Amazon: se l'EAN è già nel catalogo aggiunge solo l'offerta, altrimenti crea una scheda nuova copiando i dati tecnici da una tua scheda simile. Pulsante **Verifica** (controllo di Amazon, non pubblica nulla) prima di **Pubblica**. |
-| **Contenuti A+** | Genera un A+ per ogni prodotto con le foto del sito impaginate alle misure Amazon, testi e tabella di confronto cliccabile tra i tuoi prodotti. Verifica e invio in revisione, uno alla volta o tutti insieme. |
+| **Contenuti A+** | Genera un A+ per ogni prodotto con le foto del sito impaginate alle misure Amazon, testi e tabella di confronto cliccabile tra i tuoi prodotti. **Confronto con l'A+ già approvato** (testi e foto): mostra le differenze e lascia inviare solo quelli cambiati. Verifica e invio in revisione, uno alla volta o tutti insieme. |
 | **Registro** | Ogni modifica (prezzo, quantità, creazione, A+) viene registrata. |
 
 Per sicurezza il plugin parte in **modalità anteprima**: mostra cosa cambierebbe e applica solo quando premi "Applica" (o se attivi l'aggiornamento automatico).

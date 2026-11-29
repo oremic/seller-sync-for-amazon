@@ -12,22 +12,36 @@ jQuery(function ($) {
 		}).fail(function () { setTimeout(poll, 30000); });
 	}
 
-	/* ---------- A+: verifica / invio, un prodotto alla volta ---------- */
+	/* ---------- A+: confronto / verifica / invio, un prodotto alla volta ---------- */
 	function aplus($tr, op) {
+		if (op === 'confronta') {
+			var $df = $tr.find('.ssfa-diff').text('Confronto in corso…');
+			return $.post(SSFA.ajax, { action: 'ssfa_aplus', _ajax_nonce: SSFA.nonce, asin: $tr.data('asin'), op: op }).then(function (r) {
+				if (!(r && r.success)) { $df.text('❌ ' + (r && r.data ? r.data : 'errore')); return; }
+				$df.html(r.data.html);
+				$tr.attr('data-diverso', r.data.uguale ? '0' : '1');
+				$tr.find('[data-op="invia"]').prop('disabled', !!r.data.uguale);
+			}, function () { $df.text('❌ errore di rete'); });
+		}
 		var $es = $tr.find('.ssfa-esito');
 		$es.text(op === 'invia' ? 'Invio in corso…' : 'Verifica in corso…');
 		return $.post(SSFA.ajax, { action: 'ssfa_aplus', _ajax_nonce: SSFA.nonce, asin: $tr.data('asin'), op: op }).then(function (r) {
 			var d = r && r.data ? r.data : { ok: false, msg: 'risposta non valida' };
-			$es.text(d.inviato ? '📤 Inviato ' + d.tempo : (d.ok ? '✅ Valido' : '❌ ' + d.msg));
+			$es.text(d.inviato ? '📤 Inviato ' + d.tempo : (d.ok ? '✅ Verifica ok' : '❌ ' + d.msg));
 			$tr.attr('data-ok', d.ok && !d.inviato ? '1' : '0');
 		}, function () { $es.text('❌ errore di rete'); });
 	}
+	var bottoniAplus = '#ssfa-aplus-confronta-tutti, #ssfa-aplus-verifica-tutti, #ssfa-aplus-invia-tutti';
 	function inSequenza(righe, op) {
-		var $st = $('#ssfa-aplus-stato'), i = 0;
-		$('#ssfa-aplus-verifica-tutti, #ssfa-aplus-invia-tutti').prop('disabled', true);
+		var $st = $('#ssfa-aplus-stato'), i = 0, nomi = { confronta: 'Confronto ', verifica: 'Verifica ', invia: 'Invio ' };
+		$(bottoniAplus).prop('disabled', true);
 		(function prossimo() {
-			if (i >= righe.length) { $st.text('Fatto: ' + righe.length + ' prodotti.'); $('#ssfa-aplus-verifica-tutti, #ssfa-aplus-invia-tutti').prop('disabled', false); return; }
-			$st.text((op === 'invia' ? 'Invio ' : 'Verifica ') + (i + 1) + ' di ' + righe.length + '…');
+			if (i >= righe.length) {
+				var diversi = $('tr[data-asin][data-diverso="1"]').length;
+				$st.text('Fatto: ' + righe.length + ' prodotti.' + (op === 'confronta' ? ' Con differenze: ' + diversi + '.' : ''));
+				$(bottoniAplus).prop('disabled', false); return;
+			}
+			$st.text(nomi[op] + (i + 1) + ' di ' + righe.length + '…');
 			aplus($(righe[i++]), op).always(prossimo);
 		})();
 	}
@@ -36,11 +50,16 @@ jQuery(function ($) {
 		if (op === 'invia' && !confirm('Inviare questo A+ in revisione ad Amazon?')) { return; }
 		aplus($(this).closest('tr'), op);
 	});
-	$('#ssfa-aplus-verifica-tutti').on('click', function () { inSequenza($('tr[data-asin]').get(), 'verifica'); });
+	$('#ssfa-aplus-confronta-tutti').on('click', function () { inSequenza($('tr[data-asin]').get(), 'confronta'); });
+	$('#ssfa-aplus-verifica-tutti').on('click', function () {
+		var righe = $('tr[data-asin][data-diverso="1"]').get();
+		if (!righe.length) { alert('Nessun A+ con differenze: sono tutti uguali a quelli su Amazon.'); return; }
+		inSequenza(righe, 'verifica');
+	});
 	$('#ssfa-aplus-invia-tutti').on('click', function () {
-		var righe = $('tr[data-asin][data-ok="1"]').get();
-		if (!righe.length) { alert('Nessun prodotto verificato da inviare: premi prima «Verifica tutti».'); return; }
-		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ verificati?')) { inSequenza(righe, 'invia'); }
+		var righe = $('tr[data-asin][data-ok="1"][data-diverso="1"]').get();
+		if (!righe.length) { alert('Niente da inviare: servono A+ con differenze e già verificati.'); return; }
+		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ con differenze?')) { inSequenza(righe, 'invia'); }
 	});
 
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */

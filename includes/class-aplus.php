@@ -510,6 +510,12 @@ class SSFA_Aplus {
 			return new WP_Error( 'ssfa_aplus', 'A+ creato (' . $key . ') ma invio in approvazione fallito: ' . SSFA_API::error_text( $p ) );
 		}
 		$tutti = self::prodotti();
+		$imp   = get_option( 'ssfa_aplus_foto', array() );
+		$imp[ $asin ] = self::impronta_foto( $doc );
+		update_option( 'ssfa_aplus_foto', $imp, false );
+		$diff = get_option( 'ssfa_aplus_diff', array() );
+		unset( $diff[ $asin ] );
+		update_option( 'ssfa_aplus_diff', $diff, false );
 		SSFA_Sync::log(
 			array(
 				'sku'    => $tutti[ $asin ]['sku'],
@@ -537,13 +543,116 @@ class SSFA_Aplus {
 				$a = SSFA_API::request( 'GET', '/aplus/2020-11-01/contentDocuments/' . rawurlencode( $d['contentReferenceKey'] ) . '/asins', $mk );
 				foreach ( (array) ( is_wp_error( $a ) ? array() : ( $a['body']['asinMetadataSet'] ?? array() ) ) as $m ) {
 					$out[ $m['asin'] ][] = array(
-						'nome'  => $d['contentMetadata']['name'] ?? '',
-						'stato' => $d['contentMetadata']['status'] ?? '',
+						'nome'   => $d['contentMetadata']['name'] ?? '',
+						'stato'  => $d['contentMetadata']['status'] ?? '',
+						'chiave' => $d['contentReferenceKey'],
 					);
 				}
 			}
 		}
 		set_transient( 'ssfa_aplus_stato', $out, HOUR_IN_SECONDS );
 		return $out;
+	}
+
+	/* ---------- Confronto con l'A+ già su Amazon ---------- */
+
+	/** Impronta delle foto usate in un documento (Amazon rinomina le foto, quindi si confronta con quella salvata all'invio). */
+	public static function impronta_foto( $doc ) {
+		$id = array();
+		array_walk_recursive(
+			$doc['contentModuleList'],
+			function ( $v, $k ) use ( &$id ) {
+				if ( 'uploadDestinationId' === $k ) {
+					$id[] = $v;
+				}
+			}
+		);
+		return md5( implode( '|', $id ) );
+	}
+
+	/** Solo i testi di un documento: percorso => valore (senza foto e testi alternativi, che Amazon riscrive). */
+	private static function testi_doc( $moduli, $pre = '' ) {
+		$out = array();
+		foreach ( (array) $moduli as $k => $v ) {
+			if ( 'image' === $k || 'altText' === $k || 'decoratorSet' === $k || null === $v ) {
+				continue;
+			}
+			if ( is_array( $v ) ) {
+				$out += self::testi_doc( $v, "$pre/$k" );
+			} else {
+				$out[ "$pre/$k" ] = trim( (string) $v );
+			}
+		}
+		return $out;
+	}
+
+	/** Nome leggibile di un punto del documento A+. */
+	private static function etichetta( $percorso, $moduli ) {
+		$nomi = array(
+			'STANDARD_HEADER_IMAGE_TEXT'  => 'Testata',
+			'STANDARD_THREE_IMAGE_TEXT'   => 'Tre immagini',
+			'STANDARD_SINGLE_SIDE_IMAGE'  => 'Immagine e testo',
+			'STANDARD_COMPARISON_TABLE'   => 'Tabella di confronto',
+			'STANDARD_TEXT'               => 'Testo',
+			'STANDARD_FOUR_IMAGE_TEXT'    => 'Quattro immagini',
+			'STANDARD_IMAGE_TEXT_OVERLAY' => 'Immagine con testo',
+		);
+		$p    = explode( '/', trim( $percorso, '/' ) );
+		$tipo = $moduli[ (int) $p[0] ]['contentModuleType'] ?? '';
+		$dove = $nomi[ $tipo ] ?? $tipo;
+		$cosa = preg_match( '/headline/', $percorso ) ? 'titolo' : ( preg_match( '/productColumns\/(\d+)/', $percorso, $m ) ? 'colonna ' . ( $m[1] + 1 ) : ( preg_match( '/block(\d)/', $percorso, $m ) ? 'blocco ' . $m[1] : 'testo' ) );
+		return $dove . ' (' . ( (int) $p[0] + 1 ) . '° modulo), ' . $cosa;
+	}
+
+	/**
+	 * Confronta l'A+ approvato su Amazon con quello che il plugin genererebbe adesso dal sito.
+	 * Salva l'esito in ssfa_aplus_diff: asin => array( uguale, differenze[], nome, tempo ).
+	 *
+	 * @return array|WP_Error
+	 */
+	public static function confronta( $asin ) {
+		$docs = self::stato()[ $asin ] ?? array();
+		$ok   = array_values( array_filter( $docs, fn( $d ) => 'APPROVED' === $d['stato'] ) );
+		if ( ! $ok ) {
+			$esito = array( 'uguale' => false, 'differenze' => array( 'Su Amazon non c\'è un A+ approvato per questo prodotto.' ), 'nome' => '' );
+		} else {
+			// Se ce n'è più di uno, quello con la data più recente nel nome.
+			usort( $ok, fn( $a, $b ) => strcmp( preg_match( '/\d{4}-\d\d-\d\d/', $b['nome'], $x ) ? $x[0] : '', preg_match( '/\d{4}-\d\d-\d\d/', $a['nome'], $y ) ? $y[0] : '' ) );
+			$s = ssfa_settings();
+			$r = SSFA_API::request( 'GET', '/aplus/2020-11-01/contentDocuments/' . rawurlencode( $ok[0]['chiave'] ), array( 'marketplaceId' => $s['marketplace_id'], 'includedDataSet' => 'CONTENTS' ) );
+			$am = is_wp_error( $r ) ? null : ( $r['body']['contentRecord']['contentDocument']['contentModuleList'] ?? null );
+			if ( null === $am ) {
+				return new WP_Error( 'ssfa_aplus', 'A+ di Amazon non leggibile: ' . SSFA_API::error_text( $r ) );
+			}
+			$mio = self::documento( $asin );
+			if ( is_wp_error( $mio ) ) {
+				return $mio;
+			}
+			$A   = self::testi_doc( $am );
+			$M   = self::testi_doc( $mio['contentModuleList'] );
+			$dif = array();
+			$cut = fn( $t ) => '' === $t ? '(vuoto)' : '«' . mb_strimwidth( $t, 0, 90, '…' ) . '»';
+			if ( count( $am ) !== count( $mio['contentModuleList'] ) || array_column( $am, 'contentModuleType' ) !== array_column( $mio['contentModuleList'], 'contentModuleType' ) ) {
+				$dif[] = sprintf( 'Moduli diversi: su Amazon %d, dal sito %d.', count( $am ), count( $mio['contentModuleList'] ) );
+			} else {
+				foreach ( array_unique( array_merge( array_keys( $A ), array_keys( $M ) ) ) as $k ) {
+					$a = $A[ $k ] ?? '';
+					$m = $M[ $k ] ?? '';
+					if ( $a !== $m && ! ( is_numeric( $a ) && is_numeric( $m ) && (float) $a === (float) $m ) ) {
+						$dif[] = self::etichetta( $k, $mio['contentModuleList'] ) . ': su Amazon ' . $cut( $a ) . ' → dal sito ' . $cut( $m );
+					}
+				}
+			}
+			$imp = get_option( 'ssfa_aplus_foto', array() );
+			if ( isset( $imp[ $asin ] ) && $imp[ $asin ] !== self::impronta_foto( $mio ) ) {
+				$dif[] = 'Foto: sul sito ci sono foto diverse da quelle inviate.';
+			}
+			$esito = array( 'uguale' => ! $dif, 'differenze' => $dif, 'nome' => $ok[0]['nome'] );
+		}
+		$esito['tempo'] = current_time( 'mysql' );
+		$tutte          = get_option( 'ssfa_aplus_diff', array() );
+		$tutte[ $asin ] = $esito;
+		update_option( 'ssfa_aplus_diff', $tutte, false );
+		return $esito;
 	}
 }

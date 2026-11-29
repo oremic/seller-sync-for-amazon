@@ -268,23 +268,43 @@ class SSFA_Admin {
 			echo SSFA_Aplus::anteprima( $vedi ); // phpcs:ignore
 			return;
 		}
-		echo '<p><button class="button" id="ssfa-aplus-verifica-tutti">Verifica tutti</button> <button class="button button-primary" id="ssfa-aplus-invia-tutti">Invia ad Amazon tutti quelli verificati</button> <span id="ssfa-aplus-stato"></span></p>';
-		echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>ASIN</th><th>A+ attuale su Amazon</th><th>Ultima verifica / invio</th><th>Azioni</th></tr></thead><tbody>';
+		$diff   = get_option( 'ssfa_aplus_diff', array() );
+		$uguali = count( array_filter( array_intersect_key( $diff, $prod ), fn( $d ) => $d['uguale'] ) );
+		$da_fare = count( array_filter( array_intersect_key( $diff, $prod ), fn( $d ) => ! $d['uguale'] ) );
+		printf( '<p style="font-size:14px">Confronto con Amazon: <strong style="color:#007017">%d uguali al sito</strong> (niente da inviare), <strong style="color:%s">%d con differenze</strong>, %d non ancora confrontati.</p>', $uguali, $da_fare ? '#b32d2e' : '#007017', $da_fare, count( $prod ) - $uguali - $da_fare );
+		echo '<p><button class="button button-primary" id="ssfa-aplus-confronta-tutti">Confronta tutti con Amazon</button> <button class="button" id="ssfa-aplus-verifica-tutti">Verifica quelli con differenze</button> <button class="button" id="ssfa-aplus-invia-tutti">Invia quelli con differenze e verificati</button> <span id="ssfa-aplus-stato"></span></p>';
+		echo '<table class="widefat striped"><thead><tr><th>Prodotto</th><th>ASIN</th><th>A+ attuale su Amazon</th><th style="width:34%">Confronto con il sito</th><th>Ultima verifica / invio</th><th>Azioni</th></tr></thead><tbody>';
 		foreach ( $prod as $asin => $x ) {
 			$att = isset( $stato[ $asin ] ) ? implode( ', ', array_map( fn( $d ) => $d['nome'] . ' (' . $d['stato'] . ')', $stato[ $asin ] ) ) : '<em>nessuno</em>';
 			$e   = $esiti[ $asin ] ?? null;
-			$es  = $e ? ( ! empty( $e['inviato'] ) ? '📤 Inviato ' . esc_html( $e['tempo'] ) : ( $e['ok'] ? '✅ Valido' : '❌ ' . esc_html( $e['msg'] ) ) ) : '';
+			$es  = $e ? ( ! empty( $e['inviato'] ) ? '📤 Inviato ' . esc_html( $e['tempo'] ) : ( $e['ok'] ? '✅ Verifica ok' : '❌ ' . esc_html( $e['msg'] ) ) ) : '';
+			$d   = $diff[ $asin ] ?? null;
 			printf(
-				'<tr data-asin="%1$s" data-ok="%6$s"><td>%2$s</td><td><code>%1$s</code></td><td>%3$s</td><td class="ssfa-esito">%4$s</td><td><a class="button button-small" href="%5$s">Anteprima</a> <button class="button button-small ssfa-aplus-op" data-op="verifica">Verifica</button> <button class="button button-small ssfa-aplus-op" data-op="invia">Invia</button></td></tr>',
+				'<tr data-asin="%1$s" data-ok="%6$s" data-diverso="%8$s"><td>%2$s</td><td><code>%1$s</code></td><td>%3$s</td><td class="ssfa-diff">%7$s</td><td class="ssfa-esito">%4$s</td><td><a class="button button-small" href="%5$s">Anteprima</a> <button class="button button-small ssfa-aplus-op" data-op="confronta">Confronta</button> <button class="button button-small ssfa-aplus-op" data-op="verifica">Verifica</button> <button class="button button-small ssfa-aplus-op" data-op="invia"%9$s>Invia</button></td></tr>',
 				esc_attr( $asin ),
 				esc_html( get_the_title( $x['pid'] ) ),
 				wp_kses_post( $att ),
 				$es, // phpcs:ignore -- già sanificato sopra.
 				esc_url( add_query_arg( 'asin', $asin, self::url( 'aplus' ) ) ),
-				$e && $e['ok'] && empty( $e['inviato'] ) ? '1' : '0'
+				$e && $e['ok'] && empty( $e['inviato'] ) ? '1' : '0',
+				self::diff_html( $d ), // phpcs:ignore -- sanificato in diff_html.
+				$d && $d['uguale'] ? '0' : '1',
+				$d && $d['uguale'] ? ' disabled title="Uguale a quello già su Amazon: niente da inviare"' : ''
 			);
 		}
 		echo '</tbody></table>';
+	}
+
+	/** Cella «Confronto con il sito» della scheda A+. */
+	public static function diff_html( $d ) {
+		if ( ! $d ) {
+			return '<em>non ancora confrontato</em>';
+		}
+		if ( $d['uguale'] ) {
+			return '✅ Uguale a quello su Amazon, niente da inviare<br><small>' . esc_html( $d['tempo'] ) . '</small>';
+		}
+		$li = implode( '', array_map( fn( $x ) => '<li>' . esc_html( $x ) . '</li>', $d['differenze'] ) );
+		return sprintf( '<details><summary>⚠️ %d differenz%s</summary><ul style="margin:4px 0 0 16px;list-style:disc;font-size:12px">%s</ul></details><small>%s</small>', count( $d['differenze'] ), 1 === count( $d['differenze'] ) ? 'a' : 'e', $li, esc_html( $d['tempo'] ) );
 	}
 
 	public static function ajax_aplus() {
@@ -294,7 +314,11 @@ class SSFA_Admin {
 		}
 		@set_time_limit( 180 );
 		$asin  = sanitize_text_field( wp_unslash( $_POST['asin'] ?? '' ) );
-		$op    = 'invia' === ( $_POST['op'] ?? '' ) ? 'invia' : 'verifica';
+		$op    = in_array( $_POST['op'] ?? '', array( 'invia', 'confronta' ), true ) ? $_POST['op'] : 'verifica'; // phpcs:ignore
+		if ( 'confronta' === $op ) {
+			$r = SSFA_Aplus::confronta( $asin );
+			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( array( 'html' => self::diff_html( $r ), 'uguale' => $r['uguale'] ) );
+		}
 		$esiti = get_option( 'ssfa_aplus_esiti', array() );
 		if ( 'invia' === $op ) {
 			$r = SSFA_Aplus::invia( $asin );
