@@ -910,7 +910,7 @@ class SSFA_Monitor {
 		$sito = '';
 		$pid  = wc_get_product_id_by_sku( $sku );
 		$p    = $pid ? wc_get_product( $pid ) : null;
-		if ( $p && 'amazon' === SSFA_Sync::mode_for( $p ) ) {
+		if ( $p && 'amazon' === SSFA_Sync::mode_for( $p ) && ! $p->get_meta( '_ssfa_prezzo_fisso' ) ) {
 			$nuovo = round( $prezzo * ( 1 + (float) ssfa_settings()['markup'] / 100 ), 2 );
 			$p->set_regular_price( (string) $nuovo );
 			$p->save();
@@ -927,6 +927,94 @@ class SSFA_Monitor {
 			)
 		);
 		return 'Prezzo ' . number_format_i18n( $prezzo, 2 ) . ' € inviato ad Amazon (visibile in pochi minuti).' . $sito;
+	}
+
+	/* ---------- Nuovo prezzo sito: da prezzo o da margine % ---------- */
+
+	/**
+	 * Simula un nuovo prezzo sul sito. $richiesta = "49,90" (IVA inclusa) oppure "45%" (margine voluto).
+	 * Utile = prezzo / IVA − costo pagamenti − costo − spedizione e imballo; nessuna chiamata ad Amazon.
+	 *
+	 * @return array|WP_Error prezzo, utile, margine
+	 */
+	public static function simula_prezzo_sito( $sku, $richiesta ) {
+		$g = null;
+		foreach ( self::guadagni() as $r ) {
+			if ( $r['sku'] === $sku ) {
+				$g = $r;
+			}
+		}
+		if ( ! $g || ! wc_get_product_id_by_sku( $sku ) ) {
+			return new WP_Error( 'ssfa_prezzo', 'Prodotto non trovato sul sito.' );
+		}
+		$s     = ssfa_settings();
+		$iva   = 1 + (float) $s['iva_pct'] / 100;
+		$pct   = (float) $s['site_fee_pct'] / 100;
+		$costo = (float) $g['costo'];
+		$log   = (float) $g['log_sito'];
+		$calc  = function ( $p ) use ( $g, $iva, $pct, $costo, $log ) {
+			$utile = $p / $iva - $p * $pct - $costo - $log;
+			return array(
+				'prezzo'  => round( $p, 2 ),
+				'utile'   => null === $g['costo'] ? null : $utile,
+				'margine' => null === $g['costo'] ? null : $utile / ( $p / $iva ) * 100,
+			);
+		};
+		$richiesta = trim( str_replace( ',', '.', (string) $richiesta ) );
+		if ( '%' === substr( $richiesta, -1 ) ) {
+			if ( null === $g['costo'] ) {
+				return new WP_Error( 'ssfa_prezzo', 'Per calcolare il prezzo da un margine scrivi prima il costo del prodotto.' );
+			}
+			$m   = (float) rtrim( $richiesta, '%' ) / 100;
+			$den = ( 1 - $m ) / $iva - $pct;
+			if ( $m >= 0.9 || $den <= 0 ) {
+				return new WP_Error( 'ssfa_prezzo', 'Margine non valido (usa un valore tra 0% e 89%).' );
+			}
+			// utile = m × P / IVA  →  P = (costo + spedizione) / ((1 − m) / IVA − costo pagamenti).
+			return $calc( ceil( ( $costo + $log ) / $den * 100 - 0.0001 ) / 100 );
+		}
+		$p = (float) $richiesta;
+		if ( $p <= 0 ) {
+			return new WP_Error( 'ssfa_prezzo', 'Scrivi un prezzo (es. 49,90) oppure un margine (es. 45%).' );
+		}
+		return $calc( $p );
+	}
+
+	/**
+	 * Mette il nuovo prezzo sul sito. Se per quel prodotto comanda Amazon, il prezzo viene
+	 * «fissato a mano» così la sincronizzazione non lo sovrascrive (scorte e ordini continuano).
+	 */
+	public static function applica_prezzo_sito( $sku, $prezzo ) {
+		$prezzo = round( (float) $prezzo, 2 );
+		$pid    = wc_get_product_id_by_sku( $sku );
+		$p      = $pid ? wc_get_product( $pid ) : null;
+		if ( ! $p || $prezzo <= 0 ) {
+			return new WP_Error( 'ssfa_prezzo', 'Prezzo o prodotto non valido.' );
+		}
+		$prima = $p->get_regular_price();
+		$p->set_regular_price( (string) $prezzo );
+		$nota = '';
+		if ( 'amazon' === SSFA_Sync::mode_for( $p ) ) {
+			$p->update_meta_data( '_ssfa_prezzo_fisso', 1 );
+			$nota = ' Fissato a mano: Amazon non lo cambierà più (si toglie nella scheda prodotto).';
+		} elseif ( 'site' === SSFA_Sync::mode_for( $p ) ) {
+			$nota = ' Comanda il sito: alla prossima sincronizzazione andrà anche su Amazon.';
+		}
+		$p->save();
+		if ( $p->is_on_sale() ) {
+			$nota .= ' Attenzione: il prodotto è in offerta a ' . number_format_i18n( (float) $p->get_sale_price(), 2 ) . ' €, i clienti vedono quel prezzo.';
+		}
+		SSFA_Sync::log(
+			array(
+				'sku'    => $sku,
+				'pid'    => (int) $pid,
+				'dir'    => 'Prezzo a mano → sito',
+				'old'    => '' === $prima ? null : (float) $prima,
+				'new'    => $prezzo,
+				'result' => 'Salvato sul sito.' . $nota,
+			)
+		);
+		return 'Prezzo sito ' . number_format_i18n( $prezzo, 2 ) . ' € salvato.' . $nota;
 	}
 
 	/** Prodotto in perdita su Amazon (con prezzo di acquisto inserito). */

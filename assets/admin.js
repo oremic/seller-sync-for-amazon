@@ -115,16 +115,17 @@ jQuery(function ($) {
 	/* Nuovo prezzo Amazon: calcola (da prezzo o margine %), poi applica. */
 	$(document).on('click', '.ssfa-prezzo button', function () {
 		var $b = $(this), $td = $b.closest('td'), $es = $td.find('.ssfa-esito'), sku = $b.closest('tr').data('sku'), op = $b.data('op');
-		if (op === 'applica' && !confirm('Mettere su Amazon il prezzo ' + String($b.data('prezzo')).replace('.', ',') + ' € per ' + sku + '?')) { return; }
-		var dati = { action: 'ssfa_prezzo', _ajax_nonce: SSFA.nonce, sku: sku, op: op };
+		var sito = $td.data('canale') === 'sito', dove = sito ? 'sul sito' : 'su Amazon';
+		if (op === 'applica' && !confirm('Mettere ' + dove + ' il prezzo ' + String($b.data('prezzo')).replace('.', ',') + ' € per ' + sku + '?')) { return; }
+		var dati = { action: 'ssfa_prezzo', _ajax_nonce: SSFA.nonce, sku: sku, op: op, canale: sito ? 'sito' : 'amazon' };
 		if (op === 'applica') { dati.prezzo = $b.data('prezzo'); } else { dati.richiesta = $td.find('input').val(); }
-		$td.find('button').prop('disabled', true); $es.text(op === 'applica' ? 'Invio ad Amazon…' : 'Calcolo con le commissioni di Amazon…');
+		$td.find('button').prop('disabled', true); $es.text(op === 'applica' ? (sito ? 'Salvo…' : 'Invio ad Amazon…') : (sito ? 'Calcolo…' : 'Calcolo con le commissioni di Amazon…'));
 		$.post(SSFA.ajax, dati, function (r) {
 			$td.find('button').prop('disabled', false);
 			if (!(r && r.success)) { $es.html('').text('❌ ' + (r && r.data ? r.data : 'errore')); return; }
 			$es.text((op === 'applica' ? '✅ ' : '') + r.data.msg);
 			if (op === 'calcola') {
-				$('<button type="button" class="button button-small button-primary" data-op="applica" style="margin-top:4px">Applica su Amazon</button>').attr('data-prezzo', r.data.prezzo).appendTo($es.append('<br>'));
+				$('<button type="button" class="button button-small button-primary" data-op="applica" style="margin-top:4px"></button>').text('Applica ' + dove).attr('data-prezzo', r.data.prezzo).appendTo($es.append('<br>'));
 			}
 		}).fail(function () { $td.find('button').prop('disabled', false); $es.text('❌ errore di rete'); });
 	});

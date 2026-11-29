@@ -223,6 +223,9 @@ class SSFA_Sync {
 			} elseif ( 'off' === $row['mode'] ) {
 				$row['action'] = 'skip';
 				$row['note']   = 'Sincronizzazione disattivata per questo prodotto';
+			} elseif ( 'amazon' === $row['mode'] && $p->get_meta( '_ssfa_prezzo_fisso' ) ) {
+				$row['action'] = 'skip';
+				$row['note']   = 'Prezzo sito fissato a mano: non segue Amazon (si toglie nella scheda prodotto)';
 			} elseif ( 'amazon' === $row['mode'] ) {
 				if ( null === $l['price'] ) {
 					$row['action'] = 'skip';

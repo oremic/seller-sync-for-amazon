@@ -769,7 +769,7 @@ class SSFA_Admin {
 			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
 			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
 			printf( '<p style="font-size:14px">Prodotti con costo: <strong>%d</strong> di %d. Utile stimato ultimi 30 giorni: <strong style="color:%s">%s</strong></p>', $con, count( $g ), $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
-			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Margine Amazon %</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th><th style="width:220px">Nuovo prezzo Amazon<br><small>prezzo (46,90) o margine (45%)</small></th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Margine Amazon %</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th><th style="width:220px">Nuovo prezzo Amazon<br><small>prezzo (46,90) o margine (45%)</small></th><th style="width:200px">Nuovo prezzo sito<br><small>prezzo (49,90) o margine (45%)</small></th></tr></thead><tbody>';
 			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
 			foreach ( $g as $r ) {
 				$sotto = null !== $r['costo'] && ! is_numeric( str_replace( ',', '.', $r['costo_testo'] ) ) ? '= ' . self::money( $r['costo'] ) : '';
@@ -778,7 +778,7 @@ class SSFA_Admin {
 				}
 				echo '<tr data-sku="' . esc_attr( $r['sku'] ) . '">' . self::celle_id( $r['asin'], $r['sku'], $r['fba'] ); // phpcs:ignore
 				printf(
-					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td class="ssfa-prezzo"><input type="text" placeholder="46,90 o 45%%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div></td></tr>',
+					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td class="ssfa-prezzo"><input type="text" placeholder="46,90 o 45%%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div></td><td class="ssfa-prezzo" data-canale="sito">%s</td></tr>',
 					esc_html( mb_strimwidth( $r['titolo'], 0, 55, '…' ) ),
 					esc_attr( $r['costo_testo'] ),
 					$sotto, // phpcs:ignore
@@ -795,7 +795,8 @@ class SSFA_Admin {
 					esc_html( null === $r['utile_sito'] ? '—' : self::money( $r['utile_sito'] ) ),
 					esc_attr( $col( $r['utile_30'] ) ),
 					esc_html( null === $r['utile_30'] ? '—' : self::money( $r['utile_30'] ) ),
-					esc_html( self::money( $r['pari'] ) )
+					esc_html( self::money( $r['pari'] ) ),
+					null === $r['prezzo_sito'] && ! wc_get_product_id_by_sku( $r['sku'] ) ? '—' : '<input type="text" placeholder="49,90 o 45%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div>' // phpcs:ignore
 				);
 			}
 			echo '</tbody></table><p class="description">Dopo aver scritto i costi, ricarica la pagina per vedere utili e totale aggiornati.</p>';
@@ -1184,11 +1185,13 @@ class SSFA_Admin {
 		self::ajax_guard();
 		@set_time_limit( 60 ); // phpcs:ignore
 		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		$sito = 'sito' === ( $_POST['canale'] ?? '' );
 		if ( 'applica' === ( $_POST['op'] ?? '' ) ) {
-			$r = SSFA_Monitor::applica_prezzo( $sku, (float) ( $_POST['prezzo'] ?? 0 ) );
+			$r = $sito ? SSFA_Monitor::applica_prezzo_sito( $sku, (float) ( $_POST['prezzo'] ?? 0 ) ) : SSFA_Monitor::applica_prezzo( $sku, (float) ( $_POST['prezzo'] ?? 0 ) );
 			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( array( 'msg' => $r ) );
 		}
-		$r = SSFA_Monitor::simula_prezzo( $sku, sanitize_text_field( wp_unslash( $_POST['richiesta'] ?? '' ) ) );
+		$req = sanitize_text_field( wp_unslash( $_POST['richiesta'] ?? '' ) );
+		$r   = $sito ? SSFA_Monitor::simula_prezzo_sito( $sku, $req ) : SSFA_Monitor::simula_prezzo( $sku, $req );
 		if ( is_wp_error( $r ) ) {
 			wp_send_json_error( $r->get_error_message() );
 		}
@@ -1196,7 +1199,7 @@ class SSFA_Admin {
 		wp_send_json_success(
 			array(
 				'prezzo' => $r['prezzo'],
-				'msg'    => sprintf( '%s → commissioni %s', $eur( $r['prezzo'] ), $eur( $r['commissioni'] ) ) . ( null === $r['utile'] ? '' : sprintf( ', utile %s (%s%%)', $eur( $r['utile'] ), number_format_i18n( $r['margine'], 1 ) ) ),
+				'msg'    => $eur( $r['prezzo'] ) . ( $sito ? '' : ' → commissioni ' . $eur( $r['commissioni'] ) ) . ( null === $r['utile'] ? '' : sprintf( ', utile %s (%s%%)', $eur( $r['utile'] ), number_format_i18n( $r['margine'], 1 ) ) ),
 			)
 		);
 	}
@@ -1234,12 +1237,25 @@ class SSFA_Admin {
 				'description' => 'Collegamento tramite SKU uguale su sito e Amazon.' . ( $asin ? ' ASIN: ' . $asin : '' ),
 			)
 		);
+		woocommerce_wp_checkbox(
+			array(
+				'id'          => '_ssfa_prezzo_fisso',
+				'label'       => 'Prezzo sito fissato a mano',
+				'value'       => $product_object && $product_object->get_meta( '_ssfa_prezzo_fisso' ) ? 'yes' : 'no',
+				'description' => 'Anche se comanda Amazon, il prezzo del sito non viene cambiato (scorte e ordini restano collegati).',
+			)
+		);
 	}
 
 	public static function product_save( $product ) {
 		if ( isset( $_POST['_ssfa_mode'] ) ) {
 			$m = sanitize_key( wp_unslash( $_POST['_ssfa_mode'] ) );
 			$product->update_meta_data( '_ssfa_mode', in_array( $m, array( 'amazon', 'site', 'off' ), true ) ? $m : '' );
+			if ( empty( $_POST['_ssfa_prezzo_fisso'] ) ) {
+				$product->delete_meta_data( '_ssfa_prezzo_fisso' );
+			} else {
+				$product->update_meta_data( '_ssfa_prezzo_fisso', 1 );
+			}
 		}
 	}
 }
