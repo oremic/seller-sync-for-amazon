@@ -86,10 +86,11 @@ jQuery(function ($) {
 		})();
 	});
 
-	/* ---------- spedireonline: prova accesso (salva prima le impostazioni) ---------- */
+	/* ---------- spedireonline: salva email/password scritte e prova l'accesso ---------- */
 	$(document).on('click', '#ssfa-so-prova', function () {
 		var $b = $(this).prop('disabled', true), $es = $('#ssfa-so-esito').text('Provo…');
-		$.post(SSFA.ajax, { action: 'ssfa_so_prova', _ajax_nonce: SSFA.nonce }, function (r) {
+		$.post(SSFA.ajax, { action: 'ssfa_so_prova', _ajax_nonce: SSFA.nonce, email: $('input[name="so_email"]').val(), password: $('input[name="so_password"]').val() }, function (r) {
+			if (r && r.success) { $('input[name="so_password"]').val('').attr('placeholder', '•••••••• (salvata)'); }
 			$b.prop('disabled', false); $es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
 		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
 	});
