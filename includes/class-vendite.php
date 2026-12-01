@@ -31,8 +31,8 @@ class SSFA_Vendite {
 				'label'                     => 'Amazon',
 				'public'                    => false,
 				'exclude_from_search'       => false,
-				'show_in_admin_all_list'    => true,
-				'show_in_admin_status_list' => true,
+				'show_in_admin_all_list'    => false, // separati dagli ordini del sito: sono in «Ordini AMZ»
+				'show_in_admin_status_list' => false,
 				/* translators: %s: numero ordini */
 				'label_count'               => _n_noop( 'Amazon <span class="count">(%s)</span>', 'Amazon <span class="count">(%s)</span>' ),
 			)
@@ -152,8 +152,8 @@ class SSFA_Vendite {
 			if ( isset( $gia[ $id ] ) ) {
 				if ( 'CANCELLED' === $stato ) {
 					$w = wc_get_order( $gia[ $id ] );
-					if ( $w && 'cancelled' !== $w->get_status() ) {
-						$w->set_status( 'cancelled', 'Annullato su Amazon.' );
+					if ( $w && 'amz-annullato' !== $w->get_status() ) {
+						$w->set_status( 'amz-annullato', 'Annullato su Amazon.' );
 						$w->save();
 						++$d['aggiornati'];
 					}
@@ -366,14 +366,16 @@ class SSFA_Vendite {
 			if ( ! $w ) {
 				continue;
 			}
-			$fatte = (array) $w->get_meta( '_ssfa_tx' );
-			if ( in_array( $t['transactionId'], $fatte, true ) ) {
+			// Un pagamento "differito" e il suo "rilascio" sono due transazioni collegate dello stesso importo: si conta una volta.
+			$chiave = self::chiave_tx( $t );
+			$fatte  = array_filter( (array) $w->get_meta( '_ssfa_tx' ) );
+			if ( in_array( $chiave, $fatte, true ) ) {
 				continue;
 			}
 			list( $merce, $commissioni ) = self::scomponi( $t );
 			$w->update_meta_data( '_ssfa_incasso', round( (float) $w->get_meta( '_ssfa_incasso' ) + (float) ( $t['totalAmount']['currencyAmount'] ?? 0 ), 2 ) );
 			$w->update_meta_data( '_ssfa_commissioni', round( (float) $w->get_meta( '_ssfa_commissioni' ) + $commissioni, 2 ) );
-			$fatte[] = $t['transactionId'];
+			$fatte[] = $chiave;
 			$w->update_meta_data( '_ssfa_tx', $fatte );
 			$w->save();
 			if ( 'Refund' === ( $t['transactionType'] ?? '' ) && $merce < 0 ) {
@@ -405,6 +407,16 @@ class SSFA_Vendite {
 		}
 		$d['finito'] = ! empty( $d['ordini_finiti'] ) && ! $token && strtotime( $d['cur_tx'] ) >= time() - 900;
 		return $d;
+	}
+
+	/** Chiave unica di una transazione: quella del pagamento differito originale, se c'è. */
+	private static function chiave_tx( $t ) {
+		foreach ( (array) ( $t['relatedIdentifiers'] ?? array() ) as $ri ) {
+			if ( 'DEFERRED_TRANSACTION_ID' === ( $ri['relatedIdentifierName'] ?? '' ) ) {
+				return $ri['relatedIdentifierValue'];
+			}
+		}
+		return $t['transactionId'];
 	}
 
 	public static function id_ordine( $t ) {
@@ -449,7 +461,7 @@ class SSFA_Vendite {
 			(int) $d['rimborsi'],
 			esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $d['cur_tx'] ) ), 'd/m/Y' ) ),
 			$d['finito'] ? ' · <strong>in pari</strong>' : ' · importazione in corso',
-			esc_url( admin_url( 'edit.php?post_status=wc-amazon&post_type=shop_order' ) )
+			esc_url( admin_url( 'admin.php?page=ssfa-ordini-amz' ) )
 		);
 	}
 }

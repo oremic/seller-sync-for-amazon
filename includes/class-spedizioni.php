@@ -584,22 +584,19 @@ class SSFA_Spedizioni {
 		$g    = self::gruppi();
 		$tit  = self::titoli();
 		$vedi = sanitize_key( $_GET['gruppo'] ?? '' ); // phpcs:ignore
-		echo '<p style="margin-top:16px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito). Lo stato dei pacchi è letto dal corriere: GLS Italia (servizio clienti con sede e codice cliente delle Impostazioni, altrimenti tracking pubblico) e SDA / Poste Italiane (tracking pubblico). Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email (si attiva in Impostazioni).</p>';
-		printf(
-			'<p><button type="button" class="button button-primary" id="ssfa-sped-aggiorna">Aggiorna ora</button> <span id="ssfa-sped-stato">%s</span></p>',
-			esc_html( $d['messaggio'] . ( $d['fine'] ? ' Ultimo controllo: ' . $d['fine'] . '.' : '' ) )
-		);
-		// Prova di consegna: ricerca nell'archivio (13 mesi).
+		echo SSFA_Ordini_Amz::stile(); // phpcs:ignore
+		echo '<p class="ssfa-sotto" style="margin-top:14px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito), con lo stato letto da GLS e SDA. Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email.</p>';
+		// Barra: aggiorna + ricerca nell'archivio dati di consegna.
 		$q = sanitize_text_field( wp_unslash( $_GET['cerca'] ?? '' ) ); // phpcs:ignore
 		printf(
-			'<form method="get" style="margin:8px 0 12px"><input type="hidden" name="page" value="seller-sync-for-amazon"><input type="hidden" name="tab" value="spedizioni"><input name="cerca" value="%s" placeholder="Ordine, tracking o nome" style="width:260px"> <button class="button">Cerca dati di consegna</button> <small>Archivio degli ultimi %d mesi dal tracking GLS (gratuito): destinatario, indirizzo, nome di chi ha firmato e storico, per le contestazioni. Non è la POD a pagamento con l\'immagine della firma.</small></form>',
-			esc_attr( $q ),
-			(int) self::MESI
+			'<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-sped-aggiorna">Aggiorna ora</button><span id="ssfa-sped-stato" style="color:#646970">%s</span><form method="get" style="display:flex;gap:8px;margin-left:auto"><input type="hidden" name="page" value="seller-sync-for-amazon"><input type="hidden" name="tab" value="spedizioni"><input type="search" name="cerca" value="%s" placeholder="Ordine, tracking o nome"><button class="button">Cerca dati di consegna</button></form></div>',
+			esc_html( $d['fine'] ? 'Ultimo controllo: ' . mysql2date( 'd/m/Y H:i', $d['fine'] ) : $d['messaggio'] ),
+			esc_attr( $q )
 		);
 		if ( $q ) {
 			$trovati = self::cerca( $q );
 			if ( ! $trovati ) {
-				echo '<p><em>Nessun pacco trovato nell\'archivio.</em></p>';
+				echo '<p><em>Nessun pacco trovato nell\'archivio (ultimi ' . (int) self::MESI . ' mesi).</em></p>';
 			}
 			foreach ( $trovati as $a ) {
 				echo self::prova_html( $a ); // phpcs:ignore
@@ -610,29 +607,38 @@ class SSFA_Spedizioni {
 			'problemi'   => '#b32d2e',
 			'ritardo'    => '#d63638',
 			'viaggio'    => '#646970',
-			'ieri'       => '#007017',
+			'ieri'       => '#00a32a',
 			'tardi'      => '#996800',
-			'consegnati' => '#007017',
+			'consegnati' => '#00a32a',
 		);
-		echo '<p style="display:flex;gap:8px;flex-wrap:wrap">';
-		foreach ( $tit as $k => $t ) {
+		$brevi = array(
+			'spedire'    => array( 'Da spedire', 'ordini senza tracking' ),
+			'problemi'   => array( 'Problemi', 'giacenze, GLS Point, mancate consegne' ),
+			'ritardo'    => array( 'In ritardo', 'oltre la data promessa' ),
+			'viaggio'    => array( 'In viaggio', 'nei tempi' ),
+			'ieri'       => array( 'Consegnati ieri', '' ),
+			'tardi'      => array( 'Consegnati in ritardo', 'dopo la data promessa' ),
+			'consegnati' => array( 'Consegnati', 'ultimi ' . (int) self::GIORNI . ' giorni' ),
+		);
+		echo '<div class="ssfa-kpi">';
+		foreach ( $brevi as $k => $b ) {
 			$href = 'consegnati' === $k ? admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&gruppo=consegnati' ) . '#ssfa-g-consegnati' : '#ssfa-g-' . $k;
-			printf( '<a href="%s" style="padding:6px 10px;border:1px solid #dcdcde;background:#fff;border-left:4px solid %s;text-decoration:none;color:#1d2327"><strong>%d</strong> %s</a>', esc_url( $href ), esc_attr( $col[ $k ] ), count( $g[ $k ] ), esc_html( $t ) );
+			printf( '<a href="%s" class="ssfa-box" style="text-decoration:none;border-top:3px solid %s"><div class="t">%s</div><div class="v" style="color:%s">%d</div><div class="n">%s</div></a>', esc_url( $href ), esc_attr( $col[ $k ] ), esc_html( $b[0] ), esc_attr( $g[ $k ] ? $col[ $k ] : '#8c8f94' ), count( $g[ $k ] ), esc_html( $b[1] ) );
 		}
-		echo '</p>';
+		echo '</div>';
 		foreach ( $tit as $k => $t ) {
 			if ( ! $g[ $k ] || ( 'consegnati' === $k && 'consegnati' !== $vedi ) ) {
 				continue;
 			}
-			printf( '<h2 id="ssfa-g-%s">%s (%d)</h2>', esc_attr( $k ), esc_html( $t ), count( $g[ $k ] ) );
-			echo '<table class="widefat striped ssfa-ord"><thead><tr><th>Canale</th><th>Ordine</th><th>Data</th><th>Prodotti</th><th>Destinazione</th><th>Spedire entro</th><th>Tracking</th><th>Spedito</th><th>Consegna promessa</th><th>Stato</th><th>Ultimo evento</th></tr></thead><tbody>';
+			printf( '<h2 id="ssfa-g-%s" style="margin-top:22px">%s <span class="ssfa-pill grigio">%d</span></h2>', esc_attr( $k ), esc_html( $t ), count( $g[ $k ] ) );
+			echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Canale</th><th>Ordine</th><th>Data</th><th>Prodotti</th><th>Destinazione</th><th>Spedire entro</th><th>Tracking</th><th>Spedito</th><th>Consegna promessa</th><th>Stato</th><th>Ultimo evento</th></tr></thead><tbody>';
 			foreach ( $g[ $k ] as $p ) {
 				$ordine  = 'amazon' === $p['canale']
 					? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>'
 					: '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">' . esc_html( $p['ordine'] ) . '</a>';
 				$ritardo = $p['entro'] && ( ! empty( $p['consegnato'] ) ? $p['consegnato'] > $p['entro'] : $p['entro'] < current_time( 'Y-m-d' ) );
 				printf(
-					'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td><strong>%s</strong></td><td>%s</td></tr>',
+					'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td>%s</td><td>%s</td></tr>',
 					'amazon' === $p['canale'] ? 'Amazon' : 'Sito',
 					$ordine, // phpcs:ignore
 					esc_html( self::data( $p['data'] ) ),
@@ -643,7 +649,7 @@ class SSFA_Spedizioni {
 					esc_html( self::data( $p['spedito'] ) ),
 					$ritardo ? 'color:#b32d2e;font-weight:600' : '',
 					esc_html( self::data( $p['entro'] ) ),
-					esc_html( $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'corriere ' . ( $p['corriere'] ? $p['corriere'] : 'diverso' ) . ': non controllato' ) ) ),
+					self::pill( $p ), // phpcs:ignore
 					esc_html( ( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['luogo'] . ' · ' . $p['evento'] ) . ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ? ' — Sede ' . $p['tel'] : '' ) )
 				);
 			}
@@ -672,5 +678,12 @@ class SSFA_Spedizioni {
 			$h .= '<tr><td>' . esc_html( $e[0] ) . '</td><td>' . esc_html( $e[1] ) . '</td><td>' . esc_html( $e[2] ) . '</td><td>' . esc_html( $e[3] ?? '' ) . '</td></tr>';
 		}
 		return $h . '</tbody></table><p style="color:#646970;font-size:11px;margin:6px 0 0">Dati letti dal corriere il ' . esc_html( $a['letto'] ) . '. Link tracking: ' . esc_html( self::link( $a['tracking'], $a['corriere'] ?? '' ) ) . '</p></div>';
+	}
+
+	/** Etichetta colorata dello stato del pacco. */
+	private static function pill( $p ) {
+		$st  = $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'non controllato' ) );
+		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : ( 'non spedito' === $st ? 'giallo' : 'blu' ) );
+		return '<span class="ssfa-pill ' . $col . '">' . esc_html( ucfirst( $st ) ) . '</span>';
 	}
 }
