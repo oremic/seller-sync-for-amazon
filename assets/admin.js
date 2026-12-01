@@ -95,6 +95,12 @@ jQuery(function ($) {
 		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
 	});
 
+	/* ---------- Messaggio Amazon: copia il testo pronto prima di aprire la chat ---------- */
+	$(document).on('click', '.ssfa-copia', function () {
+		var t = $(this).data('testo'), $b = $(this);
+		if (navigator.clipboard) { navigator.clipboard.writeText(t).then(function () { $b.text('✅ Copiato: incolla nella chat'); }); }
+	});
+
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
 	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
 	function controlli(op) {
