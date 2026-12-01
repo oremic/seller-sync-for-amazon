@@ -138,8 +138,63 @@ class SSFA_Spedizioni {
 
 	/* ---------- Tracking GLS ---------- */
 
-	public static function link( $tracking ) {
+	public static function link( $tracking, $corriere = '' ) {
+		if ( self::is_sda( $corriere ) ) {
+			return 'https://www.poste.it/cerca/index.html#/risultati-spedizioni/' . rawurlencode( $tracking );
+		}
 		return 'https://www.gls-italy.com/index.php?option=com_gls&view=track_e_trace&mode=search&numero_spedizione=' . rawurlencode( $tracking ) . '&tipo_codice=nazionale';
+	}
+
+	private static function is_sda( $corriere ) {
+		return (bool) preg_match( '/\bsda\b|poste/i', (string) $corriere );
+	}
+
+	/** Stato del pacco dal corriere giusto. */
+	public static function eventi( $p ) {
+		return self::is_sda( $p['corriere'] ) ? self::eventi_sda( $p['tracking'] ) : self::eventi_gls( $p['tracking'] );
+	}
+
+	/** SDA / Poste Italiane: tracking pubblico di poste.it (passaggi con data, luogo e stato). */
+	public static function eventi_sda( $tracking ) {
+		$r = wp_remote_post(
+			'https://www.poste.it/online/dovequando/DQ-REST/ricercasemplice',
+			array(
+				'timeout' => 20,
+				'headers' => array(
+					'Content-Type' => 'application/json',
+					'User-Agent'   => 'Mozilla/5.0 (compatible; SellerSync)',
+				),
+				'body'    => wp_json_encode(
+					array(
+						'tipoRichiedente'  => 'WEB',
+						'codiceSpedizione' => $tracking,
+						'periodoRicerca'   => 1,
+					)
+				),
+			)
+		);
+		if ( is_wp_error( $r ) || 200 !== (int) wp_remote_retrieve_response_code( $r ) ) {
+			return new WP_Error( 'ssfa_sda', 'Poste/SDA non raggiungibile' );
+		}
+		$b   = json_decode( wp_remote_retrieve_body( $r ), true );
+		$out = array(
+			'ev'    => array(),
+			'citta' => '',
+			'tel'   => '',
+			'prova' => array(),
+		);
+		foreach ( (array) ( $b['listaMovimenti'] ?? array() ) as $m ) {
+			$out['ev'][] = array( wp_date( 'd/m/Y H:i', (int) ( $m['dataOra'] / 1000 ) ), trim( (string) ( $m['luogo'] ?? '' ) ), ucfirst( trim( (string) ( $m['statoLavorazione'] ?? '' ) ) ), '' );
+		}
+		usort( $out['ev'], fn( $a, $c ) => strcmp( self::ordinabile( $c[0] ), self::ordinabile( $a[0] ) ) );
+		if ( $out['ev'] && ! empty( $b['tipoProdotto'] ) ) {
+			$out['prova'] = array(
+				'Corriere'      => 'SDA (Poste Italiane)',
+				'Prodotto'      => (string) $b['tipoProdotto'],
+				'Ultimo stato'  => $out['ev'][0][2] . ' — ' . $out['ev'][0][0] . ', ' . $out['ev'][0][1],
+			);
+		}
+		return $out;
 	}
 
 	/**
@@ -148,7 +203,12 @@ class SSFA_Spedizioni {
 	 * Nome, indirizzo e firma del destinatario non vengono letti né salvati.
 	 */
 	public static function eventi_gls( $tracking ) {
-		$cli = trim( (string) ssfa_settings()['gls_cliente'] );
+		$cfg = ssfa_settings();
+		$cli = trim( (string) $cfg['gls_cliente'] );
+		// Il numero GLS di solito comincia con la sigla della sede (es. FW660316623); se manca si usa quella delle impostazioni.
+		if ( preg_match( '/^\d{5,9}$/', $tracking ) && $cfg['gls_sede'] ) {
+			$tracking = strtoupper( $cfg['gls_sede'] ) . $tracking;
+		}
 		if ( $cli && preg_match( '/^([A-Z0-9]{2})\s*(\d{5,9})$/i', $tracking, $m ) ) {
 			$r = wp_remote_get( 'https://infoweb.gls-italy.com/XML/get_xml_track.php?locpartenza=' . rawurlencode( strtoupper( $m[1] ) ) . '&NumSped=' . rawurlencode( $m[2] ) . '&CodCli=' . rawurlencode( $cli ), array( 'timeout' => 20 ) );
 			$x = is_wp_error( $r ) ? false : @simplexml_load_string( wp_remote_retrieve_body( $r ), 'SimpleXMLElement', LIBXML_NOCDATA ); // phpcs:ignore
@@ -221,7 +281,7 @@ class SSFA_Spedizioni {
 	/** Stato semplice dall'ultimo evento del corriere. */
 	public static function stato_da( $testo ) {
 		$t = mb_strtolower( $testo );
-		if ( preg_match( '/^consegnat/', $t ) ) {
+		if ( preg_match( '/^consegnat|stata consegnata|è stato consegnato/u', $t ) && ! preg_match( '/non .*consegn|mancata/u', $t ) ) {
 			return 'consegnato';
 		}
 		if ( preg_match( '/giacen/', $t ) ) {
@@ -236,7 +296,7 @@ class SSFA_Spedizioni {
 		if ( preg_match( '/consegna prevista|in consegna/', $t ) ) {
 			return 'in consegna';
 		}
-		if ( preg_match( '/creata dal mittente|attendiamo/', $t ) ) {
+		if ( preg_match( '/creata dal mittente|attendiamo|in attesa di essere/', $t ) ) {
 			return 'in attesa di ritiro';
 		}
 		return 'in viaggio';
@@ -260,6 +320,7 @@ class SSFA_Spedizioni {
 			'data'     => $p['data'],
 			'prodotti' => $p['prodotti'],
 			'tracking' => $p['tracking'],
+			'corriere' => $p['corriere'],
 			'stato'    => $p['stato'] ?? '',
 			'entro'    => $p['entro'],
 			'prova'    => $gls['prova'] ? $gls['prova'] : ( $arc[ $p['tracking'] ]['prova'] ?? array() ),
@@ -353,7 +414,7 @@ class SSFA_Spedizioni {
 	}
 
 	private static function supportato( $p ) {
-		return (bool) apply_filters( 'ssfa_tracking_supportato', '' === $p['corriere'] || false !== stripos( $p['corriere'], 'gls' ), $p );
+		return (bool) apply_filters( 'ssfa_tracking_supportato', '' === $p['corriere'] || false !== stripos( $p['corriere'], 'gls' ) || self::is_sda( $p['corriere'] ), $p );
 	}
 
 	/** Controlla un lotto di pacchi; se ne restano, si riprogramma tra un minuto. */
@@ -366,7 +427,7 @@ class SSFA_Spedizioni {
 			if ( ! $p ) {
 				continue;
 			}
-			$gls = self::eventi_gls( $p['tracking'] );
+			$gls = self::eventi( $p );
 			if ( ! is_wp_error( $gls ) ) {
 				$ev = $gls['ev'];
 				if ( $gls['citta'] ) {
@@ -476,9 +537,9 @@ class SSFA_Spedizioni {
 			$t .= ' (promessa: entro ' . self::data( $p['entro'] ) . ')';
 		}
 		if ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
-			$t .= "\n  Sede GLS: " . $p['tel'];
+			$t .= "\n  Sede corriere: " . $p['tel'];
 		}
-		return $t . "\n  " . self::link( $p['tracking'] );
+		return $t . "\n  " . self::link( $p['tracking'], $p['corriere'] );
 	}
 
 	public static function invia_email() {
@@ -507,7 +568,7 @@ class SSFA_Spedizioni {
 		$g    = self::gruppi();
 		$tit  = self::titoli();
 		$vedi = sanitize_key( $_GET['gruppo'] ?? '' ); // phpcs:ignore
-		echo '<p style="margin-top:16px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito). Lo stato dei pacchi è letto da GLS (servizio clienti con il tuo codice, altrimenti tracking pubblico). Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email (si attiva in Impostazioni).</p>';
+		echo '<p style="margin-top:16px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito). Lo stato dei pacchi è letto dal corriere: GLS Italia (servizio clienti con sede e codice cliente delle Impostazioni, altrimenti tracking pubblico) e SDA / Poste Italiane (tracking pubblico). Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email (si attiva in Impostazioni).</p>';
 		printf(
 			'<p><button type="button" class="button button-primary" id="ssfa-sped-aggiorna">Aggiorna ora</button> <span id="ssfa-sped-stato">%s</span></p>',
 			esc_html( $d['messaggio'] . ( $d['fine'] ? ' Ultimo controllo: ' . $d['fine'] . '.' : '' ) )
@@ -562,12 +623,12 @@ class SSFA_Spedizioni {
 					esc_html( $p['prodotti'] ),
 					esc_html( $p['citta'] ?? '' ),
 					esc_html( $p['tracking'] ? '' : self::data( $p['spedire'] ) ),
-					$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . ( empty( $p['controllato'] ) ? '' : '<br><a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $p['tracking'] ) ) ) . '"><small>dati consegna</small></a>' ) : '—', // phpcs:ignore
+					$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . ( empty( $p['controllato'] ) ? '' : '<br><a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $p['tracking'] ) ) ) . '"><small>dati consegna</small></a>' ) : '—', // phpcs:ignore
 					esc_html( self::data( $p['spedito'] ) ),
 					$ritardo ? 'color:#b32d2e;font-weight:600' : '',
 					esc_html( self::data( $p['entro'] ) ),
 					esc_html( $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'corriere ' . ( $p['corriere'] ? $p['corriere'] : 'diverso' ) . ': non controllato' ) ) ),
-					esc_html( ( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['luogo'] . ' · ' . $p['evento'] ) . ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ? ' — Sede GLS ' . $p['tel'] : '' ) )
+					esc_html( ( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['luogo'] . ' · ' . $p['evento'] ) . ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ? ' — Sede ' . $p['tel'] : '' ) )
 				);
 			}
 			echo '</tbody></table>';
@@ -590,10 +651,10 @@ class SSFA_Spedizioni {
 				$h .= '<tr><th style="width:200px">' . esc_html( $k ) . '</th><td>' . esc_html( $v ) . '</td></tr>';
 			}
 		}
-		$h .= '</tbody></table><h4 style="margin:10px 0 4px">Storico GLS</h4><table class="widefat striped" style="max-width:860px"><thead><tr><th>Data e ora</th><th>Luogo</th><th>Stato</th><th>Note</th></tr></thead><tbody>';
+		$h .= '</tbody></table><h4 style="margin:10px 0 4px">Storico del corriere</h4><table class="widefat striped" style="max-width:860px"><thead><tr><th>Data e ora</th><th>Luogo</th><th>Stato</th><th>Note</th></tr></thead><tbody>';
 		foreach ( (array) $a['storico'] as $e ) {
 			$h .= '<tr><td>' . esc_html( $e[0] ) . '</td><td>' . esc_html( $e[1] ) . '</td><td>' . esc_html( $e[2] ) . '</td><td>' . esc_html( $e[3] ?? '' ) . '</td></tr>';
 		}
-		return $h . '</tbody></table><p style="color:#646970;font-size:11px;margin:6px 0 0">Dati letti da GLS Italia il ' . esc_html( $a['letto'] ) . '. Link tracking: ' . esc_html( self::link( $a['tracking'] ) ) . '</p></div>';
+		return $h . '</tbody></table><p style="color:#646970;font-size:11px;margin:6px 0 0">Dati letti dal corriere il ' . esc_html( $a['letto'] ) . '. Link tracking: ' . esc_html( self::link( $a['tracking'], $a['corriere'] ?? '' ) ) . '</p></div>';
 	}
 }
