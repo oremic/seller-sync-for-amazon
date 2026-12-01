@@ -62,6 +62,18 @@ jQuery(function ($) {
 		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ con differenze?')) { inSequenza(righe, 'invia'); }
 	});
 
+	/* ---------- Spedizioni: aggiorna ora, un lotto di pacchi alla volta ---------- */
+	$('#ssfa-sped-aggiorna').on('click', function () {
+		var $b = $(this).prop('disabled', true), $st = $('#ssfa-sped-stato').text('Leggo gli ordini…');
+		(function giro(op) {
+			$.post(SSFA.ajax, { action: 'ssfa_spedizioni', _ajax_nonce: SSFA.nonce, op: op }, function (r) {
+				if (!(r && r.success)) { $st.text('❌ ' + (r && r.data ? r.data : 'errore')); $b.prop('disabled', false); return; }
+				$st.text(r.data.msg);
+				if (r.data.resta > 0) { giro('passo'); } else { location.reload(); }
+			}).fail(function () { $st.text('❌ errore di rete'); $b.prop('disabled', false); });
+		})('avvia');
+	});
+
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
 	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
 	function controlli(op) {

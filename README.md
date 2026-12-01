@@ -29,6 +29,7 @@ Pensato per hosting condivisi con risorse limitate: niente chiamate ad Amazon a 
 | **Crea sul sito** | Da un'offerta Amazon crea una bozza WooCommerce con titolo, descrizione, punti elenco, fino a 6 immagini, prezzo, SKU ed EAN. |
 | **Crea su Amazon** | Da un prodotto del sito crea l'offerta su Amazon: se l'EAN è già nel catalogo aggiunge solo l'offerta, altrimenti crea una scheda nuova copiando i dati tecnici da una tua scheda simile. Pulsante **Verifica** (controllo di Amazon, non pubblica nulla) prima di **Pubblica**. |
 | **Contenuti A+** | Genera un A+ per ogni prodotto con le foto del sito impaginate alle misure Amazon, testi e tabella di confronto cliccabile tra i tuoi prodotti. **Confronto con l'A+ già approvato** (testi e foto): mostra le differenze e lascia inviare solo quelli cambiati. Verifica e invio in revisione, uno alla volta o tutti insieme. |
+| **Spedizioni** | Ogni mattina controlla gli ordini spediti da te (Amazon e sito, ultimi 15 giorni) e legge lo stato dei pacchi da GLS Italia (servizio clienti con codice cliente, oppure tracking pubblico): da spedire, giacenze e problemi con il telefono della sede, in ritardo rispetto alla data promessa, consegnati. Email di riepilogo alle 7. **Archivio prove di consegna** (13 mesi): destinatario, indirizzo, firma e storico GLS, con ricerca e stampa per le contestazioni. |
 | **Registro** | Ogni modifica (prezzo, quantità, creazione, A+) viene registrata. |
 
 Per sicurezza il plugin parte in **modalità anteprima**: mostra cosa cambierebbe e applica solo quando premi "Applica" (o se attivi l'aggiornamento automatico).
@@ -63,6 +64,7 @@ Un esempio completo è in [`examples/profilo-esempio.php`](examples/profilo-esem
 | `ssfa_prefisso_sku` | Prefisso degli SKU proposti con "Crea su Amazon" (predefinito `SITO_`) |
 | `ssfa_dati_base` | Marca, produttore, materiale, paese di origine proposti |
 | `ssfa_punti_elenco` | Punti elenco proposti quando il prodotto del sito non ne ha |
+| `ssfa_tracking_ordine` / `ssfa_tracking_supportato` | Tracking di un ordine del sito (se non usi Advanced Shipment Tracking) e corrieri da controllare |
 | `ssfa_foto_principale` | Foto proposta come principale su Amazon in «Crea su Amazon» (deve essere senza scritte né loghi) |
 | `ssfa_aplus_idoneo` | Quali prodotti ricevono l'A+ |
 | `ssfa_aplus_info` | Dati extra del prodotto da usare nei testi A+ |

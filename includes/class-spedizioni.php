@@ -1,0 +1,599 @@
+<?php
+/**
+ * Controllo spedizioni: ordini Amazon (spediti dal venditore) e del sito degli ultimi giorni,
+ * stato dei pacchi letto dal tracking pubblico del corriere (per ora GLS Italia),
+ * riepilogo ogni mattina via email.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class SSFA_Spedizioni {
+
+	const OPZ    = 'ssfa_spedizioni';
+	const GIORNI = 15;  // ordini degli ultimi N giorni
+	const LOTTO  = 25;  // pacchi controllati per passo (circa 1 al secondo)
+
+	public static function init() {
+		add_action( 'ssfa_cron_spedizioni', array( __CLASS__, 'avvia' ) );
+		add_action( 'ssfa_cron_spedizioni_passo', array( __CLASS__, 'passo' ) );
+		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
+	}
+
+	/** Ogni mattina alle 7:00 (fuso del sito). */
+	public static function pianifica() {
+		if ( ! wp_next_scheduled( 'ssfa_cron_spedizioni' ) ) {
+			$t = ( new DateTime( 'today 07:00', wp_timezone() ) )->getTimestamp();
+			wp_schedule_event( $t < time() ? $t + DAY_IN_SECONDS : $t, 'daily', 'ssfa_cron_spedizioni' );
+		}
+	}
+
+	public static function dati() {
+		return wp_parse_args(
+			get_option( self::OPZ, array() ),
+			array(
+				'pacchi'    => array(), // chiave ordine => dati
+				'coda'      => array(), // chiavi ancora da controllare in questo giro
+				'email'     => false,   // inviare l'email a fine giro
+				'inizio'    => '',
+				'fine'      => '',
+				'messaggio' => '',
+			)
+		);
+	}
+
+	private static function salva( $d ) {
+		update_option( self::OPZ, $d, false );
+	}
+
+	/* ---------- Raccolta ordini ---------- */
+
+	/** Ordini Amazon degli ultimi giorni con pacchi e numero di tracking (API ordini 2026-01-01). */
+	private static function ordini_amazon() {
+		$s     = ssfa_settings();
+		$out   = array();
+		$token = null;
+		$giri  = 0;
+		$da    = gmdate( 'Y-m-d\TH:i:s\Z', time() - self::GIORNI * DAY_IN_SECONDS ); // uguale per tutte le pagine
+		do {
+			$q = array(
+				'marketplaceIds'    => $s['marketplace_id'],
+				'createdAfter'      => $da,
+				'includedData'      => 'PACKAGES,FULFILLMENT',
+				'maxResultsPerPage' => 100,
+			);
+			if ( $token ) {
+				$q['paginationToken'] = $token;
+			}
+			$r = SSFA_API::request( 'GET', '/orders/2026-01-01/orders', $q );
+			if ( is_wp_error( $r ) || 200 !== $r['code'] ) {
+				return new WP_Error( 'ssfa_sped', 'Ordini Amazon non letti: ' . SSFA_API::error_text( $r ) );
+			}
+			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
+				$f = $o['fulfillment'] ?? array();
+				if ( 'MERCHANT' !== ( $f['fulfilledBy'] ?? '' ) || in_array( $f['fulfillmentStatus'] ?? '', array( 'CANCELLED', 'PENDING' ), true ) ) {
+					continue; // FBA lo consegna Amazon; annullati e non ancora pagati esclusi
+				}
+				$prodotti = array();
+				foreach ( (array) ( $o['orderItems'] ?? array() ) as $it ) {
+					$prodotti[] = ( (int) ( $it['quantityOrdered'] ?? 1 ) ) . '× ' . ( $it['product']['sellerSku'] ?? '' );
+				}
+				$pk = ( $o['packages'] ?? array() )[0] ?? array();
+				$out[ 'a:' . $o['orderId'] ] = array(
+					'canale'   => 'amazon',
+					'ordine'   => $o['orderId'],
+					'data'     => get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $o['createdTime'] ) ), 'Y-m-d' ),
+					'prodotti' => implode( ', ', $prodotti ),
+					'corriere' => $pk['carrier'] ?? '',
+					'tracking' => $pk['trackingNumber'] ?? '',
+					'spedito'  => isset( $pk['shipTime'] ) ? get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $pk['shipTime'] ) ), 'Y-m-d' ) : '',
+					'spedire'  => isset( $f['shipByWindow']['latestDateTime'] ) ? get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $f['shipByWindow']['latestDateTime'] ) ), 'Y-m-d' ) : '',
+					'entro'    => isset( $f['deliverByWindow']['latestDateTime'] ) ? get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $f['deliverByWindow']['latestDateTime'] ) ), 'Y-m-d' ) : '',
+				);
+			}
+			$token = $r['body']['pagination']['nextToken'] ?? null;
+			if ( $token ) {
+				usleep( 600000 );
+			}
+		} while ( $token && ++$giri < 20 );
+		return $out;
+	}
+
+	/** Ordini del sito degli ultimi giorni, con il tracking del plugin Advanced Shipment Tracking (o filtro ssfa_tracking_ordine). */
+	private static function ordini_sito() {
+		$out = array();
+		$os  = wc_get_orders(
+			array(
+				'limit'        => -1,
+				'status'       => array( 'processing', 'completed', 'on-hold' ),
+				'date_created' => '>' . ( time() - self::GIORNI * DAY_IN_SECONDS ),
+			)
+		);
+		foreach ( $os as $o ) {
+			$tr = (array) $o->get_meta( '_wc_shipment_tracking_items' );
+			$tr = $tr ? end( $tr ) : array();
+			$tr = apply_filters( 'ssfa_tracking_ordine', is_array( $tr ) ? $tr : array(), $o );
+			$prodotti = array();
+			foreach ( $o->get_items() as $it ) {
+				$p          = $it->get_product();
+				$prodotti[] = $it->get_quantity() . '× ' . ( $p && $p->get_sku() ? $p->get_sku() : $it->get_name() );
+			}
+			$creato = $o->get_date_created();
+			$out[ 's:' . $o->get_id() ] = array(
+				'canale'   => 'sito',
+				'ordine'   => $o->get_order_number(),
+				'id'       => $o->get_id(),
+				'data'     => $creato ? $creato->date( 'Y-m-d' ) : '',
+				'prodotti' => implode( ', ', $prodotti ),
+				'corriere' => $tr['tracking_provider'] ?? ( $tr['custom_tracking_provider'] ?? '' ),
+				'tracking' => $tr['tracking_number'] ?? '',
+				'spedito'  => empty( $tr['date_shipped'] ) ? '' : gmdate( 'Y-m-d', (int) $tr['date_shipped'] ),
+				'spedire'  => $creato ? gmdate( 'Y-m-d', $creato->getTimestamp() + 2 * DAY_IN_SECONDS ) : '',
+				'entro'    => '',
+			);
+		}
+		return $out;
+	}
+
+	/* ---------- Tracking GLS ---------- */
+
+	public static function link( $tracking ) {
+		return 'https://www.gls-italy.com/index.php?option=com_gls&view=track_e_trace&mode=search&numero_spedizione=' . rawurlencode( $tracking ) . '&tipo_codice=nazionale';
+	}
+
+	/**
+	 * Dati del pacco GLS Italia: array( 'ev' => eventi (data_ora, luogo, stato) dal più recente, 'citta', 'tel' sede GLS ).
+	 * Con il codice cliente usa il servizio ufficiale GLS (XML); altrimenti la pagina pubblica di tracking.
+	 * Nome, indirizzo e firma del destinatario non vengono letti né salvati.
+	 */
+	public static function eventi_gls( $tracking ) {
+		$cli = trim( (string) ssfa_settings()['gls_cliente'] );
+		if ( $cli && preg_match( '/^([A-Z0-9]{2})\s*(\d{5,9})$/i', $tracking, $m ) ) {
+			$r = wp_remote_get( 'https://infoweb.gls-italy.com/XML/get_xml_track.php?locpartenza=' . rawurlencode( strtoupper( $m[1] ) ) . '&NumSped=' . rawurlencode( $m[2] ) . '&CodCli=' . rawurlencode( $cli ), array( 'timeout' => 20 ) );
+			$x = is_wp_error( $r ) ? false : @simplexml_load_string( wp_remote_retrieve_body( $r ), 'SimpleXMLElement', LIBXML_NOCDATA ); // phpcs:ignore
+			if ( $x && isset( $x->SPEDIZIONE ) ) {
+				$sp  = $x->SPEDIZIONE[0];
+				$out = array(
+					'ev'    => array(),
+					'citta' => ucwords( strtolower( trim( (string) $sp->CittaDestinazione ) ) ) . ( trim( (string) $sp->CapDestinatario ) ? ' (' . trim( (string) $sp->CapDestinatario ) . ')' : '' ),
+					'tel'   => trim( (string) $sp->LocalitaSedeDestinazione ) . ' ' . trim( (string) $sp->TelefonoSedeDestinazione ),
+					// Prova di consegna, per le contestazioni dei clienti.
+					'prova' => array_filter(
+						array(
+							'Destinatario'      => trim( (string) $sp->Destinatario ),
+							'Indirizzo'         => trim( (string) $sp->IndirizzoDestinazione ),
+							'CAP e città'       => trim( trim( (string) $sp->CapDestinatario ) . ' ' . trim( (string) $sp->CittaDestinazione ) ),
+							'Riferimento (DDT)' => trim( (string) $sp->Bda ),
+							'Data partenza'     => trim( (string) $sp->DataPartenza ),
+							'Stato'             => trim( (string) $sp->StatoSpedizione ),
+							'Consegnato il'     => trim( trim( (string) $sp->DataConsegna ) . ' ' . trim( (string) $sp->OraConsegna ) ),
+							'Firma'             => trim( (string) $sp->Firma ),
+							'Colli'             => trim( (string) $sp->NumeroColli ),
+							'Peso (kg)'         => trim( (string) $sp->Peso ),
+							'Sede GLS'          => trim( trim( (string) $sp->SedeDestinazione ) . ', ' . trim( (string) $sp->IndirizzoSedeDestinazione ) . ' ' . trim( (string) $sp->LocalitaSedeDestinazione ) . ' — ' . trim( (string) $sp->TelefonoSedeDestinazione ) ),
+						)
+					),
+				);
+				// GLS mette tutti i passaggi dentro un solo <TRACKING>, come elementi ripetuti.
+				foreach ( $sp->TRACKING as $t ) {
+					$n = count( $t->Data );
+					for ( $i = 0; $i < $n; $i++ ) {
+						$data = trim( (string) $t->Data[ $i ] );
+						if ( preg_match( '/^(\d\d\/\d\d\/)(\d\d)$/', $data, $d ) ) {
+							$data = $d[1] . '20' . $d[2];
+						}
+						$out['ev'][] = array( trim( $data . ' ' . trim( (string) $t->Ora[ $i ] ) ), trim( (string) $t->Luogo[ $i ] ), trim( (string) $t->Stato[ $i ] ), trim( (string) $t->Note[ $i ] ) );
+					}
+				}
+				usort( $out['ev'], fn( $a, $b ) => strcmp( self::ordinabile( $b[0] ), self::ordinabile( $a[0] ) ) );
+				return $out;
+			}
+		}
+		$r = wp_remote_get(
+			self::link( $tracking ),
+			array(
+				'timeout'    => 20,
+				'user-agent' => 'Mozilla/5.0 (compatible; SellerSync)',
+			)
+		);
+		if ( is_wp_error( $r ) || 200 !== (int) wp_remote_retrieve_response_code( $r ) ) {
+			return new WP_Error( 'ssfa_gls', 'GLS non raggiungibile' );
+		}
+		$out = array( 'ev' => array(), 'citta' => '', 'tel' => '', 'prova' => array() );
+		if ( preg_match( '/ESITO SPEDIZIONE.*?<\/table>/s', wp_remote_retrieve_body( $r ), $m ) ) {
+			foreach ( preg_split( '/<\/tr>/i', $m[0] ) as $tr ) {
+				preg_match_all( '/<td[^>]*>(.*?)<\/td>/is', $tr, $c );
+				$c = array_map( fn( $x ) => trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $x ) ) ) ), $c[1] );
+				if ( isset( $c[2] ) && preg_match( '/^\d\d\/\d\d\/\d{4}/', $c[0] ) ) {
+					$out['ev'][] = array( $c[0], $c[1], $c[2], $c[3] ?? '' );
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** "25/11/2026 11:05" → "2026-11-25 11:05" per ordinare. */
+	private static function ordinabile( $dt ) {
+		return preg_match( '/^(\d\d)\/(\d\d)\/(\d{4})(.*)$/', $dt, $m ) ? "$m[3]-$m[2]-$m[1]$m[4]" : $dt;
+	}
+
+	/** Stato semplice dall'ultimo evento del corriere. */
+	public static function stato_da( $testo ) {
+		$t = mb_strtolower( $testo );
+		if ( preg_match( '/^consegnat/', $t ) ) {
+			return 'consegnato';
+		}
+		if ( preg_match( '/giacen/', $t ) ) {
+			return 'giacenza';
+		}
+		if ( preg_match( '/ritiro presso|gls ?point|fermo deposito|parcel ?shop/', $t ) ) {
+			return 'da ritirare al point';
+		}
+		if ( preg_match( '/non in consegna|riconsegna|mancata|non consegn|assente|indirizzo|rifiut|dannegg|smarr|chius|respint|reso al mittente|ritorno|errore/', $t ) ) {
+			return 'problema';
+		}
+		if ( preg_match( '/consegna prevista|in consegna/', $t ) ) {
+			return 'in consegna';
+		}
+		if ( preg_match( '/creata dal mittente|attendiamo/', $t ) ) {
+			return 'in attesa di ritiro';
+		}
+		return 'in viaggio';
+	}
+
+	/* ---------- Archivio prove di consegna (13 mesi, una opzione per mese) ---------- */
+
+	const MESI = 13;
+
+	private static function chiave_mese( $ymd ) {
+		return 'ssfa_consegne_' . str_replace( '-', '_', substr( $ymd ?: current_time( 'Y-m-d' ), 0, 7 ) );
+	}
+
+	/** Salva (o aggiorna) la prova di consegna di un pacco, nel mese dell'ordine. */
+	private static function archivia( $p, $gls ) {
+		$k   = self::chiave_mese( $p['data'] );
+		$arc = get_option( $k, array() );
+		$arc[ $p['tracking'] ] = array(
+			'canale'   => $p['canale'],
+			'ordine'   => $p['ordine'],
+			'data'     => $p['data'],
+			'prodotti' => $p['prodotti'],
+			'tracking' => $p['tracking'],
+			'stato'    => $p['stato'] ?? '',
+			'entro'    => $p['entro'],
+			'prova'    => $gls['prova'] ? $gls['prova'] : ( $arc[ $p['tracking'] ]['prova'] ?? array() ),
+			'storico'  => $gls['ev'],
+			'letto'    => current_time( 'mysql' ),
+		);
+		if ( false === get_option( $k, false ) ) {
+			add_option( $k, $arc, '', false );
+		} else {
+			update_option( $k, $arc, false );
+		}
+	}
+
+	private static function archiviato( $p ) {
+		static $mesi = array();
+		$k = self::chiave_mese( $p['data'] );
+		if ( ! isset( $mesi[ $k ] ) ) {
+			$mesi[ $k ] = get_option( $k, array() );
+		}
+		return ! empty( $mesi[ $k ][ $p['tracking'] ]['prova'] ) || ( isset( $mesi[ $k ][ $p['tracking'] ] ) && ! trim( (string) ssfa_settings()['gls_cliente'] ) );
+	}
+
+	/** Cancella i mesi più vecchi di 13 mesi. */
+	private static function pulisci_archivio() {
+		global $wpdb;
+		$limite = self::chiave_mese( gmdate( 'Y-m-d', strtotime( '-' . self::MESI . ' months' ) ) );
+		foreach ( (array) $wpdb->get_col( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE 'ssfa\\_consegne\\_%'" ) as $n ) { // phpcs:ignore
+			if ( strcmp( $n, $limite ) < 0 ) {
+				delete_option( $n );
+			}
+		}
+	}
+
+	/** Cerca nell'archivio per numero d'ordine o tracking (anche parziale). */
+	public static function cerca( $q ) {
+		$q   = strtolower( trim( $q ) );
+		$out = array();
+		if ( strlen( $q ) < 4 ) {
+			return $out;
+		}
+		for ( $i = 0; $i <= self::MESI; $i++ ) {
+			foreach ( get_option( self::chiave_mese( gmdate( 'Y-m-d', strtotime( "-$i months" ) ) ), array() ) as $t => $a ) {
+				if ( false !== strpos( strtolower( $t . ' ' . $a['ordine'] . ' ' . ( $a['prova']['Destinatario'] ?? '' ) ), $q ) ) {
+					$out[ $t ] = $a;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/* ---------- Giro di controllo (a passi, per non bloccare il server) ---------- */
+
+	/** Raccoglie gli ordini e mette in coda i pacchi da controllare. $email = invia il riepilogo alla fine. */
+	public static function avvia( $email = true ) {
+		$d   = self::dati();
+		$amz = self::ordini_amazon();
+		if ( is_wp_error( $amz ) ) {
+			$d['messaggio'] = $amz->get_error_message();
+			self::salva( $d );
+			return $amz;
+		}
+		$nuovi = $amz + self::ordini_sito();
+		$old   = $d['pacchi'];
+		foreach ( $nuovi as $k => $p ) {
+			// Mantiene quanto già saputo dal corriere.
+			if ( isset( $old[ $k ] ) && ( $old[ $k ]['tracking'] ?? '' ) === $p['tracking'] ) {
+				foreach ( array( 'stato', 'evento', 'luogo', 'quando', 'consegnato', 'controllato', 'citta', 'tel' ) as $c ) {
+					if ( isset( $old[ $k ][ $c ] ) ) {
+						$p[ $c ] = $old[ $k ][ $c ];
+					}
+				}
+			}
+			$nuovi[ $k ] = $p;
+		}
+		// Tiene anche i pacchi più vecchi non ancora consegnati (fino a 40 giorni).
+		foreach ( $old as $k => $p ) {
+			if ( ! isset( $nuovi[ $k ] ) && 'consegnato' !== ( $p['stato'] ?? '' ) && $p['data'] > gmdate( 'Y-m-d', time() - 40 * DAY_IN_SECONDS ) ) {
+				$nuovi[ $k ] = $p;
+			}
+		}
+		self::pulisci_archivio();
+		$d['pacchi']    = $nuovi;
+		// Da controllare: i non consegnati, e i consegnati non ancora nell'archivio prove.
+		$d['coda']      = array_keys( array_filter( $nuovi, fn( $p ) => $p['tracking'] && self::supportato( $p ) && ( 'consegnato' !== ( $p['stato'] ?? '' ) || ! self::archiviato( $p ) ) ) );
+		$d['email']     = (bool) $email;
+		$d['inizio']    = current_time( 'mysql' );
+		$d['fine']      = '';
+		$d['messaggio'] = sprintf( 'Ordini letti: %d. Pacchi da controllare: %d.', count( $nuovi ), count( $d['coda'] ) );
+		self::salva( $d );
+		return self::passo();
+	}
+
+	private static function supportato( $p ) {
+		return (bool) apply_filters( 'ssfa_tracking_supportato', '' === $p['corriere'] || false !== stripos( $p['corriere'], 'gls' ), $p );
+	}
+
+	/** Controlla un lotto di pacchi; se ne restano, si riprogramma tra un minuto. */
+	public static function passo() {
+		$d     = self::dati();
+		$fatti = 0;
+		while ( $d['coda'] && $fatti < self::LOTTO ) {
+			$k = array_shift( $d['coda'] );
+			$p = $d['pacchi'][ $k ] ?? null;
+			if ( ! $p ) {
+				continue;
+			}
+			$gls = self::eventi_gls( $p['tracking'] );
+			if ( ! is_wp_error( $gls ) ) {
+				$ev = $gls['ev'];
+				if ( $gls['citta'] ) {
+					$p['citta'] = $gls['citta'];
+				}
+				if ( trim( $gls['tel'] ) ) {
+					$p['tel'] = trim( $gls['tel'] );
+				}
+				if ( $ev ) {
+					$u           = $ev[0];
+					$p['stato']  = self::stato_da( $u[2] );
+					$p['evento'] = $u[2];
+					$p['luogo']  = $u[1];
+					$p['quando'] = $u[0];
+					if ( 'consegnato' === $p['stato'] && preg_match( '/^(\d\d)\/(\d\d)\/(\d{4})/', $u[0], $m ) ) {
+						$p['consegnato'] = "$m[3]-$m[2]-$m[1]";
+					}
+				} else {
+					$p['stato'] = 'non trovato';
+				}
+				$p['controllato']  = current_time( 'mysql' );
+				$d['pacchi'][ $k ] = $p;
+				self::archivia( $p, $gls );
+			}
+			++$fatti;
+			usleep( 700000 ); // gentile con il sito del corriere
+		}
+		if ( $d['coda'] ) {
+			$d['messaggio'] = sprintf( 'Controllo in corso: mancano %d pacchi…', count( $d['coda'] ) );
+			self::salva( $d );
+			if ( ! wp_next_scheduled( 'ssfa_cron_spedizioni_passo' ) ) {
+				wp_schedule_single_event( time() + 60, 'ssfa_cron_spedizioni_passo' );
+			}
+			return $d;
+		}
+		$d['fine']      = current_time( 'mysql' );
+		$d['messaggio'] = 'Controllo completato.';
+		$email          = $d['email'];
+		$d['email']     = false;
+		self::salva( $d );
+		if ( $email ) {
+			self::invia_email();
+		}
+		return $d;
+	}
+
+	/* ---------- Riepilogo ---------- */
+
+	/** Pacchi divisi per gruppo, nell'ordine in cui vanno guardati. */
+	public static function gruppi() {
+		$oggi = current_time( 'Y-m-d' );
+		$ieri = gmdate( 'Y-m-d', strtotime( $oggi ) - DAY_IN_SECONDS );
+		$g    = array_fill_keys( array_keys( self::titoli() ), array() );
+		foreach ( self::dati()['pacchi'] as $k => $p ) {
+			$stato = $p['stato'] ?? '';
+			if ( ! $p['tracking'] ) {
+				$g['spedire'][ $k ] = $p;
+			} elseif ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
+				$g['problemi'][ $k ] = $p;
+			} elseif ( 'consegnato' !== $stato ) {
+				if ( $p['entro'] && $p['entro'] < $oggi ) {
+					$g['ritardo'][ $k ] = $p;
+				} else {
+					$g['viaggio'][ $k ] = $p;
+				}
+			} else {
+				if ( ( $p['consegnato'] ?? '' ) === $ieri ) {
+					$g['ieri'][ $k ] = $p;
+				}
+				if ( $p['entro'] && ( $p['consegnato'] ?? '' ) > $p['entro'] ) {
+					$g['tardi'][ $k ] = $p;
+				}
+				$g['consegnati'][ $k ] = $p;
+			}
+		}
+		uasort( $g['spedire'], fn( $a, $b ) => strcmp( $a['spedire'], $b['spedire'] ) );
+		return $g;
+	}
+
+	public static function titoli() {
+		return array(
+			'spedire'    => 'Da spedire',
+			'problemi'   => 'Giacenze e problemi: chiama il corriere',
+			'ritardo'    => 'In ritardo (oltre la data promessa, non consegnati)',
+			'viaggio'    => 'In viaggio',
+			'ieri'       => 'Consegnati ieri',
+			'tardi'      => 'Consegnati dopo la data promessa',
+			'consegnati' => 'Tutti i consegnati',
+		);
+	}
+
+	public static function data( $ymd ) {
+		return $ymd ? date_i18n( 'd/m', strtotime( $ymd ) ) : '';
+	}
+
+	/** Una riga di testo per l'email. */
+	private static function riga( $p ) {
+		$t = ( 'amazon' === $p['canale'] ? 'Amazon ' : 'Sito n. ' ) . $p['ordine'] . ' del ' . self::data( $p['data'] ) . ' — ' . $p['prodotti'];
+		if ( ! $p['tracking'] ) {
+			return $t . ( $p['spedire'] ? ' — spedire entro ' . self::data( $p['spedire'] ) : '' );
+		}
+		$t .= ' — ' . ( $p['corriere'] ? $p['corriere'] : 'Tracking' ) . ' ' . $p['tracking'];
+		if ( ! empty( $p['evento'] ) ) {
+			$t .= ' — ' . $p['quando'] . ' ' . $p['luogo'] . ': ' . $p['evento'];
+		}
+		if ( $p['entro'] ) {
+			$t .= ' (promessa: entro ' . self::data( $p['entro'] ) . ')';
+		}
+		if ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
+			$t .= "\n  Sede GLS: " . $p['tel'];
+		}
+		return $t . "\n  " . self::link( $p['tracking'] );
+	}
+
+	public static function invia_email() {
+		$s = ssfa_settings();
+		if ( empty( $s['sped_email'] ) || ! is_email( $s['alert_email'] ) ) {
+			return false;
+		}
+		$g    = self::gruppi();
+		$tit  = self::titoli();
+		$txt  = 'Controllo spedizioni di ' . get_bloginfo( 'name' ) . ' — ' . date_i18n( 'l j F Y' ) . "\n\n";
+		$txt .= sprintf( "Da spedire: %d · Problemi: %d · In ritardo: %d · In viaggio: %d · Consegnati ieri: %d\n", count( $g['spedire'] ), count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['viaggio'] ), count( $g['ieri'] ) );
+		foreach ( array( 'spedire', 'problemi', 'ritardo', 'ieri' ) as $k ) {
+			if ( $g[ $k ] ) {
+				$txt .= "\n== " . mb_strtoupper( $tit[ $k ] ) . " ==\n• " . implode( "\n• ", array_map( array( __CLASS__, 'riga' ), $g[ $k ] ) ) . "\n";
+			}
+		}
+		$txt .= "\nTutti i dettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) . "\n";
+		$ogg  = sprintf( '[%s] Spedizioni: %d da spedire, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $g['problemi'] ), count( $g['ritardo'] ) );
+		return wp_mail( $s['alert_email'], $ogg, $txt );
+	}
+
+	/* ---------- Scheda nel pannello ---------- */
+
+	public static function scheda() {
+		$d    = self::dati();
+		$g    = self::gruppi();
+		$tit  = self::titoli();
+		$vedi = sanitize_key( $_GET['gruppo'] ?? '' ); // phpcs:ignore
+		echo '<p style="margin-top:16px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito). Lo stato dei pacchi è letto da GLS (servizio clienti con il tuo codice, altrimenti tracking pubblico). Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email (si attiva in Impostazioni).</p>';
+		printf(
+			'<p><button type="button" class="button button-primary" id="ssfa-sped-aggiorna">Aggiorna ora</button> <span id="ssfa-sped-stato">%s</span></p>',
+			esc_html( $d['messaggio'] . ( $d['fine'] ? ' Ultimo controllo: ' . $d['fine'] . '.' : '' ) )
+		);
+		// Prova di consegna: ricerca nell'archivio (13 mesi).
+		$q = sanitize_text_field( wp_unslash( $_GET['cerca'] ?? '' ) ); // phpcs:ignore
+		printf(
+			'<form method="get" style="margin:8px 0 12px"><input type="hidden" name="page" value="seller-sync-for-amazon"><input type="hidden" name="tab" value="spedizioni"><input name="cerca" value="%s" placeholder="Ordine, tracking o nome" style="width:260px"> <button class="button">Cerca prova di consegna</button> <small>Archivio degli ultimi %d mesi: destinatario, indirizzo, firma e storico GLS, per le contestazioni.</small></form>',
+			esc_attr( $q ),
+			(int) self::MESI
+		);
+		if ( $q ) {
+			$trovati = self::cerca( $q );
+			if ( ! $trovati ) {
+				echo '<p><em>Nessun pacco trovato nell\'archivio.</em></p>';
+			}
+			foreach ( $trovati as $a ) {
+				echo self::prova_html( $a ); // phpcs:ignore
+			}
+		}
+		$col = array(
+			'spedire'    => '#2271b1',
+			'problemi'   => '#b32d2e',
+			'ritardo'    => '#d63638',
+			'viaggio'    => '#646970',
+			'ieri'       => '#007017',
+			'tardi'      => '#996800',
+			'consegnati' => '#007017',
+		);
+		echo '<p style="display:flex;gap:8px;flex-wrap:wrap">';
+		foreach ( $tit as $k => $t ) {
+			$href = 'consegnati' === $k ? admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&gruppo=consegnati' ) . '#ssfa-g-consegnati' : '#ssfa-g-' . $k;
+			printf( '<a href="%s" style="padding:6px 10px;border:1px solid #dcdcde;background:#fff;border-left:4px solid %s;text-decoration:none;color:#1d2327"><strong>%d</strong> %s</a>', esc_url( $href ), esc_attr( $col[ $k ] ), count( $g[ $k ] ), esc_html( $t ) );
+		}
+		echo '</p>';
+		foreach ( $tit as $k => $t ) {
+			if ( ! $g[ $k ] || ( 'consegnati' === $k && 'consegnati' !== $vedi ) ) {
+				continue;
+			}
+			printf( '<h2 id="ssfa-g-%s">%s (%d)</h2>', esc_attr( $k ), esc_html( $t ), count( $g[ $k ] ) );
+			echo '<table class="widefat striped ssfa-ord"><thead><tr><th>Canale</th><th>Ordine</th><th>Data</th><th>Prodotti</th><th>Destinazione</th><th>Spedire entro</th><th>Tracking</th><th>Spedito</th><th>Consegna promessa</th><th>Stato</th><th>Ultimo evento</th></tr></thead><tbody>';
+			foreach ( $g[ $k ] as $p ) {
+				$ordine  = 'amazon' === $p['canale']
+					? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>'
+					: '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">' . esc_html( $p['ordine'] ) . '</a>';
+				$ritardo = $p['entro'] && ( ! empty( $p['consegnato'] ) ? $p['consegnato'] > $p['entro'] : $p['entro'] < current_time( 'Y-m-d' ) );
+				printf(
+					'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td><strong>%s</strong></td><td>%s</td></tr>',
+					'amazon' === $p['canale'] ? 'Amazon' : 'Sito',
+					$ordine, // phpcs:ignore
+					esc_html( self::data( $p['data'] ) ),
+					esc_html( $p['prodotti'] ),
+					esc_html( $p['citta'] ?? '' ),
+					esc_html( $p['tracking'] ? '' : self::data( $p['spedire'] ) ),
+					$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . ( empty( $p['controllato'] ) ? '' : '<br><a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $p['tracking'] ) ) ) . '"><small>prova di consegna</small></a>' ) : '—', // phpcs:ignore
+					esc_html( self::data( $p['spedito'] ) ),
+					$ritardo ? 'color:#b32d2e;font-weight:600' : '',
+					esc_html( self::data( $p['entro'] ) ),
+					esc_html( $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'corriere ' . ( $p['corriere'] ? $p['corriere'] : 'diverso' ) . ': non controllato' ) ) ),
+					esc_html( ( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['luogo'] . ' · ' . $p['evento'] ) . ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ? ' — Sede GLS ' . $p['tel'] : '' ) )
+				);
+			}
+			echo '</tbody></table>';
+		}
+	}
+
+	/** Scheda "prova di consegna" stampabile. */
+	public static function prova_html( $a ) {
+		$h  = '<div class="ssfa-prova" style="background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:0 0 12px;max-width:900px">';
+		$h .= '<h3 style="margin:0 0 8px">Prova di consegna — ' . esc_html( ( 'amazon' === $a['canale'] ? 'ordine Amazon ' : 'ordine sito n. ' ) . $a['ordine'] ) . ' <button type="button" class="button button-small" onclick="var w=window.open(\'\');w.document.write(\'<html><body style=&quot;font-family:Arial&quot;>\'+this.closest(\'.ssfa-prova\').innerHTML+\'</body></html>\');w.document.close();w.print();">Stampa</button></h3>';
+		$h .= '<table class="widefat" style="max-width:860px"><tbody>';
+		$righe = array(
+			'Ordine del'  => self::data( $a['data'] ) . ' ' . substr( $a['data'], 0, 4 ),
+			'Prodotti'    => $a['prodotti'],
+			'Tracking'    => $a['tracking'],
+			'Consegna promessa entro' => $a['entro'] ? self::data( $a['entro'] ) . ' ' . substr( $a['entro'], 0, 4 ) : '',
+		) + (array) $a['prova'];
+		foreach ( $righe as $k => $v ) {
+			if ( '' !== (string) $v ) {
+				$h .= '<tr><th style="width:200px">' . esc_html( $k ) . '</th><td>' . esc_html( $v ) . '</td></tr>';
+			}
+		}
+		$h .= '</tbody></table><h4 style="margin:10px 0 4px">Storico GLS</h4><table class="widefat striped" style="max-width:860px"><thead><tr><th>Data e ora</th><th>Luogo</th><th>Stato</th><th>Note</th></tr></thead><tbody>';
+		foreach ( (array) $a['storico'] as $e ) {
+			$h .= '<tr><td>' . esc_html( $e[0] ) . '</td><td>' . esc_html( $e[1] ) . '</td><td>' . esc_html( $e[2] ) . '</td><td>' . esc_html( $e[3] ?? '' ) . '</td></tr>';
+		}
+		return $h . '</tbody></table><p style="color:#646970;font-size:11px;margin:6px 0 0">Dati letti da GLS Italia il ' . esc_html( $a['letto'] ) . '. Link tracking: ' . esc_html( self::link( $a['tracking'] ) ) . '</p></div>';
+	}
+}

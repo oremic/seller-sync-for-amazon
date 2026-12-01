@@ -29,6 +29,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_proponi', array( __CLASS__, 'ajax_proponi' ) );
 		add_action( 'wp_ajax_ssfa_logistica', array( __CLASS__, 'ajax_logistica' ) );
 		add_action( 'wp_ajax_ssfa_prezzo', array( __CLASS__, 'ajax_prezzo' ) );
+		add_action( 'wp_ajax_ssfa_spedizioni', array( __CLASS__, 'ajax_spedizioni' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -92,6 +93,7 @@ class SSFA_Admin {
 		$tabs = array(
 			'prodotti'     => 'Prodotti Amazon',
 			'solo-sito'    => 'Solo sul sito (' . count( self::solo_sito_items() ) . ')',
+			'spedizioni'   => 'Spedizioni' . ( ( $np = count( SSFA_Spedizioni::gruppi()['problemi'] ) + count( SSFA_Spedizioni::gruppi()['ritardo'] ) ) ? ' (' . $np . ')' : '' ),
 			'aplus'        => 'A+ Amazon',
 			'controlli'    => 'Controlli' . ( ( $na = count( SSFA_Monitor::stato()['avvisi'] ) ) ? ' (' . $na . ')' : '' ),
 			'impostazioni' => 'Impostazioni',
@@ -114,6 +116,8 @@ class SSFA_Admin {
 			self::tab_create();
 		} elseif ( 'solo-sito' === $tab ) {
 			self::solo_sito();
+		} elseif ( 'spedizioni' === $tab ) {
+			SSFA_Spedizioni::scheda();
 		} elseif ( 'aplus' === $tab ) {
 			self::tab_aplus();
 		} elseif ( 'controlli' === $tab ) {
@@ -607,6 +611,8 @@ class SSFA_Admin {
 		self::row( 'Quantità: Amazon comanda', sprintf( '<label><input type="checkbox" name="stock_sync" value="1" %s> Aggiorna in automatico le quantità del sito con quelle di Amazon</label><p class="description">Offerte spedite da te: quantità esatta (0 = esaurito). Offerte FBA o inattive: solo disponibile/esaurito, senza numeri.</p>', checked( $s['stock_sync'], 1, false ) ) );
 		self::row( 'Ordini del sito → Amazon', sprintf( '<label><input type="checkbox" name="order_push" value="1" %s> Quando arriva un ordine sul sito, scala subito la stessa quantità su Amazon</label><p class="description">Solo offerte spedite da te (non FBA). Se l\'ordine viene annullato la quantità viene rimessa. Evita di vendere due volte l\'ultimo pezzo.</p>', checked( $s['order_push'], 1, false ) ) );
 		self::row( 'Email di avviso', sprintf( '<label><input type="checkbox" name="alerts_on" value="1" %s> Invia un\'email quando i controlli giornalieri trovano novità</label><br><input name="alert_email" type="email" class="regular-text" value="%s"><p class="description">Scorte in esaurimento, Buy Box persa, altri venditori sui tuoi prodotti, errori nelle schede. Un\'email solo per le novità, non ogni giorno.</p>', checked( $s['alerts_on'], 1, false ), esc_attr( $s['alert_email'] ) ) );
+		self::row( 'Controllo spedizioni', sprintf( '<label><input type="checkbox" name="sped_email" value="1" %s> Ogni mattina alle 7 invia all\'indirizzo qui sopra il riepilogo: da spedire, giacenze e problemi, pacchi in ritardo, consegnati ieri</label>', checked( $s['sped_email'], 1, false ) ) );
+		self::row( 'Codice cliente GLS', sprintf( '<input name="gls_cliente" value="%s" style="width:110px"><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (più completo: consegna, giacenza, telefono della sede). Vuoto = tracking pubblico.</p>', esc_attr( $s['gls_cliente'] ) ) );
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
 		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
 		self::row( 'Aliquota IVA dei prezzi (%)', sprintf( '<input name="iva_pct" type="number" step="0.1" min="0" max="30" value="%s" style="width:90px"><p class="description">I prezzi di vendita sono IVA inclusa: l\'utile si calcola togliendo l\'IVA, con i costi di acquisto senza IVA.</p>', esc_attr( $s['iva_pct'] ) ) );
@@ -1000,6 +1006,8 @@ class SSFA_Admin {
 			'order_push'     => empty( $_POST['order_push'] ) ? 0 : 1,
 			'alerts_on'      => empty( $_POST['alerts_on'] ) ? 0 : 1,
 			'alert_email'    => sanitize_email( wp_unslash( $_POST['alert_email'] ?? '' ) ),
+			'sped_email'     => empty( $_POST['sped_email'] ) ? 0 : 1,
+			'gls_cliente'    => preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['gls_cliente'] ?? '' ) ),
 			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
 			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
 			'iva_pct'        => max( 0, min( 30, (float) ( $_POST['iva_pct'] ?? 22 ) ) ),
@@ -1149,6 +1157,23 @@ class SSFA_Admin {
 				'status'  => $st['status'],
 				'attesa'  => ! empty( $st['attesa'] ),
 				'message' => $st['message'],
+			)
+		);
+	}
+
+	/** Aggiorna ora le spedizioni: op avvia (legge gli ordini) poi passo finché la coda non è vuota. */
+	public static function ajax_spedizioni() {
+		self::ajax_guard();
+		@set_time_limit( 120 ); // phpcs:ignore
+		$d = 'avvia' === ( $_POST['op'] ?? '' ) ? SSFA_Spedizioni::avvia( false ) : SSFA_Spedizioni::passo();
+		if ( is_wp_error( $d ) ) {
+			wp_send_json_error( $d->get_error_message() );
+		}
+		wp_clear_scheduled_hook( 'ssfa_cron_spedizioni_passo' ); // i passi li fa la pagina
+		wp_send_json_success(
+			array(
+				'resta' => count( $d['coda'] ),
+				'msg'   => $d['messaggio'],
 			)
 		);
 	}
