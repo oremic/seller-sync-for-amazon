@@ -221,6 +221,20 @@ class SSFA_Ordini_Amz {
 			$info[ $id ]['stima'] = isset( $uall['stima'][ $id ] );
 			$info[ $id ]['stato'] = self::stato_ordine( $info[ $id ], $sped[ 'a:' . $info[ $id ]['az'] ] ?? null );
 		}
+		$conta = array( 'st' => array(), 'ut' => array( 'perdita' => 0, 'costo' => 0, 'stima' => 0 ) );
+		foreach ( $ids as $id ) {
+			$k                 = $info[ $id ]['stato'][2];
+			$conta['st'][ $k ] = ( $conta['st'][ $k ] ?? 0 ) + 1;
+			$u                 = $info[ $id ]['utile'];
+			if ( false === $u ) {
+				++$conta['ut']['costo'];
+			} elseif ( is_float( $u ) && $u < 0 ) {
+				++$conta['ut']['perdita'];
+			}
+			if ( $info[ $id ]['stima'] ) {
+				++$conta['ut']['stima'];
+			}
+		}
 		if ( $f['ut'] ) {
 			$ids = array_values(
 				array_filter(
@@ -307,15 +321,15 @@ class SSFA_Ordini_Amz {
 		}
 		echo '</div>';
 		printf(
-			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><input type="hidden" name="anno" value="%d"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><select name="st">%s</select><select name="ut">%s</select><input type="hidden" name="ord" value="%s"><input type="hidden" name="dir" value="%s"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
+			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><input type="hidden" name="anno" value="%d"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><input type="hidden" name="st" value="%s"><input type="hidden" name="ut" value="%s"><input type="hidden" name="ord" value="%s"><input type="hidden" name="dir" value="%s"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
 			esc_attr( self::SLUG ),
 			esc_attr( $f['log'] ),
 			(int) $anno,
 			esc_attr( $f['dal'] ),
 			esc_attr( $f['al'] ),
 			esc_attr( $f['q'] ),
-			self::opzioni( array( '' => 'Stato: tutti', 'spedire' => 'Da spedire', 'spedito' => 'Spedito', 'viaggio' => 'In viaggio', 'consegnato' => 'Consegnato', 'problemi' => 'Problemi (giacenza, point…)', 'rimborsato' => 'Rimborsati', 'annullato' => 'Annullati', 'fba' => 'Gestiti da Amazon (FBA)' ), $f['st'] ), // phpcs:ignore
-			self::opzioni( array( '' => 'Utile: tutti', 'perdita' => 'In perdita', 'costo' => 'Senza costo', 'stima' => 'Con commissioni stimate' ), $f['ut'] ), // phpcs:ignore
+			esc_attr( $f['st'] ),
+			esc_attr( $f['ut'] ),
 			esc_attr( $f['ord'] ),
 			esc_attr( $f['dir'] ),
 			esc_url( admin_url( 'admin.php?page=' . self::SLUG . ( $f['log'] ? '&log=' . $f['log'] : '' ) ) )
@@ -349,7 +363,58 @@ class SSFA_Ordini_Amz {
 			$freccia = $attivo ? ( 'asc' === $f['dir'] ? ' ▲' : ' ▼' ) : '';
 			return sprintf( '<th%s><a href="%s" class="ssfa-ordina%s">%s%s</a></th>', $num ? ' class="num"' : '', $url( array( 'ord' => 'data' === $k && ! $dir ? '' : $k, 'dir' => $dir, 'pg' => '' ) ), $attivo ? ' attivo' : '', esc_html( $nome ), $freccia );
 		};
-		echo '<table class="widefat striped ssfa-tab"><thead><tr>' . $th( 'data', 'Data' ) . $th( 'ordine', 'Ordine Amazon' ) . $th( 'prodotti', 'Prodotti' ) . $th( 'totale', 'Totale', true ) . $th( 'comm', 'Commissioni', true ) . $th( 'incasso', 'Incasso', true ) . $th( 'utile', 'Utile', true ) . $th( 'log', 'Logistica' ) . $th( 'dest', 'Destinazione' ) . '<th>Tracking</th>' . $th( 'stato', 'Stato' ) . '</tr></thead><tbody>'; // phpcs:ignore
+		// Intestazione con tendina: scelte (filtro) + ordinamento.
+		$menu = function ( $k, $nome, $param, $voci, $num = false ) use ( $url, $f ) {
+			$scelta = $f[ $param ] ?? '';
+			$h      = '<div class="ssfa-menu">';
+			foreach ( $voci as $v => $etichetta ) {
+				$h .= sprintf( '<a href="%s" class="%s">%s</a>', $url( array( $param => $v, 'pg' => '' ) ), $v === $scelta ? 'sel' : '', $etichetta ); // phpcs:ignore
+			}
+			$h .= '<hr><a href="' . $url( array( 'ord' => $k, 'dir' => '', 'pg' => '' ) ) . '">Ordina ▼ (dal più alto)</a><a href="' . $url( array( 'ord' => $k, 'dir' => 'asc', 'pg' => '' ) ) . '">Ordina ▲ (dal più basso)</a></div>'; // phpcs:ignore
+			$freccia = $k === $f['ord'] ? ( 'asc' === $f['dir'] ? ' ▲' : ' ▼' ) : '';
+			return sprintf( '<th class="ssfa-thm%s"><a href="#" class="ssfa-menu-apri%s">%s%s%s ▾</a>%s</th>', $num ? ' num' : '', $scelta || $freccia ? ' attivo' : '', esc_html( $nome ), $freccia, $scelta ? ' <span class="ssfa-pill blu" style="font-size:11px">1</span>' : '', $h );
+		};
+		$n  = fn( $x ) => ' <small>(' . number_format_i18n( $x ) . ')</small>';
+		$cs = $conta['st'];
+		$th_stato = $menu(
+			'stato',
+			'Stato',
+			'st',
+			array(
+				''           => 'Tutti',
+				'spedire'    => 'Da spedire' . $n( $cs['spedire'] ?? 0 ),
+				'spedito'    => 'Spedito' . $n( $cs['spedito'] ?? 0 ),
+				'viaggio'    => 'In viaggio' . $n( $cs['viaggio'] ?? 0 ),
+				'consegnato' => 'Consegnato' . $n( $cs['consegnato'] ?? 0 ),
+				'problemi'   => 'Problemi (giacenza, point…)' . $n( $cs['problemi'] ?? 0 ),
+				'rimborsato' => 'Rimborsati' . $n( $cs['rimborsato'] ?? 0 ),
+				'annullato'  => 'Annullati' . $n( $cs['annullato'] ?? 0 ),
+				'fba'        => 'Gestiti da Amazon' . $n( $cs['fba'] ?? 0 ),
+			)
+		);
+		$th_utile = $menu(
+			'utile',
+			'Utile',
+			'ut',
+			array(
+				''        => 'Tutti',
+				'perdita' => 'In perdita' . $n( $conta['ut']['perdita'] ),
+				'costo'   => 'Senza costo' . $n( $conta['ut']['costo'] ),
+				'stima'   => 'Commissioni stimate' . $n( $conta['ut']['stima'] ),
+			),
+			true
+		);
+		$th_log = $menu(
+			'log',
+			'Logistica',
+			'log',
+			array(
+				''        => 'Tutti',
+				'diretto' => 'Diretti' . $n( $cont['diretto'] ),
+				'fba'     => 'FBA' . $n( $cont['fba'] ),
+			)
+		);
+		echo '<table class="widefat striped ssfa-tab"><thead><tr>' . $th( 'data', 'Data' ) . $th( 'ordine', 'Ordine Amazon' ) . $th( 'prodotti', 'Prodotti' ) . $th( 'totale', 'Totale', true ) . $th( 'comm', 'Commissioni', true ) . $th( 'incasso', 'Incasso', true ) . $th_utile . $th_log . $th( 'dest', 'Destinazione' ) . '<th>Tracking</th>' . $th_stato . '</tr></thead><tbody>'; // phpcs:ignore
 		if ( ! $ids ) {
 			echo '<tr><td colspan="11"><em>Nessun ordine con questi filtri.</em></td></tr>';
 		}
@@ -390,6 +455,7 @@ class SSFA_Ordini_Amz {
 			);
 		}
 		echo '</tbody></table>';
+		echo '<script>jQuery(function($){$(document).on("click",".ssfa-menu-apri",function(e){e.preventDefault();e.stopPropagation();var $m=$(this).next(".ssfa-menu");$(".ssfa-menu").not($m).hide();$m.toggle();});$(document).on("click",function(){$(".ssfa-menu").hide();});});</script>';
 		if ( $pagine > 1 ) {
 			echo '<div class="ssfa-pagine">';
 			if ( $pg > 1 ) {
@@ -723,6 +789,11 @@ class SSFA_Ordini_Amz {
 .ssfa-pill.verde{background:#e7f5ea;color:#00692a}.ssfa-pill.rosso{background:#fcf0f1;color:#b32d2e}.ssfa-pill.blu{background:#e9f2fa;color:#135e96}
 .ssfa-pill.giallo{background:#fcf9e8;color:#8a6d00}.ssfa-pill.arancio{background:#fff1e6;color:#a34b00}.ssfa-pill.grigio{background:#f0f0f1;color:#646970}
 .ssfa-pagine{display:flex;gap:10px;align-items:center;margin-top:12px}
+.ssfa-thm{position:relative}.ssfa-thm .ssfa-menu-apri{color:#1d2327;text-decoration:none;white-space:nowrap}.ssfa-thm .ssfa-menu-apri.attivo{color:#2271b1;font-weight:600}
+.ssfa-menu{display:none;position:absolute;top:100%;left:0;z-index:50;background:#fff;border:1px solid #c3c4c7;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.15);min-width:230px;padding:4px 0;text-align:left;font-weight:400}
+.ssfa-thm.num .ssfa-menu{left:auto;right:0}
+.ssfa-menu a{display:block;padding:6px 12px;color:#1d2327;text-decoration:none;white-space:nowrap}.ssfa-menu a:hover{background:#f0f6fc}.ssfa-menu a.sel{background:#2271b1;color:#fff}.ssfa-menu a.sel small{color:#fff}
+.ssfa-menu hr{margin:4px 0;border:0;border-top:1px solid #dcdcde}
 .ssfa-matita{text-decoration:none;font-size:12px;opacity:.35}.ssfa-tab tr:hover .ssfa-matita{opacity:1}
 .ssfa-tab th a.ssfa-ordina{color:#1d2327;text-decoration:none;white-space:nowrap}.ssfa-tab th a.ssfa-ordina:hover{color:#2271b1}.ssfa-tab th a.attivo{color:#2271b1;font-weight:600}
 .ssfa-periodi{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:0 0 10px}
