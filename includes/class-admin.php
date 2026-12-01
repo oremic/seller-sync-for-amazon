@@ -34,6 +34,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_so_prova', array( __CLASS__, 'ajax_so_prova' ) );
 		add_action( 'wp_ajax_ssfa_articolo_nuovo', array( __CLASS__, 'ajax_articolo_nuovo' ) );
 		add_action( 'wp_ajax_ssfa_ss_prova', array( __CLASS__, 'ajax_ss_prova' ) );
+		add_action( 'wp_ajax_ssfa_storico', array( __CLASS__, 'ajax_storico' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -1192,6 +1193,17 @@ class SSFA_Admin {
 				'msg'   => $d['messaggio'],
 			)
 		);
+	}
+
+	/** Avvia l'importazione di un anno passato (prosegue da sola in background). */
+	public static function ajax_storico() {
+		self::ajax_guard();
+		$anno = (int) ( $_POST['anno'] ?? 0 );
+		if ( $anno < (int) current_time( 'Y' ) - 2 || $anno >= (int) current_time( 'Y' ) ) {
+			wp_send_json_error( 'Anno non valido.' );
+		}
+		$d = SSFA_Vendite::storico_avvia( $anno );
+		wp_send_json_success( $d['messaggio'] . ' Prosegue da solo: ricarica la pagina per vedere l\'avanzamento.' );
 	}
 
 	/** Importa ora le vendite Amazon, un passo alla volta. */

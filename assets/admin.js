@@ -110,6 +110,16 @@ jQuery(function ($) {
 		if (navigator.clipboard) { navigator.clipboard.writeText(t).then(function () { $b.text('✅ Copiato: incolla nella chat'); }); }
 	});
 
+	/* ---------- Vendite: storico di un anno passato ---------- */
+	$(document).on('click', '#ssfa-storico-avvia', function () {
+		var anno = $('#ssfa-storico-anno').val();
+		if (!confirm('Importare le vendite Amazon del ' + anno + '? Prosegue in background.')) { return; }
+		var $b = $(this).prop('disabled', true), $st = $('#ssfa-storico-stato').text('Avvio…');
+		$.post(SSFA.ajax, { action: 'ssfa_storico', _ajax_nonce: SSFA.nonce, anno: anno }, function (r) {
+			$b.prop('disabled', false); $st.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+		});
+	});
+
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
 	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
 	function controlli(op) {

@@ -21,6 +21,7 @@ class SSFA_Vendite {
 		add_filter( 'woocommerce_reports_order_statuses', array( __CLASS__, 'pagato' ) );
 		add_action( 'ssfa_cron_vendite', array( __CLASS__, 'passo' ) );
 		add_action( 'ssfa_cron_vendite_extra', array( __CLASS__, 'passo' ) );
+		add_action( 'ssfa_cron_vendite_storico', array( __CLASS__, 'storico_passo' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
@@ -122,7 +123,7 @@ class SSFA_Vendite {
 			array(
 				'marketplaceIds'    => $s['marketplace_id'],
 				'createdAfter'      => $d['cur_ordini'],
-				'createdBefore'     => gmdate( 'Y-m-d\TH:i:s\Z', time() - 300 ),
+				'createdBefore'     => ! empty( $d['fine_ordini'] ) ? $d['fine_ordini'] : gmdate( 'Y-m-d\TH:i:s\Z', time() - 300 ),
 				'includedData'      => 'RECIPIENT,PROCEEDS,FULFILLMENT,PACKAGES',
 				'maxResultsPerPage' => self::LOTTO,
 			)
@@ -336,7 +337,9 @@ class SSFA_Vendite {
 		$s = ssfa_settings();
 		if ( ! $d['tx_fine'] ) {
 			// Finestre di 30 giorni (limite Amazon: 180), mai oltre gli ordini già importati.
-			$d['tx_fine'] = gmdate( 'Y-m-d\TH:i:s\Z', min( strtotime( $d['cur_tx'] ) + 30 * DAY_IN_SECONDS, strtotime( $d['cur_ordini'] ), time() - 300 ) );
+			// Nello storico, finiti gli ordini, le finanze proseguono fino a fine_tx (pagamenti arrivati dopo la fine dell'anno).
+			$tetto        = ! empty( $d['ordini_finiti'] ) && ! empty( $d['fine_tx'] ) ? strtotime( $d['fine_tx'] ) : strtotime( $d['cur_ordini'] );
+			$d['tx_fine'] = gmdate( 'Y-m-d\TH:i:s\Z', min( strtotime( $d['cur_tx'] ) + 30 * DAY_IN_SECONDS, $tetto, time() - 300 ) );
 		}
 		if ( strtotime( $d['tx_fine'] ) <= strtotime( $d['cur_tx'] ) ) {
 			$d['tx_fine'] = '';
@@ -405,7 +408,7 @@ class SSFA_Vendite {
 			$d['tx_token'] = '';
 			$d['tx_fine']  = '';
 		}
-		$d['finito'] = ! empty( $d['ordini_finiti'] ) && ! $token && strtotime( $d['cur_tx'] ) >= time() - 900;
+		$d['finito'] = ! empty( $d['ordini_finiti'] ) && ! $token && strtotime( $d['cur_tx'] ) >= ( ! empty( $d['fine_tx'] ) ? min( strtotime( $d['fine_tx'] ), time() - 900 ) : time() - 900 );
 		return $d;
 	}
 
@@ -448,6 +451,66 @@ class SSFA_Vendite {
 
 	/* ---------- Pannello ---------- */
 
+	/* ---------- Storico: un anno passato, importato a parte ---------- */
+
+	const STORICO = 'ssfa_vendite_storico';
+
+	public static function storico_dati() {
+		return get_option( self::STORICO, array() );
+	}
+
+	/** Prepara l'importazione di un anno intero (ordini dell'anno, finanze fino a metà febbraio dell'anno dopo). */
+	public static function storico_avvia( $anno ) {
+		$anno = (int) $anno;
+		$d    = array(
+			'anno'          => $anno,
+			'cur_ordini'    => "$anno-01-01T00:00:00Z",
+			'fine_ordini'   => ( $anno + 1 ) . '-01-01T00:00:00Z',
+			'cur_tx'        => "$anno-01-01T00:00:00Z",
+			'fine_tx'       => ( $anno + 1 ) . '-02-15T00:00:00Z',
+			'tx_token'      => '',
+			'tx_fine'       => '',
+			'pendenti'      => array(),
+			'creati'        => 0,
+			'aggiornati'    => 0,
+			'rimborsi'      => 0,
+			'ordini_finiti' => false,
+			'finito'        => false,
+			'messaggio'     => 'Importazione ' . $anno . ' avviata…',
+		);
+		update_option( self::STORICO, $d, false );
+		wp_clear_scheduled_hook( 'ssfa_cron_vendite_storico' );
+		wp_schedule_single_event( time() + 5, 'ssfa_cron_vendite_storico' );
+		return $d;
+	}
+
+	public static function storico_passo() {
+		$d = self::storico_dati();
+		if ( ! $d || ! empty( $d['finito'] ) ) {
+			return $d;
+		}
+		$tolti = self::sospendi_numerazione();
+		$n     = self::ordini( $d );
+		if ( ! is_wp_error( $n ) && ! empty( $n['ordini_finiti'] ) ) {
+			$n = self::finanze( $n );
+		} elseif ( ! is_wp_error( $n ) ) {
+			$n = self::finanze( $n );
+		}
+		self::ripristina_numerazione( $tolti );
+		if ( is_wp_error( $n ) ) {
+			$d['messaggio'] = $n->get_error_message();
+			update_option( self::STORICO, $d, false );
+			wp_schedule_single_event( time() + 300, 'ssfa_cron_vendite_storico' ); // riprova più tardi
+			return $d;
+		}
+		$n['messaggio'] = sprintf( 'Storico %d: %d ordini importati, ordini letti fino al %s, finanze fino al %s.', $n['anno'], $n['creati'], get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $n['cur_ordini'] ) ), 'd/m/Y' ), get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $n['cur_tx'] ) ), 'd/m/Y' ) ) . ( $n['finito'] ? ' Completato.' : '' );
+		update_option( self::STORICO, $n, false );
+		if ( ! $n['finito'] ) {
+			wp_schedule_single_event( time() + 45, 'ssfa_cron_vendite_storico' );
+		}
+		return $n;
+	}
+
 	public static function stato_html() {
 		$d = self::dati();
 		if ( empty( ssfa_settings()['vendite_on'] ) ) {
@@ -462,6 +525,19 @@ class SSFA_Vendite {
 			esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $d['cur_tx'] ) ), 'd/m/Y' ) ),
 			$d['finito'] ? ' · <strong>in pari</strong>' : ' · importazione in corso',
 			esc_url( admin_url( 'admin.php?page=ssfa-ordini-amz' ) )
+		) . self::storico_html();
+	}
+
+	private static function storico_html() {
+		$st   = self::storico_dati();
+		$anni = '';
+		for ( $a = (int) current_time( 'Y' ) - 1; $a >= (int) current_time( 'Y' ) - 2; $a-- ) {
+			$anni .= sprintf( '<option value="%d">%d</option>', $a, $a );
+		}
+		return sprintf(
+			'<p style="margin-top:10px"><strong>Anni precedenti:</strong> importa anche le vendite di <select id="ssfa-storico-anno">%s</select> <button type="button" class="button" id="ssfa-storico-avvia">Importa storico</button> <span id="ssfa-storico-stato">%s</span><br><small>Amazon fornisce circa gli ultimi 2 anni. L\'importazione lavora in background, qualche decina di minuti per anno; serve per i confronti con l\'anno precedente in Ordini AMZ.</small></p>',
+			$anni,
+			esc_html( $st['messaggio'] ?? '' )
 		);
 	}
 }
