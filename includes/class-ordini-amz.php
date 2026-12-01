@@ -194,6 +194,10 @@ class SSFA_Ordini_Amz {
 			'al'  => preg_match( '/^\d{4}-\d\d-\d\d$/', $_GET['al'] ?? '' ) ? $_GET['al'] : '',
 			'q'   => sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ),
 		);
+		$f['ut']  = in_array( $_GET['ut'] ?? '', array( 'perdita', 'costo', 'stima' ), true ) ? $_GET['ut'] : '';
+		$f['st']  = in_array( $_GET['st'] ?? '', array( 'spedire', 'spedito', 'viaggio', 'consegnato', 'problemi', 'rimborsato', 'annullato', 'fba' ), true ) ? $_GET['st'] : '';
+		$f['ord'] = in_array( $_GET['ord'] ?? '', array( 'data', 'ordine', 'prodotti', 'totale', 'comm', 'incasso', 'utile', 'log', 'dest', 'stato' ), true ) ? $_GET['ord'] : '';
+		$f['dir'] = 'asc' === ( $_GET['dir'] ?? '' ) ? 'asc' : '';
 		$pg   = max( 1, absint( $_GET['pg'] ?? 1 ) );
 		$per  = preg_match( '/^\d{4}(-(S[12]|T[1-4]|\d\d))?$/', $_GET['per'] ?? '' ) ? $_GET['per'] : '';
 		$anno = (int) ( $per ? substr( $per, 0, 4 ) : ( absint( $_GET['anno'] ?? 0 ) ? absint( $_GET['anno'] ) : (int) current_time( 'Y' ) ) );
@@ -204,6 +208,57 @@ class SSFA_Ordini_Amz {
 		$base = $per ? array_merge( $f, array( 'dal' => '', 'al' => '', 'per' => $per ) ) : $f;
 		$url  = fn( $agg ) => esc_url( add_query_arg( array_filter( array_merge( array( 'page' => self::SLUG ), $base, $agg ), 'strlen' ), admin_url( 'admin.php' ) ) );
 		$ids  = self::ids( $f );
+		// Filtri di colonna (utile, stato) e ordinamento su tutti gli ordini, non solo sulla pagina.
+		$info = self::info( $ids );
+		$uall = self::utili( $ids );
+		$sped = class_exists( 'SSFA_Spedizioni' ) ? SSFA_Spedizioni::dati()['pacchi'] : array();
+		foreach ( $ids as $id ) {
+			$info[ $id ]['utile'] = $uall['per_ordine'][ $id ] ?? null;
+			$info[ $id ]['stima'] = isset( $uall['stima'][ $id ] );
+			$info[ $id ]['stato'] = self::stato_ordine( $info[ $id ], $sped[ 'a:' . $info[ $id ]['az'] ] ?? null );
+		}
+		if ( $f['ut'] ) {
+			$ids = array_values(
+				array_filter(
+					$ids,
+					function ( $id ) use ( $info, $f ) {
+						$u = $info[ $id ]['utile'];
+						return 'costo' === $f['ut'] ? false === $u : ( 'stima' === $f['ut'] ? $info[ $id ]['stima'] : is_float( $u ) && $u < 0 );
+					}
+				)
+			);
+		}
+		if ( $f['st'] ) {
+			$ids = array_values( array_filter( $ids, fn( $id ) => $info[ $id ]['stato'][2] === $f['st'] ) );
+		}
+		if ( $f['ord'] ) {
+			$chiave = function ( $id ) use ( $info, $f ) {
+				$r = $info[ $id ];
+				switch ( $f['ord'] ) {
+					case 'utile':
+						return is_float( $r['utile'] ) ? $r['utile'] : null;
+					case 'stato':
+						return $r['stato'][0];
+					default:
+						return $r[ $f['ord'] ];
+				}
+			};
+			usort(
+				$ids,
+				function ( $a, $b ) use ( $chiave, $f ) {
+					$x = $chiave( $a );
+					$y = $chiave( $b );
+					// Valori mancanti (senza costo, senza pagamento) sempre in fondo.
+					$vx = null === $x || -INF === $x;
+					$vy = null === $y || -INF === $y;
+					if ( $vx || $vy ) {
+						return $vx <=> $vy;
+					}
+					$c = is_string( $x ) ? strnatcasecmp( $x, $y ) : ( $x <=> $y );
+					return 'asc' === $f['dir'] ? $c : -$c;
+				}
+			);
+		}
 		$sum  = self::somme( $ids );
 		$cont = array(
 			''        => count( self::ids( array_merge( $f, array( 'log' => '' ) ) ) ),
@@ -247,13 +302,17 @@ class SSFA_Ordini_Amz {
 		}
 		echo '</div>';
 		printf(
-			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><input type="hidden" name="anno" value="%d"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
+			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><input type="hidden" name="anno" value="%d"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><select name="st">%s</select><select name="ut">%s</select><input type="hidden" name="ord" value="%s"><input type="hidden" name="dir" value="%s"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
 			esc_attr( self::SLUG ),
 			esc_attr( $f['log'] ),
 			(int) $anno,
 			esc_attr( $f['dal'] ),
 			esc_attr( $f['al'] ),
 			esc_attr( $f['q'] ),
+			self::opzioni( array( '' => 'Stato: tutti', 'spedire' => 'Da spedire', 'spedito' => 'Spedito', 'viaggio' => 'In viaggio', 'consegnato' => 'Consegnato', 'problemi' => 'Problemi (giacenza, point…)', 'rimborsato' => 'Rimborsati', 'annullato' => 'Annullati', 'fba' => 'Gestiti da Amazon (FBA)' ), $f['st'] ), // phpcs:ignore
+			self::opzioni( array( '' => 'Utile: tutti', 'perdita' => 'In perdita', 'costo' => 'Senza costo', 'stima' => 'Con commissioni stimate' ), $f['ut'] ), // phpcs:ignore
+			esc_attr( $f['ord'] ),
+			esc_attr( $f['dir'] ),
 			esc_url( admin_url( 'admin.php?page=' . self::SLUG . ( $f['log'] ? '&log=' . $f['log'] : '' ) ) )
 		);
 		// Confronti: periodo precedente e stesso periodo dell'anno prima.
@@ -279,8 +338,13 @@ class SSFA_Ordini_Amz {
 		$tot    = count( $ids );
 		$pagine = max( 1, (int) ceil( $tot / self::PAG ) );
 		$pg     = min( $pg, $pagine );
-		$sped   = class_exists( 'SSFA_Spedizioni' ) ? SSFA_Spedizioni::dati()['pacchi'] : array();
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Data</th><th>Ordine Amazon</th><th>Prodotti</th><th class="num">Totale</th><th class="num">Commissioni</th><th class="num">Incasso</th><th class="num">Utile</th><th>Logistica</th><th>Destinazione</th><th>Tracking</th><th>Stato</th></tr></thead><tbody>';
+		$th = function ( $k, $nome, $num = false ) use ( $url, $f ) {
+			$attivo = $k === $f['ord'] || ( 'data' === $k && ! $f['ord'] );
+			$dir    = $attivo && 'asc' !== $f['dir'] ? 'asc' : '';
+			$freccia = $attivo ? ( 'asc' === $f['dir'] ? ' ▲' : ' ▼' ) : '';
+			return sprintf( '<th%s><a href="%s" class="ssfa-ordina%s">%s%s</a></th>', $num ? ' class="num"' : '', $url( array( 'ord' => 'data' === $k && ! $dir ? '' : $k, 'dir' => $dir, 'pg' => '' ) ), $attivo ? ' attivo' : '', esc_html( $nome ), $freccia );
+		};
+		echo '<table class="widefat striped ssfa-tab"><thead><tr>' . $th( 'data', 'Data' ) . $th( 'ordine', 'Ordine Amazon' ) . $th( 'prodotti', 'Prodotti' ) . $th( 'totale', 'Totale', true ) . $th( 'comm', 'Commissioni', true ) . $th( 'incasso', 'Incasso', true ) . $th( 'utile', 'Utile', true ) . $th( 'log', 'Logistica' ) . $th( 'dest', 'Destinazione' ) . '<th>Tracking</th>' . $th( 'stato', 'Stato' ) . '</tr></thead><tbody>'; // phpcs:ignore
 		if ( ! $ids ) {
 			echo '<tr><td colspan="11"><em>Nessun ordine con questi filtri.</em></td></tr>';
 		}
@@ -299,16 +363,7 @@ class SSFA_Ordini_Amz {
 			}
 			$tr    = (string) $o->get_meta( '_ssfa_tracking' );
 			$fba   = 'FBA' === $o->get_meta( '_ssfa_logistica' );
-			$pacco = $sped[ 'a:' . $az ] ?? null;
-			if ( in_array( $o->get_status(), array( 'amz-annullato', 'cancelled' ), true ) ) {
-				$stato = array( 'Annullato', 'grigio' );
-			} elseif ( $o->get_total_refunded() > 0 ) {
-				$stato = array( 'Rimborsato ' . $eur( $o->get_total_refunded() ), 'rosso' );
-			} elseif ( $pacco && ! empty( $pacco['stato'] ) ) {
-				$stato = array( ucfirst( $pacco['stato'] ), 'consegnato' === $pacco['stato'] ? 'verde' : ( in_array( $pacco['stato'], array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : 'blu' ) );
-			} else {
-				$stato = $tr ? array( 'Spedito', 'blu' ) : ( $fba ? array( 'Gestito da Amazon', 'grigio' ) : array( 'Da spedire', 'giallo' ) );
-			}
+			$stato = $info[ $id ]['stato'];
 			$numero = preg_replace( '/^\S+\s+/', '', $tr );
 			printf(
 				'<tr><td>%s</td><td><a href="https://sellercentral.amazon.it/orders-v3/order/%s" target="_blank" class="ssfa-ord">%s</a> <a href="%s" title="Dettaglio ordine" class="dashicons dashicons-visibility"></a></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td class="num">%s</td><td><span class="ssfa-pill %s">%s</span></td><td>%s</td><td>%s</td><td><span class="ssfa-pill %s">%s</span></td></tr>',
@@ -460,6 +515,80 @@ class SSFA_Ordini_Amz {
 		<?php
 	}
 
+	/** Dati per ordinare e filtrare tutti gli ordini, letti in blocco. */
+	private static function info( $ids ) {
+		global $wpdb;
+		$out = array();
+		foreach ( array_chunk( $ids, 1000 ) as $pezzo ) {
+			$in = implode( ',', array_map( 'intval', $pezzo ) );
+			foreach ( $wpdb->get_results( "SELECT ID, post_date, post_status FROM {$wpdb->posts} WHERE ID IN ($in)" ) as $r ) { // phpcs:ignore
+				$out[ $r->ID ] = array(
+					'data'     => $r->post_date,
+					'status'   => $r->post_status,
+					'az'       => '',
+					'ordine'   => '',
+					'totale'   => 0.0,
+					'comm'     => null,
+					'incasso'  => null,
+					'log'      => 'Diretto',
+					'dest'     => '',
+					'tracking' => '',
+					'rimb'     => 0.0,
+					'prodotti' => '',
+				);
+			}
+			$mappa = array( '_ssfa_amazon_id' => 'az', '_order_total' => 'totale', '_ssfa_commissioni' => 'comm', '_ssfa_incasso' => 'incasso', '_ssfa_logistica' => 'log', '_shipping_city' => 'dest', '_ssfa_tracking' => 'tracking' );
+			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('" . implode( "','", array_keys( $mappa ) ) . "')" ) as $r ) { // phpcs:ignore
+				$k                       = $mappa[ $r->meta_key ];
+				$out[ $r->post_id ][ $k ] = in_array( $k, array( 'totale', 'comm', 'incasso' ), true ) ? (float) $r->meta_value : $r->meta_value;
+			}
+			foreach ( $wpdb->get_results( "SELECT p.post_parent id, SUM(m.meta_value) s FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_refund_amount' WHERE p.post_type = 'shop_order_refund' AND p.post_parent IN ($in) GROUP BY p.post_parent" ) as $r ) { // phpcs:ignore
+				$out[ $r->id ]['rimb'] = (float) $r->s;
+			}
+			foreach ( $wpdb->get_results( "SELECT oi.order_id id, GROUP_CONCAT(im.meta_value ORDER BY oi.order_item_id SEPARATOR ', ') s FROM {$wpdb->prefix}woocommerce_order_items oi JOIN {$wpdb->prefix}woocommerce_order_itemmeta im ON im.order_item_id = oi.order_item_id AND im.meta_key = 'SKU Amazon' WHERE oi.order_id IN ($in) GROUP BY oi.order_id" ) as $r ) { // phpcs:ignore
+				$out[ $r->id ]['prodotti'] = (string) $r->s;
+			}
+		}
+		foreach ( $out as $id => $r ) {
+			$out[ $id ]['ordine'] = $r['az'];
+			$out[ $id ]['log']    = 'FBA' === $r['log'] ? 'FBA' : 'Diretto';
+			$out[ $id ]['comm']   = null === $r['comm'] ? -INF : $r['comm'];
+			$out[ $id ]['incasso'] = null === $r['incasso'] ? -INF : $r['incasso'];
+		}
+		return $out;
+	}
+
+	/** Stato mostrato: array( etichetta, colore, chiave filtro ). */
+	private static function stato_ordine( $r, $pacco ) {
+		if ( in_array( $r['status'], array( 'wc-amz-annullato', 'wc-cancelled' ), true ) ) {
+			return array( 'Annullato', 'grigio', 'annullato' );
+		}
+		if ( $r['rimb'] > 0 ) {
+			return array( 'Rimborsato ' . number_format_i18n( $r['rimb'], 2 ) . ' €', 'rosso', 'rimborsato' );
+		}
+		if ( $pacco && ! empty( $pacco['stato'] ) ) {
+			if ( 'consegnato' === $pacco['stato'] ) {
+				return array( 'Consegnato', 'verde', 'consegnato' );
+			}
+			if ( in_array( $pacco['stato'], array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ) {
+				return array( ucfirst( $pacco['stato'] ), 'rosso', 'problemi' );
+			}
+			return array( ucfirst( $pacco['stato'] ), 'blu', 'viaggio' );
+		}
+		if ( $r['tracking'] ) {
+			return array( 'Spedito', 'blu', 'spedito' );
+		}
+		return 'FBA' === $r['log'] ? array( 'Gestito da Amazon', 'grigio', 'fba' ) : array( 'Da spedire', 'giallo', 'spedire' );
+	}
+
+	private static function opzioni( $voci, $scelta ) {
+		$h = '';
+		foreach ( $voci as $v => $n ) {
+			$h .= sprintf( '<option value="%s"%s>%s</option>', esc_attr( $v ), selected( $scelta, $v, false ), esc_html( $n ) );
+		}
+		return $h;
+	}
+
 	private static function box( $titolo, $valore, $nota, $extra = '' ) {
 		return sprintf( '<div class="ssfa-box"><div class="t">%s</div><div class="v">%s</div><div class="n">%s</div>%s</div>', esc_html( $titolo ), esc_html( $valore ), esc_html( $nota ), $extra );
 	}
@@ -539,6 +668,7 @@ class SSFA_Ordini_Amz {
 .ssfa-pill.verde{background:#e7f5ea;color:#00692a}.ssfa-pill.rosso{background:#fcf0f1;color:#b32d2e}.ssfa-pill.blu{background:#e9f2fa;color:#135e96}
 .ssfa-pill.giallo{background:#fcf9e8;color:#8a6d00}.ssfa-pill.arancio{background:#fff1e6;color:#a34b00}.ssfa-pill.grigio{background:#f0f0f1;color:#646970}
 .ssfa-pagine{display:flex;gap:10px;align-items:center;margin-top:12px}
+.ssfa-tab th a.ssfa-ordina{color:#1d2327;text-decoration:none;white-space:nowrap}.ssfa-tab th a.ssfa-ordina:hover{color:#2271b1}.ssfa-tab th a.attivo{color:#2271b1;font-weight:600}
 .ssfa-periodi{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:0 0 10px}
 .ssfa-periodi a{padding:4px 10px;border:1px solid #dcdcde;border-radius:4px;background:#fff;text-decoration:none;color:#1d2327;font-size:13px}
 .ssfa-periodi a.attiva{background:#2271b1;border-color:#2271b1;color:#fff}.ssfa-periodi a.scelto{border-color:#2271b1;color:#2271b1;font-weight:600}
