@@ -145,6 +145,9 @@ class SSFA_Spedizioni {
 		if ( self::is_sda( $corriere ) ) {
 			return 'https://www.poste.it/cerca/index.html#/risultati-spedizioni/' . rawurlencode( $tracking );
 		}
+		if ( preg_match( '/tnt|fedex/i', (string) $corriere ) ) {
+			return 'https://www.tnt.it/tracking/getTrack?WT=1&ConsigNos=' . rawurlencode( $tracking );
+		}
 		return 'https://www.gls-italy.com/index.php?option=com_gls&view=track_e_trace&mode=search&numero_spedizione=' . rawurlencode( $tracking ) . '&tipo_codice=nazionale';
 	}
 
@@ -535,6 +538,10 @@ class SSFA_Spedizioni {
 			}
 			$tr = trim( (string) $o->get_meta( '_ssfa_tracking' ) );
 			$pz = preg_split( '/\s+/', $tr, 2 );
+			if ( isset( $pz[1] ) && ! self::supportato( array( 'corriere' => $pz[0] ) ) ) {
+				update_post_meta( $id, '_ssfa_consegna', 'non controllato|' );
+				continue; // corriere senza tracking collegato (es. TNT/FedEx)
+			}
 			$prodotti = array();
 			foreach ( $o->get_items() as $it ) {
 				$prodotti[] = $it->get_quantity() . '× ' . $it->get_meta( 'SKU Amazon' );
