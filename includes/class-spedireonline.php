@@ -174,6 +174,11 @@ class SSFA_Spedireonline {
 					$ind[] = $x;
 				}
 			}
+			// Senza CAP: le ultime righe sono città e sigla provincia.
+			if ( ! isset( $p['CAP'] ) && count( $ind ) >= 3 && preg_match( '/^[A-Z]{2}$/', end( $ind ) ) ) {
+				$p['Provincia'] = array_pop( $ind );
+				$p['Località']  = array_pop( $ind );
+			}
 			$p['Indirizzo'] = implode( ', ', $ind );
 		}
 		$cerca = function ( $etichetta ) use ( $l ) {
