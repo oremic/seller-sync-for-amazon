@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.21.0
+ * Version: 1.22.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.21.0' );
+define( 'SSFA_VERSION', '1.22.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -36,6 +36,11 @@ require_once SSFA_DIR . 'includes/class-sellsend.php';
 require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-ordini-amz.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
+
+/** Elenco di email separate da virgola, solo quelle valide: "a@b.it, c@d.it". */
+function ssfa_email_lista( $testo ) {
+	return implode( ', ', array_filter( array_map( 'sanitize_email', preg_split( '/[\s,;]+/', (string) $testo ) ), 'is_email' ) );
+}
 
 /**
  * Impostazioni con valori predefiniti.
@@ -68,7 +73,8 @@ function ssfa_settings() {
 		'so_password'    => '',              // cifrata
 		'gls_sede'       => '',              // sigla della sede GLS (2 caratteri, es. FW)
 		'gls_cliente'    => '',
-		'gls_email'      => '',              // email della sede GLS per le segnalazioni              // codice cliente GLS Italia per il tracking ufficiale
+		'gls_email'      => '',              // email della sede GLS (anche più, separate da virgola)
+		'gls_email_cc'   => '',              // in copia (anche più)              // email della sede GLS per le segnalazioni              // codice cliente GLS Italia per il tracking ufficiale
 		'sped_email'     => 1,
 		'vendite_on'     => 0,               // 1 = importa gli ordini Amazon in WooCommerce (stato "Amazon")
 		'vendite_dal'    => gmdate( 'Y' ) . '-01-01', // da quale data importare               // 1 = riepilogo spedizioni via email ogni mattina               // costo per pezzo per mandare la merce ai magazzini Amazon (FBA), senza IVA

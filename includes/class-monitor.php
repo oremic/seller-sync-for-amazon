@@ -1104,7 +1104,7 @@ class SSFA_Monitor {
 		$prima = self::stato()['avvisati'];
 		$nuovi = array_diff_key( $avvisi, array_flip( $prima ) );
 		self::salva( array( 'avvisati' => array_keys( $avvisi ) ) );
-		if ( ! $nuovi || empty( $s['alerts_on'] ) || ! is_email( $s['alert_email'] ) ) {
+		if ( ! $nuovi || empty( $s['alerts_on'] ) || ! ssfa_email_lista( $s['alert_email'] ) ) {
 			return 0;
 		}
 		$nomi   = array( 'esaurito' => 'ESAURITO', 'scorta' => 'Scorta bassa', 'perdita' => 'In perdita', 'bb' => 'Buy Box persa', 'venditori' => 'Altri venditori', 'err' => 'Errore scheda' );
@@ -1115,7 +1115,7 @@ class SSFA_Monitor {
 			$testo .= "\nGià segnalati e ancora aperti:\n• " . implode( "\n• ", array_map( $riga, $altri ) ) . "\n";
 		}
 		$testo .= "\nDettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli' ) . "\n";
-		wp_mail( $s['alert_email'], sprintf( '[%s] Amazon: %d novità', get_bloginfo( 'name' ), count( $nuovi ) ), $testo );
+		wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), sprintf( '[%s] Amazon: %d novità', get_bloginfo( 'name' ), count( $nuovi ) ), $testo );
 		return count( $nuovi );
 	}
 }

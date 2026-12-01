@@ -668,7 +668,7 @@ class SSFA_Spedizioni {
 
 	public static function invia_email() {
 		$s = ssfa_settings();
-		if ( empty( $s['sped_email'] ) || ! is_email( $s['alert_email'] ) ) {
+		if ( empty( $s['sped_email'] ) || ! ssfa_email_lista( $s['alert_email'] ) ) {
 			return false;
 		}
 		$g    = self::gruppi();
@@ -682,7 +682,7 @@ class SSFA_Spedizioni {
 		}
 		$txt .= "\nTutti i dettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) . "\n";
 		$ogg  = sprintf( '[%s] Spedizioni: %d da spedire, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $g['problemi'] ), count( $g['ritardo'] ) );
-		return wp_mail( $s['alert_email'], $ogg, $txt );
+		return wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), $ogg, $txt );
 	}
 
 	/* ---------- Scheda nel pannello ---------- */
@@ -861,10 +861,12 @@ class SSFA_Spedizioni {
 		$ogg  = 'Segnalazione spedizioni' . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . get_bloginfo( 'name' );
 		$body = "Buongiorno,\nvi segnalo queste spedizioni che risultano ferme, in ritardo o non consegnate. Vi chiedo di verificarle e di farmi sapere come procedere:\n\n" . implode( "\n", $righe ) . "\n\nPer i pacchi al GLS Point, se possibile, prolungate la giacenza: il cliente viene avvisato da noi.\n\nGrazie,\n" . get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? ' (cliente ' . $s['gls_cliente'] . ', sede ' . $s['gls_sede'] . ')' : '' );
 		return sprintf(
-			'<a class="button button-primary" style="vertical-align:middle;margin-left:8px" href="mailto:%s?subject=%s&body=%s">✉️ Email alla sede GLS (%d pacchi)</a>%s',
-			esc_attr( $s['gls_email'] ),
+			'<a class="button button-primary" style="vertical-align:middle;margin-left:8px" href="mailto:%s?%ssubject=%s&body=%s" title="%s">✉️ Email alla sede GLS (%d pacchi)</a>%s',
+			esc_attr( str_replace( ' ', '', $s['gls_email'] ) ),
+			$s['gls_email_cc'] ? 'cc=' . esc_attr( str_replace( ' ', '', $s['gls_email_cc'] ) ) . '&' : '',
 			rawurlencode( $ogg ),
 			rawurlencode( $body ),
+			esc_attr( 'A: ' . ( $s['gls_email'] ? $s['gls_email'] : '—' ) . ( $s['gls_email_cc'] ? ' · Cc: ' . $s['gls_email_cc'] : '' ) ),
 			count( $righe ),
 			$s['gls_email'] ? '' : ' <small style="font-weight:normal">(scrivi l\'email della sede in Impostazioni → GLS Italia)</small>'
 		);
