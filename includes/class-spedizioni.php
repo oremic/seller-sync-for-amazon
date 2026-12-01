@@ -151,7 +151,17 @@ class SSFA_Spedizioni {
 
 	/** Stato del pacco dal corriere giusto. */
 	public static function eventi( $p ) {
-		return self::is_sda( $p['corriere'] ) ? self::eventi_sda( $p['tracking'] ) : self::eventi_gls( $p['tracking'] );
+		if ( self::is_sda( $p['corriere'] ) ) {
+			// Con l'accesso a spedireonline: destinatario, chi ha ritirato, misure. Altrimenti tracking pubblico Poste.
+			if ( SSFA_Spedireonline::attivo() ) {
+				$so = SSFA_Spedireonline::eventi( $p['tracking'] );
+				if ( ! is_wp_error( $so ) && $so['ev'] ) {
+					return $so;
+				}
+			}
+			return self::eventi_sda( $p['tracking'] );
+		}
+		return self::eventi_gls( $p['tracking'] );
 	}
 
 	/** SDA / Poste Italiane: tracking pubblico di poste.it (passaggi con data, luogo e stato). */
@@ -340,7 +350,13 @@ class SSFA_Spedizioni {
 		if ( ! isset( $mesi[ $k ] ) ) {
 			$mesi[ $k ] = get_option( $k, array() );
 		}
-		return ! empty( $mesi[ $k ][ $p['tracking'] ]['prova'] ) || ( isset( $mesi[ $k ][ $p['tracking'] ] ) && ! trim( (string) ssfa_settings()['gls_cliente'] ) );
+		$a = $mesi[ $k ][ $p['tracking'] ] ?? null;
+		if ( ! $a ) {
+			return false;
+		}
+		// Con un accesso che dà più dati (codice GLS, spedireonline) si rilegge finché non c'è il destinatario.
+		$completo = self::is_sda( $p['corriere'] ) ? ! SSFA_Spedireonline::attivo() : '' === trim( (string) ssfa_settings()['gls_cliente'] );
+		return ! empty( $a['prova']['Destinatario'] ) || $completo;
 	}
 
 	/** Cancella i mesi più vecchi di 13 mesi. */

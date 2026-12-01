@@ -86,6 +86,14 @@ jQuery(function ($) {
 		})();
 	});
 
+	/* ---------- spedireonline: prova accesso (salva prima le impostazioni) ---------- */
+	$(document).on('click', '#ssfa-so-prova', function () {
+		var $b = $(this).prop('disabled', true), $es = $('#ssfa-so-esito').text('Provo…');
+		$.post(SSFA.ajax, { action: 'ssfa_so_prova', _ajax_nonce: SSFA.nonce }, function (r) {
+			$b.prop('disabled', false); $es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
+	});
+
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
 	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
 	function controlli(op) {
