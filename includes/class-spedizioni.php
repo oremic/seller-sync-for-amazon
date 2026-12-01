@@ -674,14 +674,23 @@ class SSFA_Spedizioni {
 		$g    = self::gruppi();
 		$tit  = self::titoli();
 		$txt  = 'Controllo spedizioni di ' . get_bloginfo( 'name' ) . ' — ' . date_i18n( 'l j F Y' ) . "\n\n";
-		$txt .= sprintf( "Da spedire: %d · Problemi: %d · In ritardo: %d · In viaggio: %d · Consegnati ieri: %d\n", count( $g['spedire'] ), count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['viaggio'] ), count( $g['ieri'] ) );
+		// I pacchi al GLS Point / Locker in una sezione a parte: è il cliente che deve ritirarli, si avvisa lui.
+		$point          = array_filter( $g['problemi'], fn( $p ) => 'da ritirare al point' === ( $p['stato'] ?? '' ) );
+		$g['problemi'] = array_diff_key( $g['problemi'], $point );
+		$txt .= sprintf( "Da spedire: %d · Al Point/Locker: %d · Problemi: %d · In ritardo: %d · In viaggio: %d · Consegnati ieri: %d\n", count( $g['spedire'] ), count( $point ), count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['viaggio'] ), count( $g['ieri'] ) );
+		if ( $point ) {
+			$txt .= "\n== AL GLS POINT / LOCKER: AVVISA IL CLIENTE ==\n";
+			foreach ( $point as $p ) {
+				$txt .= '• ' . ( 'amazon' === $p['canale'] ? 'Amazon ' : 'Sito n. ' ) . $p['ordine'] . ' — ' . $p['prodotti'] . ' — ' . $p['tracking'] . "\n  Point: " . ( $p['point'] ?? 'vedi tracking' ) . ( ! empty( $p['tel_cli'] ) ? "\n  Cliente: " . trim( ( $p['nome_cli'] ?? '' ) . ' ' . $p['tel_cli'] ) : '' ) . ( 'amazon' === $p['canale'] ? "\n  Messaggio Amazon: https://sellercentral.amazon.it/messaging/contact?orderID=" . rawurlencode( $p['ordine'] ) : '' ) . "\n";
+			}
+		}
 		foreach ( array( 'spedire', 'problemi', 'ritardo', 'ieri' ) as $k ) {
 			if ( $g[ $k ] ) {
 				$txt .= "\n== " . mb_strtoupper( $tit[ $k ] ) . " ==\n• " . implode( "\n• ", array_map( array( __CLASS__, 'riga' ), $g[ $k ] ) ) . "\n";
 			}
 		}
 		$txt .= "\nTutti i dettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) . "\n";
-		$ogg  = sprintf( '[%s] Spedizioni: %d da spedire, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $g['problemi'] ), count( $g['ritardo'] ) );
+		$ogg  = sprintf( '[%s] Spedizioni: %d da spedire, %d al Point, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $point ), count( $g['problemi'] ), count( $g['ritardo'] ) );
 		return wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), $ogg, $txt );
 	}
 
@@ -739,7 +748,7 @@ class SSFA_Spedizioni {
 				continue;
 			}
 			$azioni = in_array( $k, array( 'problemi', 'ritardo' ), true );
-			printf( '<h2 id="ssfa-g-%s" style="margin-top:22px">%s <span class="ssfa-pill grigio">%d</span>%s</h2>', esc_attr( $k ), esc_html( $t ), count( $g[ $k ] ), 'problemi' === $k ? ' ' . self::bottone_email( array_merge( $g['problemi'], $g['ritardo'] ) ) : '' ); // phpcs:ignore
+			printf( '<h2 id="ssfa-g-%s" style="margin-top:22px">%s <span class="ssfa-pill grigio">%d</span>%s</h2>', esc_attr( $k ), esc_html( $t ), count( $g[ $k ] ), 'problemi' === $k ? ' ' . self::bottone_email( self::dati()['pacchi'] ) : '' ); // phpcs:ignore
 			echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Canale</th><th>Ordine</th><th>Data</th><th>Prodotti</th><th>Destinazione</th><th>Spedire entro</th><th>Tracking</th><th>Spedito</th><th>Consegna promessa</th><th>Stato</th><th>Ultimo evento</th>' . ( $azioni ? '<th>Avvisa il cliente</th>' : '' ) . '</tr></thead><tbody>';
 			foreach ( $g[ $k ] as $p ) {
 				$ordine  = 'amazon' === $p['canale']
@@ -849,17 +858,24 @@ class SSFA_Spedizioni {
 	private static function bottone_email( $pacchi ) {
 		$s      = ssfa_settings();
 		$righe  = array();
+		$ieri = gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - DAY_IN_SECONDS );
 		foreach ( $pacchi as $p ) {
 			if ( ! $p['tracking'] || self::is_sda( $p['corriere'] ) ) {
 				continue; // solo GLS: la sede GLS non gestisce i pacchi SDA
 			}
-			$righe[] = '- ' . $p['tracking'] . ' (rif. ' . $p['ordine'] . ', spedito il ' . self::data( $p['spedito'] ) . ') per ' . ( $p['citta'] ?? '' ) . ': ' . ucfirst( $p['stato'] ?? '' ) . ' — ' . ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) . ': ' . ( $p['evento'] ?? '' ) . ( ! empty( $p['point'] ) ? ' [GLS Point: ' . $p['point'] . ']' : '' ) . ( $p['entro'] ? ' (consegna promessa entro il ' . self::data( $p['entro'] ) . ')' : '' );
+			// Alla sede vanno solo giacenze, problemi e pacchi non affidati (etichetta creata, mai ritirati da GLS da più di un giorno).
+			$stato = $p['stato'] ?? '';
+			$non_affidato = 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri;
+			if ( ! in_array( $stato, array( 'giacenza', 'problema', 'non trovato' ), true ) && ! $non_affidato ) {
+				continue;
+			}
+			$righe[] = '- ' . $p['tracking'] . ' (rif. ' . $p['ordine'] . ', spedito il ' . self::data( $p['spedito'] ) . ') per ' . ( $p['citta'] ?? '' ) . ': ' . ( $non_affidato ? 'NON AFFIDATO (etichetta creata, mai ritirato)' : ucfirst( $stato ) ) . ' — ' . ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) . ': ' . ( $p['evento'] ?? '' ) . ( ! empty( $p['point'] ) ? ' [GLS Point: ' . $p['point'] . ']' : '' ) . ( $p['entro'] ? ' (consegna promessa entro il ' . self::data( $p['entro'] ) . ')' : '' );
 		}
 		if ( ! $righe ) {
 			return '';
 		}
 		$ogg  = 'Segnalazione spedizioni' . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . get_bloginfo( 'name' );
-		$body = "Buongiorno,\nvi segnalo queste spedizioni che risultano ferme, in ritardo o non consegnate. Vi chiedo di verificarle e di farmi sapere come procedere:\n\n" . implode( "\n", $righe ) . "\n\nPer i pacchi al GLS Point, se possibile, prolungate la giacenza: il cliente viene avvisato da noi.\n\nGrazie,\n" . get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? ' (cliente ' . $s['gls_cliente'] . ', sede ' . $s['gls_sede'] . ')' : '' );
+		$body = "Buongiorno,\nvi segnalo queste spedizioni in giacenza, con problemi di consegna o non ancora affidate a GLS. Vi chiedo di verificarle e di farmi sapere come procedere:\n\n" . implode( "\n", $righe ) . "\n\nGrazie,\n" . get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? ' (cliente ' . $s['gls_cliente'] . ', sede ' . $s['gls_sede'] . ')' : '' );
 		return sprintf(
 			'<a class="button button-primary" style="vertical-align:middle;margin-left:8px" href="mailto:%s?%ssubject=%s&body=%s" title="%s">✉️ Email alla sede GLS (%d pacchi)</a>%s',
 			esc_attr( str_replace( ' ', '', $s['gls_email'] ) ),
