@@ -18,6 +18,7 @@ class SSFA_Spedizioni {
 	public static function init() {
 		add_action( 'ssfa_cron_spedizioni', array( __CLASS__, 'avvia' ) );
 		add_action( 'ssfa_cron_spedizioni_passo', array( __CLASS__, 'passo' ) );
+		add_action( 'ssfa_cron_recupero', array( __CLASS__, 'recupero_passo' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
@@ -435,6 +436,119 @@ class SSFA_Spedizioni {
 		return (bool) apply_filters( 'ssfa_tracking_supportato', '' === $p['corriere'] || false !== stripos( $p['corriere'], 'gls' ) || self::is_sda( $p['corriere'] ), $p );
 	}
 
+	/**
+	 * Legge il pacco dal corriere, aggiorna stato/evento/consegna, archivia i dati di consegna
+	 * e salva lo stato sull'ordine Amazon importato. Restituisce il pacco aggiornato o null se il corriere non risponde.
+	 */
+	public static function aggiorna( $p ) {
+		$gls = self::eventi( $p );
+		if ( is_wp_error( $gls ) ) {
+			return null;
+		}
+		$ev = $gls['ev'];
+		if ( $gls['citta'] ) {
+			$p['citta'] = $gls['citta'];
+		}
+		if ( trim( $gls['tel'] ) ) {
+			$p['tel'] = trim( $gls['tel'] );
+		}
+		if ( $ev ) {
+			$u           = $ev[0];
+			$p['stato']  = self::stato_da( $u[2] );
+			$p['evento'] = $u[2];
+			$p['luogo']  = $u[1];
+			$p['quando'] = $u[0];
+			// Indirizzo del GLS Point (nelle note dei passaggi, es. "Nome - Via, 7 - 20821 - Meda - (Mb)").
+			unset( $p['point'] );
+			if ( 'da ritirare al point' === $p['stato'] ) {
+				foreach ( $ev as $e ) {
+					if ( ! empty( $e[3] ) && preg_match( '/ - \d{3,5} - /', $e[3] ) ) {
+						$p['point'] = trim( preg_replace( '/\s+/', ' ', $e[3] ) );
+						break;
+					}
+				}
+			}
+			if ( 'consegnato' === $p['stato'] && preg_match( '/^(\d\d)\/(\d\d)\/(\d{4})/', $u[0], $m ) ) {
+				$p['consegnato'] = "$m[3]-$m[2]-$m[1]";
+			}
+		} else {
+			$p['stato'] = 'non trovato';
+		}
+		$p['controllato'] = current_time( 'mysql' );
+		self::archivia( $p, $gls );
+		if ( 'amazon' === $p['canale'] && class_exists( 'SSFA_Vendite' ) ) {
+			$w = SSFA_Vendite::mappa_ordini( array( $p['ordine'] ) );
+			if ( $w ) {
+				update_post_meta( reset( $w ), '_ssfa_consegna', $p['stato'] . '|' . ( $p['consegnato'] ?? '' ) );
+			}
+		}
+		return $p;
+	}
+
+	/* ---------- Recupero: stato di tutti gli ordini Amazon importati (una volta, a lotti) ---------- */
+
+	const RECUPERO = 'ssfa_sped_recupero';
+
+	/** Mette in coda gli ordini Amazon spediti dal venditore che non risultano ancora consegnati. */
+	public static function recupero_avvia() {
+		global $wpdb;
+		$ids = array_map(
+			'intval',
+			$wpdb->get_col(
+				"SELECT p.ID FROM {$wpdb->posts} p
+				JOIN {$wpdb->postmeta} t ON t.post_id = p.ID AND t.meta_key = '_ssfa_tracking' AND t.meta_value <> ''
+				LEFT JOIN {$wpdb->postmeta} c ON c.post_id = p.ID AND c.meta_key = '_ssfa_consegna'
+				WHERE p.post_type = 'shop_order' AND p.post_status = 'wc-amazon' AND ( c.meta_value IS NULL OR c.meta_value NOT LIKE 'consegnato%' )
+				ORDER BY p.post_date DESC"
+			)
+		);
+		update_option( self::RECUPERO, array( 'coda' => $ids, 'totale' => count( $ids ), 'inizio' => current_time( 'mysql' ) ), false );
+		wp_clear_scheduled_hook( 'ssfa_cron_recupero' );
+		wp_schedule_single_event( time() + 5, 'ssfa_cron_recupero' );
+		return count( $ids );
+	}
+
+	public static function recupero_passo() {
+		$r = get_option( self::RECUPERO, array() );
+		if ( empty( $r['coda'] ) ) {
+			return $r;
+		}
+		$fine = time() + 50; // un minuto di lavoro per volta
+		while ( $r['coda'] && time() < $fine ) {
+			$id = array_shift( $r['coda'] );
+			$o  = wc_get_order( $id );
+			if ( ! $o ) {
+				continue;
+			}
+			$tr = trim( (string) $o->get_meta( '_ssfa_tracking' ) );
+			$pz = preg_split( '/\s+/', $tr, 2 );
+			$prodotti = array();
+			foreach ( $o->get_items() as $it ) {
+				$prodotti[] = $it->get_quantity() . '× ' . $it->get_meta( 'SKU Amazon' );
+			}
+			self::aggiorna(
+				array(
+					'canale'   => 'amazon',
+					'ordine'   => (string) $o->get_meta( '_ssfa_amazon_id' ),
+					'data'     => $o->get_date_created() ? $o->get_date_created()->date( 'Y-m-d' ) : '',
+					'prodotti' => implode( ', ', $prodotti ),
+					'corriere' => isset( $pz[1] ) ? $pz[0] : '',
+					'tracking' => isset( $pz[1] ) ? $pz[1] : $pz[0],
+					'spedito'  => $o->get_date_completed() ? $o->get_date_completed()->date( 'Y-m-d' ) : '',
+					'spedire'  => '',
+					'entro'    => '',
+				)
+			);
+			usleep( 300000 );
+		}
+		$r['fatti'] = $r['totale'] - count( $r['coda'] );
+		update_option( self::RECUPERO, $r, false );
+		if ( $r['coda'] ) {
+			wp_schedule_single_event( time() + 30, 'ssfa_cron_recupero' );
+		}
+		return $r;
+	}
+
 	/** Controlla un lotto di pacchi; se ne restano, si riprogramma tra un minuto. */
 	public static function passo() {
 		$d     = self::dati();
@@ -445,40 +559,9 @@ class SSFA_Spedizioni {
 			if ( ! $p ) {
 				continue;
 			}
-			$gls = self::eventi( $p );
-			if ( ! is_wp_error( $gls ) ) {
-				$ev = $gls['ev'];
-				if ( $gls['citta'] ) {
-					$p['citta'] = $gls['citta'];
-				}
-				if ( trim( $gls['tel'] ) ) {
-					$p['tel'] = trim( $gls['tel'] );
-				}
-				if ( $ev ) {
-					$u           = $ev[0];
-					$p['stato']  = self::stato_da( $u[2] );
-					$p['evento'] = $u[2];
-					$p['luogo']  = $u[1];
-					$p['quando'] = $u[0];
-					// Indirizzo del GLS Point (nelle note dei passaggi, es. "Nome - Via, 7 - 20821 - Meda - (Mb)").
-					unset( $p['point'] );
-					if ( 'da ritirare al point' === $p['stato'] ) {
-						foreach ( $ev as $e ) {
-							if ( ! empty( $e[3] ) && preg_match( '/ - \d{3,5} - /', $e[3] ) ) {
-								$p['point'] = trim( preg_replace( '/\s+/', ' ', $e[3] ) );
-								break;
-							}
-						}
-					}
-					if ( 'consegnato' === $p['stato'] && preg_match( '/^(\d\d)\/(\d\d)\/(\d{4})/', $u[0], $m ) ) {
-						$p['consegnato'] = "$m[3]-$m[2]-$m[1]";
-					}
-				} else {
-					$p['stato'] = 'non trovato';
-				}
-				$p['controllato']  = current_time( 'mysql' );
-				$d['pacchi'][ $k ] = $p;
-				self::archivia( $p, $gls );
+			$nuovo = self::aggiorna( $p );
+			if ( $nuovo ) {
+				$d['pacchi'][ $k ] = $nuovo;
 			}
 			++$fatti;
 			usleep( 700000 ); // gentile con il sito del corriere
@@ -722,7 +805,7 @@ class SSFA_Spedizioni {
 	}
 
 	/** WhatsApp per gli ordini del sito; per Amazon la messaggistica Amazon (le regole Amazon vietano altri canali). */
-	private static function bottone_cliente( $p ) {
+	public static function bottone_cliente( $p ) {
 		$testo = self::testo_cliente( $p );
 		if ( 'amazon' === $p['canale'] ) {
 			$url = 'https://sellercentral.amazon.it/messaging/contact?orderID=' . rawurlencode( $p['ordine'] ) . '&marketplaceID=' . rawurlencode( ssfa_settings()['marketplace_id'] );

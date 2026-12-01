@@ -451,11 +451,11 @@ class SSFA_Ordini_Amz {
 				esc_html( trim( ucwords( strtolower( $o->get_shipping_city() ) ) . ' ' . $o->get_shipping_state() ) ),
 				$tr ? '<a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $numero ) ) ) . '">' . esc_html( $tr ) . '</a>' : '—', // phpcs:ignore
 				esc_attr( $stato[1] ),
-				esc_html( $stato[0] )
+				esc_html( $stato[0] ) . ( 'problemi' === $stato[2] && isset( $sped[ 'a:' . $az ] ) ? '</span><br><span style="display:inline-block;margin-top:4px">' . SSFA_Spedizioni::bottone_cliente( $sped[ 'a:' . $az ] ) : '' ) // phpcs:ignore
 			);
 		}
 		echo '</tbody></table>';
-		echo '<script>jQuery(function($){$(document).on("click",".ssfa-menu-apri",function(e){e.preventDefault();e.stopPropagation();var $m=$(this).next(".ssfa-menu");$(".ssfa-menu").not($m).hide();$m.toggle();});$(document).on("click",function(){$(".ssfa-menu").hide();});});</script>';
+		echo '<script>jQuery(function($){$(document).on("click",".ssfa-menu-apri",function(e){e.preventDefault();e.stopPropagation();var $m=$(this).next(".ssfa-menu");$(".ssfa-menu").not($m).hide();$m.toggle();});$(document).on("click",function(){$(".ssfa-menu").hide();});$(document).on("click",".ssfa-copia",function(){var $b=$(this);if(navigator.clipboard){navigator.clipboard.writeText($b.data("testo")).then(function(){$b.text("✅ Copiato: incolla nella chat");});}});});</script>';
 		if ( $pagine > 1 ) {
 			echo '<div class="ssfa-pagine">';
 			if ( $pg > 1 ) {
@@ -656,9 +656,10 @@ class SSFA_Ordini_Amz {
 					'tracking' => '',
 					'rimb'     => 0.0,
 					'prodotti' => '',
+					'consegna' => '',
 				);
 			}
-			$mappa = array( '_ssfa_amazon_id' => 'az', '_order_total' => 'totale', '_ssfa_commissioni' => 'comm', '_ssfa_incasso' => 'incasso', '_ssfa_logistica' => 'log', '_shipping_city' => 'dest', '_ssfa_tracking' => 'tracking' );
+			$mappa = array( '_ssfa_amazon_id' => 'az', '_order_total' => 'totale', '_ssfa_commissioni' => 'comm', '_ssfa_incasso' => 'incasso', '_ssfa_logistica' => 'log', '_shipping_city' => 'dest', '_ssfa_tracking' => 'tracking', '_ssfa_consegna' => 'consegna' );
 			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('" . implode( "','", array_keys( $mappa ) ) . "')" ) as $r ) { // phpcs:ignore
 				$k                       = $mappa[ $r->meta_key ];
 				$out[ $r->post_id ][ $k ] = in_array( $k, array( 'totale', 'comm', 'incasso' ), true ) ? (float) $r->meta_value : $r->meta_value;
@@ -686,6 +687,10 @@ class SSFA_Ordini_Amz {
 		}
 		if ( $r['rimb'] > 0 ) {
 			return array( 'Rimborsato ' . number_format_i18n( $r['rimb'], 2 ) . ' €', 'rosso', 'rimborsato' );
+		}
+		// Stato del corriere: dal controllo degli ultimi giorni, altrimenti quello salvato sull'ordine.
+		if ( ! ( $pacco && ! empty( $pacco['stato'] ) ) && $r['consegna'] ) {
+			$pacco = array( 'stato' => strtok( $r['consegna'], '|' ) );
 		}
 		if ( $pacco && ! empty( $pacco['stato'] ) ) {
 			if ( 'consegnato' === $pacco['stato'] ) {
