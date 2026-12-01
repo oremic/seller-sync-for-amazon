@@ -32,6 +32,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_spedizioni', array( __CLASS__, 'ajax_spedizioni' ) );
 		add_action( 'wp_ajax_ssfa_vendite', array( __CLASS__, 'ajax_vendite' ) );
 		add_action( 'wp_ajax_ssfa_so_prova', array( __CLASS__, 'ajax_so_prova' ) );
+		add_action( 'wp_ajax_ssfa_articolo_nuovo', array( __CLASS__, 'ajax_articolo_nuovo' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -1282,6 +1283,26 @@ class SSFA_Admin {
 			wp_send_json_error( $r->get_error_message() );
 		}
 		wp_send_json_success( 'Aggiornato su Amazon' );
+	}
+
+	/** Aggiunge (o aggiorna) un solo articolo base e restituisce l'elenco. */
+	public static function ajax_articolo_nuovo() {
+		self::ajax_guard();
+		$righe = array();
+		foreach ( SSFA_Monitor::articoli() as $cod => $a ) {
+			$righe[] = array( 'codice' => $cod, 'nome' => $a['nome'], 'costo' => $a['costo'] );
+		}
+		$righe[] = array(
+			'codice' => sanitize_text_field( wp_unslash( $_POST['codice'] ?? '' ) ),
+			'nome'   => sanitize_text_field( wp_unslash( $_POST['nome'] ?? '' ) ),
+			'costo'  => sanitize_text_field( wp_unslash( $_POST['costo'] ?? '' ) ),
+		);
+		SSFA_Monitor::salva_articoli( $righe );
+		$out = array();
+		foreach ( SSFA_Monitor::articoli() as $cod => $a ) {
+			$out[] = array( 'c' => $cod, 'n' => $a['nome'], 'v' => $a['costo'] );
+		}
+		wp_send_json_success( $out );
 	}
 
 	public static function ajax_articoli() {

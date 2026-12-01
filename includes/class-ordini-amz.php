@@ -115,6 +115,7 @@ class SSFA_Ordini_Amz {
 			'per_ordine'    => array(),
 			'stimati'       => 0,
 			'stima'         => array(),
+			'mancanti'      => array(),
 		);
 		static $costi = array();
 		// Commissioni stimate da Amazon per SKU (dipendono da categoria e prezzo), per gli ordini non ancora pagati.
@@ -135,20 +136,22 @@ class SSFA_Ordini_Amz {
 				$stimato = ! isset( $m['_ssfa_incasso'] ) || '' === $m['_ssfa_incasso'];
 				$costo   = 0.0;
 				$comm    = 0.0;
-				$pezzi = 0;
-				$manca = false;
+				$pezzi       = 0;
+				$manca       = false;
+				$senza_stima = false;
 				foreach ( $righe[ $id ] ?? array() as $r ) {
 					if ( ! array_key_exists( $r[0], $costi ) ) {
 						$costi[ $r[0] ] = class_exists( 'SSFA_Monitor' ) ? SSFA_Monitor::costo_di( $r[0] )[0] : null;
 					}
 					if ( $stimato ) {
 						if ( ! isset( $stime[ $r[0] ] ) ) {
-							$manca = true;
+							$senza_stima = true;
 						}
 						$comm += (float) ( $stime[ $r[0] ] ?? 0 ) * $r[1];
 					}
 					if ( null === $costi[ $r[0] ] ) {
-						$manca = true;
+						$manca                         = true;
+						$out['mancanti'][ $id ][] = $r[0];
 					} else {
 						$costo += $costi[ $r[0] ] * $r[1];
 					}
@@ -157,6 +160,10 @@ class SSFA_Ordini_Amz {
 				if ( $manca || ! $pezzi ) {
 					++$out['senza_costo'];
 					$out['per_ordine'][ $id ] = false;
+					continue;
+				}
+				if ( $senza_stima ) {
+					$out['per_ordine'][ $id ] = null; // né pagamento né stima delle commissioni: utile non calcolabile
 					continue;
 				}
 				$log   = 'FBA' === ( $m['_ssfa_logistica'] ?? '' ) ? (float) $s['fba_invio'] * $pezzi : (float) $s['sped_pacco'] + (float) $s['imb_pacco'];
@@ -313,7 +320,7 @@ class SSFA_Ordini_Amz {
 				esc_html( $eur( $o->get_total() ) ),
 				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ),
 				'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
-				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? '<span title="Manca il costo di un prodotto (Amazon Sync → Controlli → Guadagno)" style="color:#996800">costo?</span>' : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' ), // phpcs:ignore
+				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? sprintf( '<a href="#" class="ssfa-costo-apri" data-sku="%s" title="Manca il costo di acquisto: clicca per inserirlo">costo?</a>', esc_attr( implode( ',', array_unique( $ut['mancanti'][ $id ] ?? array() ) ) ) ) : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' ), // phpcs:ignore
 				$fba ? 'arancio' : 'blu',
 				$fba ? 'FBA' : 'Diretto',
 				esc_html( trim( ucwords( strtolower( $o->get_shipping_city() ) ) . ' ' . $o->get_shipping_state() ) ),
@@ -335,6 +342,122 @@ class SSFA_Ordini_Amz {
 			echo '</div>';
 		}
 		echo '</div>';
+		self::finestra_costo();
+	}
+
+	/**
+	 * Finestra per inserire il costo di acquisto di uno SKU (senza IVA): un importo unico
+	 * oppure la somma di articoli base (pezzi singoli, accessori, imballo) con le quantità.
+	 */
+	private static function finestra_costo() {
+		$art = array();
+		foreach ( SSFA_Monitor::articoli() as $cod => $a ) {
+			$art[] = array(
+				'c' => $cod,
+				'n' => $a['nome'],
+				'v' => $a['costo'],
+			);
+		}
+		$dati = array(
+			'ajax'     => admin_url( 'admin-ajax.php' ),
+			'nonce'    => wp_create_nonce( 'ssfa_ajax' ),
+			'articoli' => $art,
+			'costi'    => SSFA_Monitor::costi(),
+		);
+		?>
+<div id="ssfa-mod" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100000;align-items:center;justify-content:center">
+	<div style="background:#fff;border-radius:8px;width:min(640px,94vw);max-height:90vh;overflow:auto;padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.3)">
+		<h2 style="margin:0 0 4px">Costo di acquisto <span id="ssfa-mod-sku" style="font-family:monospace"></span></h2>
+		<p class="ssfa-sotto" style="margin:0 0 10px">Quanto paghi tu questo prodotto, <strong>senza IVA</strong>. Serve per calcolare l'utile vero di ogni vendita. Vale per tutte le vendite di questo SKU, passate e future.</p>
+		<p id="ssfa-mod-scegli" style="display:none">SKU dell'ordine senza costo: <select id="ssfa-mod-sel"></select></p>
+		<p><label><input type="radio" name="ssfa-mod-tipo" value="unico" checked> <strong>Un importo unico</strong></label> <input id="ssfa-mod-unico" type="text" inputmode="decimal" placeholder="es. 8,50" style="width:100px"> €</p>
+		<p style="margin-bottom:4px"><label><input type="radio" name="ssfa-mod-tipo" value="comp"> <strong>Somma di articoli singoli</strong></label> <small class="ssfa-sotto">per confezioni e kit: es. 2 teglie + 1 accessorio. Il costo si aggiorna da solo se cambi il costo di un articolo.</small></p>
+		<div id="ssfa-mod-comp" style="border:1px solid #dcdcde;border-radius:6px;padding:10px;opacity:.5">
+			<table style="width:100%;border-collapse:collapse"><tbody id="ssfa-mod-righe"></tbody></table>
+			<p style="margin:8px 0 0"><button type="button" class="button button-small" id="ssfa-mod-riga">+ Aggiungi articolo</button></p>
+			<details style="margin-top:10px"><summary style="cursor:pointer">L'articolo non c'è? Crealo</summary>
+				<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0"><input id="ssfa-mod-ncod" placeholder="Codice (es. T40X30)" style="width:140px"><input id="ssfa-mod-nnome" placeholder="Descrizione" style="flex:1;min-width:160px"><input id="ssfa-mod-ncosto" placeholder="Costo €" inputmode="decimal" style="width:90px"><button type="button" class="button" id="ssfa-mod-nuovo">Crea</button></p>
+			</details>
+		</div>
+		<p style="font-size:16px;margin:14px 0">Costo totale: <strong id="ssfa-mod-tot">—</strong></p>
+		<p style="display:flex;gap:8px;justify-content:flex-end;margin:0"><span id="ssfa-mod-esito" style="margin-right:auto;color:#b32d2e"></span><button type="button" class="button" id="ssfa-mod-chiudi">Annulla</button><button type="button" class="button button-primary" id="ssfa-mod-salva">Salva e ricalcola</button></p>
+	</div>
+</div>
+<script>
+(function ($) {
+	var D = <?php echo wp_json_encode( $dati ); ?>, sku = '';
+	function num(v) { v = parseFloat(String(v || '').replace(',', '.')); return isNaN(v) ? null : v; }
+	function eur(v) { return v.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; }
+	function opzioni(sel) {
+		return '<option value="">— scegli —</option>' + D.articoli.map(function (a) {
+			return '<option value="' + a.c + '"' + (a.c === sel ? ' selected' : '') + '>' + a.c + (a.n ? ' – ' + a.n : '') + (a.v === null ? ' (senza costo)' : ' · ' + eur(a.v)) + '</option>';
+		}).join('');
+	}
+	function riga(cod, q) {
+		$('#ssfa-mod-righe').append('<tr><td style="padding:3px 4px 3px 0"><input type="number" min="1" value="' + (q || 1) + '" class="q" style="width:60px"> ×</td><td style="width:100%"><select class="a" style="width:100%">' + opzioni(cod) + '</select></td><td><button type="button" class="button-link del" title="Togli">✕</button></td></tr>');
+	}
+	function tipo() { return $('input[name="ssfa-mod-tipo"]:checked').val(); }
+	function testo() {
+		if (tipo() === 'unico') { var v = num($('#ssfa-mod-unico').val()); return v === null ? '' : String(v); }
+		return $('#ssfa-mod-righe tr').map(function () { var c = $(this).find('.a').val(), q = parseInt($(this).find('.q').val(), 10) || 1; return c ? q + 'x ' + c : null; }).get().join(' + ');
+	}
+	function totale() {
+		$('#ssfa-mod-comp').css('opacity', tipo() === 'comp' ? 1 : .5);
+		var t = 0, ok = true;
+		if (tipo() === 'unico') { t = num($('#ssfa-mod-unico').val()); ok = t !== null; }
+		else {
+			$('#ssfa-mod-righe tr').each(function () {
+				var c = $(this).find('.a').val(), q = parseInt($(this).find('.q').val(), 10) || 1, a = D.articoli.filter(function (x) { return x.c === c; })[0];
+				if (!c) { return; } if (!a || a.v === null) { ok = false; return; } t += a.v * q;
+			});
+			ok = ok && $('#ssfa-mod-righe .a').filter(function () { return this.value; }).length > 0;
+		}
+		$('#ssfa-mod-tot').text(ok ? eur(t) : '—');
+	}
+	function carica(s) {
+		sku = s; $('#ssfa-mod-sku').text(s); $('#ssfa-mod-esito').text(''); $('#ssfa-mod-righe').empty(); $('#ssfa-mod-unico').val('');
+		var c = D.costi[s] || '';
+		if (c && num(c) !== null && /^[\d.,\s]+$/.test(c)) { $('input[value="unico"]').prop('checked', true); $('#ssfa-mod-unico').val(c); }
+		else if (c) { $('input[value="comp"]').prop('checked', true); c.split(/\s*[+,;]\s*/).forEach(function (p) { var m = p.match(/^(\d+)\s*[x×*]\s*(.+)$/i); riga(m ? m[2].toUpperCase() : p.toUpperCase(), m ? m[1] : 1); }); }
+		else { $('input[value="unico"]').prop('checked', true); }
+		if (!$('#ssfa-mod-righe tr').length) { riga('', 1); }
+		totale();
+	}
+	$(document).on('click', '.ssfa-costo-apri', function (e) {
+		e.preventDefault();
+		var lista = String($(this).data('sku')).split(',').filter(Boolean);
+		$('#ssfa-mod-scegli').toggle(lista.length > 1);
+		$('#ssfa-mod-sel').html(lista.map(function (s) { return '<option>' + s + '</option>'; }).join(''));
+		carica(lista[0]); $('#ssfa-mod').css('display', 'flex'); $('#ssfa-mod-unico').trigger('focus');
+	});
+	$('#ssfa-mod-sel').on('change', function () { carica(this.value); });
+	$('#ssfa-mod').on('input change', 'input,select', totale);
+	$('#ssfa-mod-riga').on('click', function () { riga('', 1); totale(); });
+	$('#ssfa-mod').on('click', '.del', function () { $(this).closest('tr').remove(); totale(); });
+	$('#ssfa-mod-chiudi').on('click', function () { $('#ssfa-mod').hide(); });
+	$('#ssfa-mod').on('click', function (e) { if (e.target === this) { $(this).hide(); } });
+	$('#ssfa-mod-nuovo').on('click', function () {
+		var c = $('#ssfa-mod-ncod').val().toUpperCase().replace(/[^A-Z0-9_.\-]/g, ''), n = $('#ssfa-mod-nnome').val(), v = num($('#ssfa-mod-ncosto').val());
+		if (!c || v === null) { $('#ssfa-mod-esito').text('Per il nuovo articolo servono codice e costo.'); return; }
+		$.post(D.ajax, { action: 'ssfa_articolo_nuovo', _ajax_nonce: D.nonce, codice: c, nome: n, costo: v }, function (r) {
+			if (!(r && r.success)) { $('#ssfa-mod-esito').text(r && r.data ? r.data : 'Errore'); return; }
+			D.articoli = r.data; $('#ssfa-mod-righe .a').each(function () { var s = this.value; $(this).html(opzioni(s)); });
+			$('input[value="comp"]').prop('checked', true); riga(c, 1); totale();
+			$('#ssfa-mod-ncod,#ssfa-mod-nnome,#ssfa-mod-ncosto').val(''); $('#ssfa-mod-esito').text('');
+		});
+	});
+	$('#ssfa-mod-salva').on('click', function () {
+		var t = testo();
+		if (!t) { $('#ssfa-mod-esito').text(tipo() === 'unico' ? 'Scrivi il costo.' : 'Scegli almeno un articolo.'); return; }
+		$(this).prop('disabled', true).text('Salvo…');
+		$.post(D.ajax, { action: 'ssfa_costo', _ajax_nonce: D.nonce, sku: sku, costo: t }, function (r) {
+			if (r && r.success && /^manca/.test(r.data)) { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text(r.data); return; }
+			location.reload();
+		}).fail(function () { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text('Errore di rete'); });
+	});
+})(jQuery);
+</script>
+		<?php
 	}
 
 	private static function box( $titolo, $valore, $nota, $extra = '' ) {
