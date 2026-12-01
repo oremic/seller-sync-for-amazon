@@ -406,7 +406,7 @@ class SSFA_Spedizioni {
 		foreach ( $nuovi as $k => $p ) {
 			// Mantiene quanto già saputo dal corriere.
 			if ( isset( $old[ $k ] ) && ( $old[ $k ]['tracking'] ?? '' ) === $p['tracking'] ) {
-				foreach ( array( 'stato', 'evento', 'luogo', 'quando', 'consegnato', 'controllato', 'citta', 'tel', 'point' ) as $c ) {
+				foreach ( array( 'stato', 'evento', 'luogo', 'quando', 'consegnato', 'controllato', 'citta', 'tel', 'point', 'tel_cli', 'nome_cli' ) as $c ) {
 					if ( isset( $old[ $k ][ $c ] ) ) {
 						$p[ $c ] = $old[ $k ][ $c ];
 					}
@@ -475,6 +475,19 @@ class SSFA_Spedizioni {
 			$p['stato'] = 'non trovato';
 		}
 		$p['controllato'] = current_time( 'mysql' );
+		// Pacco con un problema: telefono del cliente per poterlo chiamare (consentito da Amazon per i problemi di consegna).
+		if ( in_array( $p['stato'], array( 'giacenza', 'problema', 'da ritirare al point' ), true ) && empty( $p['tel_cli'] ) ) {
+			if ( ! empty( $gls['prova']['Telefono'] ) ) {
+				$p['tel_cli']  = $gls['prova']['Telefono'];
+				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $gls['prova']['Destinatario'] ?? '' );
+			} elseif ( ! self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Sellsend' ) && SSFA_Sellsend::attivo() ) {
+				$dest = SSFA_Sellsend::destinatario( $p['tracking'] );
+				if ( ! is_wp_error( $dest ) && $dest['tel'] ) {
+					$p['tel_cli']  = $dest['tel'];
+					$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $dest['nome'] );
+				}
+			}
+		}
 		self::archivia( $p, $gls );
 		if ( 'amazon' === $p['canale'] && class_exists( 'SSFA_Vendite' ) ) {
 			$w = SSFA_Vendite::mappa_ordini( array( $p['ordine'] ) );
@@ -804,12 +817,23 @@ class SSFA_Spedizioni {
 		return $ciao . $t . ' Grazie, ' . $neg;
 	}
 
+	/** Nome di battesimo per il saluto ("MARIO ROSSI" → "Mario"). */
+	private static function nome( $n ) {
+		$n = trim( (string) $n );
+		return '' === $n ? '' : ucfirst( strtolower( strtok( $n, ' ' ) ) );
+	}
+
 	/** WhatsApp per gli ordini del sito; per Amazon la messaggistica Amazon (le regole Amazon vietano altri canali). */
 	public static function bottone_cliente( $p ) {
 		$testo = self::testo_cliente( $p );
 		if ( 'amazon' === $p['canale'] ) {
-			$url = 'https://sellercentral.amazon.it/messaging/contact?orderID=' . rawurlencode( $p['ordine'] ) . '&marketplaceID=' . rawurlencode( ssfa_settings()['marketplace_id'] );
-			return sprintf( '<a class="button button-small ssfa-copia" href="%s" target="_blank" data-testo="%s" title="Apre la chat Amazon dell\'ordine e copia il messaggio: incollalo con Cmd+V">💬 Messaggio Amazon</a>', esc_url( $url ), esc_attr( $testo ) );
+			$url      = 'https://sellercentral.amazon.it/messaging/contact?orderID=' . rawurlencode( $p['ordine'] ) . '&marketplaceID=' . rawurlencode( ssfa_settings()['marketplace_id'] );
+			$chiama   = '';
+			$tel      = preg_replace( '/[^\d+]/', '', (string) ( $p['tel_cli'] ?? '' ) );
+			if ( $tel ) {
+				$chiama = sprintf( '<a class="button button-small" href="tel:%s" title="Amazon consente di telefonare al cliente per un problema di consegna">📞 %s</a> ', esc_attr( $tel ), esc_html( $tel ) );
+			}
+			return $chiama . sprintf( '<a class="button button-small ssfa-copia" href="%s" target="_blank" data-testo="%s" title="Apre la chat Amazon dell\'ordine e copia il messaggio: incollalo con Cmd+V">💬 Messaggio Amazon</a>', esc_url( $url ), esc_attr( $testo ) );
 		}
 		$tel = preg_replace( '/\D/', '', (string) ( $p['tel_cli'] ?? '' ) );
 		if ( ! $tel ) {

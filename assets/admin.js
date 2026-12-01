@@ -86,6 +86,15 @@ jQuery(function ($) {
 		})();
 	});
 
+	/* ---------- Sell&Send: salva email/password scritte e prova l'accesso ---------- */
+	$(document).on('click', '#ssfa-ss-prova', function () {
+		var $b = $(this).prop('disabled', true), $es = $('#ssfa-ss-esito').text('Provo…');
+		$.post(SSFA.ajax, { action: 'ssfa_ss_prova', _ajax_nonce: SSFA.nonce, email: $('input[name="ss_email"]').val(), password: $('input[name="ss_password"]').val() }, function (r) {
+			if (r && r.success) { $('input[name="ss_password"]').val('').attr('placeholder', '•••••••• (salvata)'); }
+			$b.prop('disabled', false); $es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
+	});
+
 	/* ---------- spedireonline: salva email/password scritte e prova l'accesso ---------- */
 	$(document).on('click', '#ssfa-so-prova', function () {
 		var $b = $(this).prop('disabled', true), $es = $('#ssfa-so-esito').text('Provo…');

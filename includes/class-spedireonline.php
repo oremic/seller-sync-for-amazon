@@ -32,7 +32,7 @@ class SSFA_Spedireonline {
 		return 'enc:' . base64_encode( $iv . openssl_encrypt( $testo, 'aes-256-cbc', self::chiave(), OPENSSL_RAW_DATA, $iv ) );
 	}
 
-	private static function decifra( $v ) {
+	public static function decifra( $v ) {
 		if ( 0 !== strpos( (string) $v, 'enc:' ) ) {
 			return (string) $v;
 		}

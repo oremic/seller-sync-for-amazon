@@ -33,6 +33,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_vendite', array( __CLASS__, 'ajax_vendite' ) );
 		add_action( 'wp_ajax_ssfa_so_prova', array( __CLASS__, 'ajax_so_prova' ) );
 		add_action( 'wp_ajax_ssfa_articolo_nuovo', array( __CLASS__, 'ajax_articolo_nuovo' ) );
+		add_action( 'wp_ajax_ssfa_ss_prova', array( __CLASS__, 'ajax_ss_prova' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -616,6 +617,7 @@ class SSFA_Admin {
 		self::row( 'Email di avviso', sprintf( '<label><input type="checkbox" name="alerts_on" value="1" %s> Invia un\'email quando i controlli giornalieri trovano novità</label><br><input name="alert_email" type="email" class="regular-text" value="%s"><p class="description">Scorte in esaurimento, Buy Box persa, altri venditori sui tuoi prodotti, errori nelle schede. Un\'email solo per le novità, non ogni giorno.</p>', checked( $s['alerts_on'], 1, false ), esc_attr( $s['alert_email'] ) ) );
 		self::row( 'Controllo spedizioni', sprintf( '<label><input type="checkbox" name="sped_email" value="1" %s> Ogni mattina alle 7 invia all\'indirizzo qui sopra il riepilogo: da spedire, giacenze e problemi, pacchi in ritardo, consegnati ieri</label>', checked( $s['sped_email'], 1, false ) ) );
 		self::row( 'Vendite Amazon in WooCommerce', sprintf( '<label><input type="checkbox" name="vendite_on" value="1" %s> Importa gli ordini Amazon come ordini WooCommerce con stato «Amazon», dal</label> <input type="date" name="vendite_dal" value="%s"><p class="description">Per vedere in WooCommerce → Analisi sito e Amazon insieme. Niente email, niente fatture, scorte non toccate; numero ordine = numero Amazon; incasso, commissioni e rimborsi veri da Amazon. Aggiornamento ogni ora.</p>%s', checked( $s['vendite_on'], 1, false ), esc_attr( $s['vendite_dal'] ), SSFA_Vendite::stato_html() ) );
+		self::row( 'GLS Sell&Send', sprintf( '<label>Email <input name="ss_email" type="email" value="%s" class="regular-text" autocomplete="off"></label> <label>Password <input name="ss_password" type="password" value="" placeholder="%s" autocomplete="new-password" style="width:180px"></label> <button type="button" class="button" id="ssfa-ss-prova">Salva e prova accesso</button> <span id="ssfa-ss-esito"></span><p class="description">Facoltativo, se spedisci con GLS Sell&amp;Send 2.0: per i soli pacchi con un problema di consegna (giacenza, GLS Point, mancata consegna) il plugin legge il telefono del destinatario, così puoi chiamarlo. La password è salvata cifrata; svuota l\'email per togliere l\'accesso.</p>', esc_attr( $s['ss_email'] ), $s['ss_password'] ? '•••••••• (salvata)' : '' ) );
 		self::row( 'spedireonline.net (SDA)', sprintf( '<label>Email <input name="so_email" type="email" value="%s" class="regular-text" autocomplete="off"></label> <label>Password <input name="so_password" type="password" value="" placeholder="%s" autocomplete="new-password" style="width:180px"></label> <button type="button" class="button" id="ssfa-so-prova">Salva e prova accesso</button> <span id="ssfa-so-esito"></span><p class="description">Facoltativo, se spedisci SDA tramite il portale spedireonline.net: il plugin entra con il tuo accesso e legge per ogni pacco destinatario, chi ha ritirato, misure rilevate e storico. La password è salvata cifrata; lascia il campo vuoto per non cambiarla, svuota l\'email per togliere l\'accesso. Senza accesso si usa il tracking pubblico di Poste.</p>', esc_attr( $s['so_email'] ), $s['so_password'] ? '•••••••• (salvata)' : '' ) );
 		self::row( 'GLS Italia', sprintf( '<label>Sigla sede <input name="gls_sede" value="%s" maxlength="2" style="width:50px;text-transform:uppercase"></label> <label>Codice cliente <input name="gls_cliente" value="%s" style="width:110px"></label> <label>Email della sede <input name="gls_email" type="email" value="%s" class="regular-text" placeholder="per le segnalazioni"></label><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (consegna, giacenza, nome di chi ha firmato, telefono della sede). La <strong>sigla sede</strong> sono le 2 lettere con cui iniziano i tuoi numeri di spedizione (es. FW); il <strong>codice cliente</strong> per il tracking te lo dà la tua sede GLS (può essere diverso dal codice di accesso a WebLabeling). Vuoti = tracking pubblico GLS. I pacchi <strong>SDA / Poste</strong> si controllano senza codici.</p>', esc_attr( $s['gls_sede'] ), esc_attr( $s['gls_cliente'] ), esc_attr( $s['gls_email'] ) ) );
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
@@ -1014,6 +1016,8 @@ class SSFA_Admin {
 			'sped_email'     => empty( $_POST['sped_email'] ) ? 0 : 1,
 			'vendite_on'     => empty( $_POST['vendite_on'] ) ? 0 : 1,
 			'vendite_dal'    => preg_match( '/^\d{4}-\d\d-\d\d$/', $_POST['vendite_dal'] ?? '' ) ? $_POST['vendite_dal'] : $old['vendite_dal'],
+			'ss_email'       => sanitize_email( wp_unslash( $_POST['ss_email'] ?? '' ) ),
+			'ss_password'    => '' === sanitize_email( wp_unslash( $_POST['ss_email'] ?? '' ) ) ? '' : ( '' === (string) ( $_POST['ss_password'] ?? '' ) ? $old['ss_password'] : SSFA_Spedireonline::cifra( (string) wp_unslash( $_POST['ss_password'] ) ) ),
 			'so_email'       => sanitize_email( wp_unslash( $_POST['so_email'] ?? '' ) ),
 			'so_password'    => '' === sanitize_email( wp_unslash( $_POST['so_email'] ?? '' ) ) ? '' : ( '' === (string) ( $_POST['so_password'] ?? '' ) ? $old['so_password'] : SSFA_Spedireonline::cifra( (string) wp_unslash( $_POST['so_password'] ) ) ),
 			'gls_email'      => sanitize_email( wp_unslash( $_POST['gls_email'] ?? '' ) ),
@@ -1201,6 +1205,44 @@ class SSFA_Admin {
 				'msg'    => $d['messaggio'],
 			)
 		);
+	}
+
+	/** Salva l'accesso a Sell&Send, entra e legge il telefono dell'ultimo pacco GLS. */
+	public static function ajax_ss_prova() {
+		self::ajax_guard();
+		$o     = get_option( 'ssfa_settings', array() );
+		$email = sanitize_email( wp_unslash( $_POST['email'] ?? '' ) );
+		if ( ! $email ) {
+			wp_send_json_error( 'Scrivi l\'email di accesso a Sell&Send.' );
+		}
+		$o['ss_email'] = $email;
+		if ( '' !== (string) ( $_POST['password'] ?? '' ) ) {
+			$o['ss_password'] = SSFA_Spedireonline::cifra( (string) wp_unslash( $_POST['password'] ) );
+		}
+		if ( empty( $o['ss_password'] ) ) {
+			wp_send_json_error( 'Scrivi la password di Sell&Send.' );
+		}
+		update_option( 'ssfa_settings', $o, false );
+		delete_transient( 'ssfa_ss_cookie' );
+		$c = SSFA_Sellsend::login();
+		if ( is_wp_error( $c ) ) {
+			wp_send_json_error( $c->get_error_message() );
+		}
+		$tr = '';
+		foreach ( array_reverse( SSFA_Spedizioni::dati()['pacchi'] ) as $p ) {
+			if ( $p['tracking'] && preg_match( '/gls/i', $p['corriere'] ) ) {
+				$tr = $p['tracking'];
+				break;
+			}
+		}
+		if ( ! $tr ) {
+			wp_send_json_success( 'Accesso riuscito.' );
+		}
+		$d = SSFA_Sellsend::destinatario( $tr );
+		if ( is_wp_error( $d ) ) {
+			wp_send_json_error( 'Accesso riuscito, ma la spedizione ' . $tr . ' non è leggibile: ' . $d->get_error_message() );
+		}
+		wp_send_json_success( 'Accesso riuscito. Spedizione ' . $tr . ': telefono ' . ( $d['tel'] ? 'letto' : 'non trovato' ) . ', destinatario ' . ( $d['nome'] ? 'letto' : 'non trovato' ) . '.' );
 	}
 
 	/** Prova l'accesso a spedireonline e legge l'ultimo pacco SDA. */
