@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.9.0
+ * Version: 1.10.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.9.0' );
+define( 'SSFA_VERSION', '1.10.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -31,6 +31,7 @@ require_once SSFA_DIR . 'includes/class-aplus.php';
 require_once SSFA_DIR . 'includes/class-stock.php';
 require_once SSFA_DIR . 'includes/class-monitor.php';
 require_once SSFA_DIR . 'includes/class-spedizioni.php';
+require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
 
 /**
@@ -59,7 +60,9 @@ function ssfa_settings() {
 		'imb_pacco'      => 0,               // costo imballaggio per pacco spedito da te, senza IVA
 		'fba_invio'      => 0,
 		'gls_cliente'    => '',              // codice cliente GLS Italia per il tracking ufficiale
-		'sped_email'     => 1,               // 1 = riepilogo spedizioni via email ogni mattina               // costo per pezzo per mandare la merce ai magazzini Amazon (FBA), senza IVA
+		'sped_email'     => 1,
+		'vendite_on'     => 0,               // 1 = importa gli ordini Amazon in WooCommerce (stato "Amazon")
+		'vendite_dal'    => gmdate( 'Y' ) . '-01-01', // da quale data importare               // 1 = riepilogo spedizioni via email ogni mattina               // costo per pezzo per mandare la merce ai magazzini Amazon (FBA), senza IVA
 	);
 	return wp_parse_args( get_option( 'ssfa_settings', array() ), $defaults );
 }
@@ -97,6 +100,8 @@ register_deactivation_hook(
 		wp_clear_scheduled_hook( 'ssfa_cron_controlli_poll' );
 		wp_clear_scheduled_hook( 'ssfa_cron_spedizioni' );
 		wp_clear_scheduled_hook( 'ssfa_cron_spedizioni_passo' );
+		wp_clear_scheduled_hook( 'ssfa_cron_vendite' );
+		wp_clear_scheduled_hook( 'ssfa_cron_vendite_extra' );
 	}
 );
 
@@ -117,6 +122,7 @@ add_action( 'ssfa_cron_controlli', array( 'SSFA_Monitor', 'avvia' ) );
 add_action( 'ssfa_cron_controlli_poll', array( 'SSFA_Monitor', 'cron_poll' ) );
 SSFA_Stock::init();
 SSFA_Spedizioni::init();
+SSFA_Vendite::init();
 
 add_action(
 	'plugins_loaded',

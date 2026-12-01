@@ -515,7 +515,7 @@ class SSFA_Spedizioni {
 		// Prova di consegna: ricerca nell'archivio (13 mesi).
 		$q = sanitize_text_field( wp_unslash( $_GET['cerca'] ?? '' ) ); // phpcs:ignore
 		printf(
-			'<form method="get" style="margin:8px 0 12px"><input type="hidden" name="page" value="seller-sync-for-amazon"><input type="hidden" name="tab" value="spedizioni"><input name="cerca" value="%s" placeholder="Ordine, tracking o nome" style="width:260px"> <button class="button">Cerca prova di consegna</button> <small>Archivio degli ultimi %d mesi: destinatario, indirizzo, firma e storico GLS, per le contestazioni.</small></form>',
+			'<form method="get" style="margin:8px 0 12px"><input type="hidden" name="page" value="seller-sync-for-amazon"><input type="hidden" name="tab" value="spedizioni"><input name="cerca" value="%s" placeholder="Ordine, tracking o nome" style="width:260px"> <button class="button">Cerca dati di consegna</button> <small>Archivio degli ultimi %d mesi dal tracking GLS (gratuito): destinatario, indirizzo, nome di chi ha firmato e storico, per le contestazioni. Non è la POD a pagamento con l\'immagine della firma.</small></form>',
 			esc_attr( $q ),
 			(int) self::MESI
 		);
@@ -562,7 +562,7 @@ class SSFA_Spedizioni {
 					esc_html( $p['prodotti'] ),
 					esc_html( $p['citta'] ?? '' ),
 					esc_html( $p['tracking'] ? '' : self::data( $p['spedire'] ) ),
-					$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . ( empty( $p['controllato'] ) ? '' : '<br><a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $p['tracking'] ) ) ) . '"><small>prova di consegna</small></a>' ) : '—', // phpcs:ignore
+					$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . ( empty( $p['controllato'] ) ? '' : '<br><a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $p['tracking'] ) ) ) . '"><small>dati consegna</small></a>' ) : '—', // phpcs:ignore
 					esc_html( self::data( $p['spedito'] ) ),
 					$ritardo ? 'color:#b32d2e;font-weight:600' : '',
 					esc_html( self::data( $p['entro'] ) ),
@@ -577,7 +577,7 @@ class SSFA_Spedizioni {
 	/** Scheda "prova di consegna" stampabile. */
 	public static function prova_html( $a ) {
 		$h  = '<div class="ssfa-prova" style="background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:0 0 12px;max-width:900px">';
-		$h .= '<h3 style="margin:0 0 8px">Prova di consegna — ' . esc_html( ( 'amazon' === $a['canale'] ? 'ordine Amazon ' : 'ordine sito n. ' ) . $a['ordine'] ) . ' <button type="button" class="button button-small" onclick="var w=window.open(\'\');w.document.write(\'<html><body style=&quot;font-family:Arial&quot;>\'+this.closest(\'.ssfa-prova\').innerHTML+\'</body></html>\');w.document.close();w.print();">Stampa</button></h3>';
+		$h .= '<h3 style="margin:0 0 8px">Dati di consegna GLS — ' . esc_html( ( 'amazon' === $a['canale'] ? 'ordine Amazon ' : 'ordine sito n. ' ) . $a['ordine'] ) . ' <button type="button" class="button button-small" onclick="var w=window.open(\'\');w.document.write(\'<html><body style=&quot;font-family:Arial&quot;>\'+this.closest(\'.ssfa-prova\').innerHTML+\'</body></html>\');w.document.close();w.print();">Stampa</button></h3>';
 		$h .= '<table class="widefat" style="max-width:860px"><tbody>';
 		$righe = array(
 			'Ordine del'  => self::data( $a['data'] ) . ' ' . substr( $a['data'], 0, 4 ),

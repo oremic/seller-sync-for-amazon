@@ -30,6 +30,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_logistica', array( __CLASS__, 'ajax_logistica' ) );
 		add_action( 'wp_ajax_ssfa_prezzo', array( __CLASS__, 'ajax_prezzo' ) );
 		add_action( 'wp_ajax_ssfa_spedizioni', array( __CLASS__, 'ajax_spedizioni' ) );
+		add_action( 'wp_ajax_ssfa_vendite', array( __CLASS__, 'ajax_vendite' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -612,6 +613,7 @@ class SSFA_Admin {
 		self::row( 'Ordini del sito → Amazon', sprintf( '<label><input type="checkbox" name="order_push" value="1" %s> Quando arriva un ordine sul sito, scala subito la stessa quantità su Amazon</label><p class="description">Solo offerte spedite da te (non FBA). Se l\'ordine viene annullato la quantità viene rimessa. Evita di vendere due volte l\'ultimo pezzo.</p>', checked( $s['order_push'], 1, false ) ) );
 		self::row( 'Email di avviso', sprintf( '<label><input type="checkbox" name="alerts_on" value="1" %s> Invia un\'email quando i controlli giornalieri trovano novità</label><br><input name="alert_email" type="email" class="regular-text" value="%s"><p class="description">Scorte in esaurimento, Buy Box persa, altri venditori sui tuoi prodotti, errori nelle schede. Un\'email solo per le novità, non ogni giorno.</p>', checked( $s['alerts_on'], 1, false ), esc_attr( $s['alert_email'] ) ) );
 		self::row( 'Controllo spedizioni', sprintf( '<label><input type="checkbox" name="sped_email" value="1" %s> Ogni mattina alle 7 invia all\'indirizzo qui sopra il riepilogo: da spedire, giacenze e problemi, pacchi in ritardo, consegnati ieri</label>', checked( $s['sped_email'], 1, false ) ) );
+		self::row( 'Vendite Amazon in WooCommerce', sprintf( '<label><input type="checkbox" name="vendite_on" value="1" %s> Importa gli ordini Amazon come ordini WooCommerce con stato «Amazon», dal</label> <input type="date" name="vendite_dal" value="%s"><p class="description">Per vedere in WooCommerce → Analisi sito e Amazon insieme. Niente email, niente fatture, scorte non toccate; numero ordine = numero Amazon; incasso, commissioni e rimborsi veri da Amazon. Aggiornamento ogni ora.</p>%s', checked( $s['vendite_on'], 1, false ), esc_attr( $s['vendite_dal'] ), SSFA_Vendite::stato_html() ) );
 		self::row( 'Codice cliente GLS', sprintf( '<input name="gls_cliente" value="%s" style="width:110px"><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (più completo: consegna, giacenza, telefono della sede). Vuoto = tracking pubblico.</p>', esc_attr( $s['gls_cliente'] ) ) );
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
 		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
@@ -1007,6 +1009,8 @@ class SSFA_Admin {
 			'alerts_on'      => empty( $_POST['alerts_on'] ) ? 0 : 1,
 			'alert_email'    => sanitize_email( wp_unslash( $_POST['alert_email'] ?? '' ) ),
 			'sped_email'     => empty( $_POST['sped_email'] ) ? 0 : 1,
+			'vendite_on'     => empty( $_POST['vendite_on'] ) ? 0 : 1,
+			'vendite_dal'    => preg_match( '/^\d{4}-\d\d-\d\d$/', $_POST['vendite_dal'] ?? '' ) ? $_POST['vendite_dal'] : $old['vendite_dal'],
 			'gls_cliente'    => preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['gls_cliente'] ?? '' ) ),
 			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
 			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
@@ -1174,6 +1178,20 @@ class SSFA_Admin {
 			array(
 				'resta' => count( $d['coda'] ),
 				'msg'   => $d['messaggio'],
+			)
+		);
+	}
+
+	/** Importa ora le vendite Amazon, un passo alla volta. */
+	public static function ajax_vendite() {
+		self::ajax_guard();
+		@set_time_limit( 120 ); // phpcs:ignore
+		$d = SSFA_Vendite::passo();
+		wp_clear_scheduled_hook( 'ssfa_cron_vendite_extra' ); // i passi li fa la pagina
+		wp_send_json_success(
+			array(
+				'finito' => ! empty( $d['finito'] ) || empty( ssfa_settings()['vendite_on'] ),
+				'msg'    => $d['messaggio'],
 			)
 		);
 	}

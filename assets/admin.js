@@ -74,6 +74,18 @@ jQuery(function ($) {
 		})('avvia');
 	});
 
+	/* ---------- Vendite Amazon: importa ora, un passo alla volta ---------- */
+	$(document).on('click', '#ssfa-vendite-ora', function () {
+		var $b = $(this).prop('disabled', true), $st = $('#ssfa-vendite-stato').text('Importo…');
+		(function giro() {
+			$.post(SSFA.ajax, { action: 'ssfa_vendite', _ajax_nonce: SSFA.nonce }, function (r) {
+				if (!(r && r.success)) { $st.text('❌ errore'); $b.prop('disabled', false); return; }
+				$st.text(r.data.msg);
+				if (r.data.finito) { $st.text(r.data.msg + ' Fatto.'); $b.prop('disabled', false); } else { giro(); }
+			}).fail(function () { $st.text('❌ errore di rete'); $b.prop('disabled', false); });
+		})();
+	});
+
 	/* ---------- Controlli: un passo alla volta finché non hanno finito ---------- */
 	var $ctl = $('#ssfa-controlli'), $cst = $('#ssfa-controlli-stato');
 	function controlli(op) {
