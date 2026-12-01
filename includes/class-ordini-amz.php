@@ -89,6 +89,88 @@ class SSFA_Ordini_Amz {
 				$out[ $r->meta_key ] += (float) $r->s;
 			}
 		}
+		$u                   = self::utili( $ids );
+		$out['utile']        = $u['utile'];
+		$out['con_utile']    = $u['con_utile'];
+		$out['senza_costo']  = $u['senza_costo'];
+		$out['netto_venduto'] = $u['netto_venduto'];
+		$out['stimati']       = $u['stimati'];
+		return $out;
+	}
+
+	/**
+	 * Utile senza IVA degli ordini con incasso Amazon:
+	 * incasso − IVA dell'ordine − costo merce (costi caricati nei Controlli, anche composizioni) − spedizione/imballo (diretti) o invio FBA.
+	 *
+	 * @return array utile, con_utile (ordini calcolati), senza_costo (ordini con un costo mancante), per_ordine (id => utile|null), netto_venduto
+	 */
+	public static function utili( $ids ) {
+		global $wpdb;
+		$s     = ssfa_settings();
+		$out   = array(
+			'utile'         => 0.0,
+			'con_utile'     => 0,
+			'senza_costo'   => 0,
+			'netto_venduto' => 0.0,
+			'per_ordine'    => array(),
+			'stimati'       => 0,
+			'stima'         => array(),
+		);
+		static $costi = array();
+		// Commissioni stimate da Amazon per SKU (dipendono da categoria e prezzo), per gli ordini non ancora pagati.
+		$stime = class_exists( 'SSFA_Monitor' ) ? (array) ( SSFA_Monitor::stato()['commissioni'] ?? array() ) : array();
+		foreach ( array_chunk( $ids, 1000 ) as $pezzo ) {
+			$in   = implode( ',', array_map( 'intval', $pezzo ) );
+			$meta = array();
+			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_ssfa_incasso','_order_tax','_order_total','_ssfa_logistica')" ) as $r ) { // phpcs:ignore
+				$meta[ $r->post_id ][ $r->meta_key ] = $r->meta_value;
+			}
+			$righe = array();
+			foreach ( $wpdb->get_results( "SELECT oi.order_id, sku.meta_value sku, q.meta_value q FROM {$wpdb->prefix}woocommerce_order_items oi JOIN {$wpdb->prefix}woocommerce_order_itemmeta sku ON sku.order_item_id = oi.order_item_id AND sku.meta_key = 'SKU Amazon' JOIN {$wpdb->prefix}woocommerce_order_itemmeta q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' WHERE oi.order_id IN ($in) AND oi.order_item_type = 'line_item'" ) as $r ) { // phpcs:ignore
+				$righe[ $r->order_id ][] = array( $r->sku, (int) $r->q );
+			}
+			foreach ( $pezzo as $id ) {
+				$m = $meta[ $id ] ?? array();
+				$out['netto_venduto'] += (float) ( $m['_order_total'] ?? 0 ) - (float) ( $m['_order_tax'] ?? 0 );
+				$stimato = ! isset( $m['_ssfa_incasso'] ) || '' === $m['_ssfa_incasso'];
+				$costo   = 0.0;
+				$comm    = 0.0;
+				$pezzi = 0;
+				$manca = false;
+				foreach ( $righe[ $id ] ?? array() as $r ) {
+					if ( ! array_key_exists( $r[0], $costi ) ) {
+						$costi[ $r[0] ] = class_exists( 'SSFA_Monitor' ) ? SSFA_Monitor::costo_di( $r[0] )[0] : null;
+					}
+					if ( $stimato ) {
+						if ( ! isset( $stime[ $r[0] ] ) ) {
+							$manca = true;
+						}
+						$comm += (float) ( $stime[ $r[0] ] ?? 0 ) * $r[1];
+					}
+					if ( null === $costi[ $r[0] ] ) {
+						$manca = true;
+					} else {
+						$costo += $costi[ $r[0] ] * $r[1];
+					}
+					$pezzi += $r[1];
+				}
+				if ( $manca || ! $pezzi ) {
+					++$out['senza_costo'];
+					$out['per_ordine'][ $id ] = false;
+					continue;
+				}
+				$log   = 'FBA' === ( $m['_ssfa_logistica'] ?? '' ) ? (float) $s['fba_invio'] * $pezzi : (float) $s['sped_pacco'] + (float) $s['imb_pacco'];
+				$incasso = $stimato ? (float) ( $m['_order_total'] ?? 0 ) - $comm : (float) $m['_ssfa_incasso'];
+				$utile   = $incasso - (float) ( $m['_order_tax'] ?? 0 ) - $costo - $log;
+				$out['per_ordine'][ $id ] = $utile;
+				if ( $stimato ) {
+					$out['stima'][ $id ] = true;
+					++$out['stimati'];
+				}
+				$out['utile']            += $utile;
+				++$out['con_utile'];
+			}
+		}
 		return $out;
 	}
 
@@ -105,9 +187,15 @@ class SSFA_Ordini_Amz {
 			'al'  => preg_match( '/^\d{4}-\d\d-\d\d$/', $_GET['al'] ?? '' ) ? $_GET['al'] : '',
 			'q'   => sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ),
 		);
-		$pg = max( 1, absint( $_GET['pg'] ?? 1 ) );
+		$pg   = max( 1, absint( $_GET['pg'] ?? 1 ) );
+		$per  = preg_match( '/^\d{4}(-(S[12]|T[1-4]|\d\d))?$/', $_GET['per'] ?? '' ) ? $_GET['per'] : '';
+		$anno = (int) ( $per ? substr( $per, 0, 4 ) : ( absint( $_GET['anno'] ?? 0 ) ? absint( $_GET['anno'] ) : (int) current_time( 'Y' ) ) );
 		// phpcs:enable
-		$url  = fn( $agg ) => esc_url( add_query_arg( array_filter( array_merge( array( 'page' => self::SLUG ), $f, $agg ), 'strlen' ), admin_url( 'admin.php' ) ) );
+		if ( $per ) {
+			list( $f['dal'], $f['al'] ) = self::intervallo( $per );
+		}
+		$base = $per ? array_merge( $f, array( 'dal' => '', 'al' => '', 'per' => $per ) ) : $f;
+		$url  = fn( $agg ) => esc_url( add_query_arg( array_filter( array_merge( array( 'page' => self::SLUG ), $base, $agg ), 'strlen' ), admin_url( 'admin.php' ) ) );
 		$ids  = self::ids( $f );
 		$sum  = self::somme( $ids );
 		$cont = array(
@@ -129,30 +217,70 @@ class SSFA_Ordini_Amz {
 			printf( '<a href="%s" class="%s">%s <span>%s</span></a>', $url( array( 'log' => $k, 'pg' => '' ) ), $k === $f['log'] ? 'attiva' : '', esc_html( $n ), esc_html( number_format_i18n( $cont[ $k ] ) ) ); // phpcs:ignore
 		}
 		echo '</div>';
+		// Periodi rapidi: anno, semestri, trimestri, mesi.
+		$mesi  = array( 'Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic' );
+		$chip  = function ( $cod, $nome ) use ( $url, $per ) {
+			return sprintf( '<a href="%s" class="%s">%s</a>', $url( array( 'per' => $cod, 'dal' => '', 'al' => '', 'pg' => '' ) ), $cod === $per ? 'attiva' : '', esc_html( $nome ) );
+		};
+		echo '<div class="ssfa-periodi"><span class="lab">Anno</span>';
+		foreach ( range( (int) current_time( 'Y' ), (int) current_time( 'Y' ) - 2 ) as $a ) {
+			printf( '<a href="%s" class="%s">%d</a>', $url( array( 'anno' => $a, 'per' => (string) $a, 'dal' => '', 'al' => '', 'pg' => '' ) ), (string) $a === $per ? 'attiva' : ( $a === $anno ? 'scelto' : '' ), (int) $a ); // phpcs:ignore
+		}
+		echo '<span class="sep"></span><span class="lab">Semestri</span>' . $chip( "$anno-S1", '1° sem' ) . $chip( "$anno-S2", '2° sem' ); // phpcs:ignore
+		echo '<span class="sep"></span><span class="lab">Trimestri</span>'; // phpcs:ignore
+		for ( $t = 1; $t <= 4; $t++ ) {
+			echo $chip( "$anno-T$t", "T$t" ); // phpcs:ignore
+		}
+		echo '<span class="sep"></span><span class="lab">Mesi</span>';
+		foreach ( $mesi as $i => $m ) {
+			echo $chip( sprintf( '%d-%02d', $anno, $i + 1 ), $m ); // phpcs:ignore
+		}
+		if ( $per || $f['dal'] || $f['al'] ) {
+			printf( '<a href="%s" class="tutto">Tutto il periodo</a>', $url( array( 'per' => '', 'dal' => '', 'al' => '', 'pg' => '' ) ) ); // phpcs:ignore
+		}
+		echo '</div>';
 		printf(
-			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
+			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="log" value="%s"><input type="hidden" name="anno" value="%d"><label>Dal <input type="date" name="dal" value="%s"></label><label>al <input type="date" name="al" value="%s"></label><input type="search" name="q" value="%s" placeholder="Numero ordine, SKU o prodotto"><button class="button button-primary">Filtra</button><a class="button" href="%s">Azzera</a></form>',
 			esc_attr( self::SLUG ),
 			esc_attr( $f['log'] ),
+			(int) $anno,
 			esc_attr( $f['dal'] ),
 			esc_attr( $f['al'] ),
 			esc_attr( $f['q'] ),
 			esc_url( admin_url( 'admin.php?page=' . self::SLUG . ( $f['log'] ? '&log=' . $f['log'] : '' ) ) )
 		);
+		// Confronti: periodo precedente e stesso periodo dell'anno prima.
+		$conf = array();
+		if ( $f['dal'] && $f['al'] ) {
+			list( $pd, $pa, $pnome ) = self::precedente( $per, $f['dal'], $f['al'] );
+			$conf[]                  = array( $pnome, self::somme_n( array_merge( $f, array( 'dal' => $pd, 'al' => $pa ) ) ) );
+			if ( 'anno prima' !== $pnome ) {
+				$conf[] = array( 'anno prima', self::somme_n( array_merge( $f, array( 'dal' => self::anno_prima( $f['dal'] ), 'al' => self::anno_prima( $f['al'] ) ) ) ) );
+			}
+			printf( '<p class="ssfa-sotto" style="margin:0 0 8px">Periodo: <strong>%s – %s</strong></p>', esc_html( mysql2date( 'd/m/Y', $f['dal'] ) ), esc_html( mysql2date( 'd/m/Y', $f['al'] ) ) );
+		}
+		$attuale = array( 'n' => count( $ids ) ) + $sum;
 		echo '<div class="ssfa-kpi">';
-		echo self::box( 'Ordini', number_format_i18n( count( $ids ) ), '' ); // phpcs:ignore
-		echo self::box( 'Venduto (IVA incl.)', $eur( $sum['_order_total'] ), '' ); // phpcs:ignore
-		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? number_format_i18n( $sum['_ssfa_commissioni'] / $sum['_order_total'] * 100, 1 ) . '% del venduto' : '' ); // phpcs:ignore
-		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon' ); // phpcs:ignore
+		echo self::box( 'Ordini', number_format_i18n( count( $ids ) ), '', self::confronti( $conf, 'n', $attuale ) ); // phpcs:ignore
+		echo self::box( 'Venduto (IVA incl.)', $eur( $sum['_order_total'] ), '', self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
+		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? number_format_i18n( $sum['_ssfa_commissioni'] / $sum['_order_total'] * 100, 1 ) . '% del venduto' : '', self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
+		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
+		$nota = $sum['netto_venduto'] > 0 && $sum['con_utile'] ? 'margine ' . number_format_i18n( $sum['utile'] / $sum['netto_venduto'] * 100, 1 ) . '% · ' : '';
+		$nota .= number_format_i18n( $sum['con_utile'] ) . ' ordini calcolati' . ( $sum['stimati'] ? ' (' . number_format_i18n( $sum['stimati'] ) . ' con commissioni stimate)' : '' ) . ( $sum['senza_costo'] ? ', ' . number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' );
+		echo self::box( 'Utile netto (senza IVA)', $eur( $sum['utile'] ), $nota, self::confronti( $conf, 'utile', $attuale ) ); // phpcs:ignore
 		echo '</div>';
 		$tot    = count( $ids );
 		$pagine = max( 1, (int) ceil( $tot / self::PAG ) );
 		$pg     = min( $pg, $pagine );
 		$sped   = class_exists( 'SSFA_Spedizioni' ) ? SSFA_Spedizioni::dati()['pacchi'] : array();
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Data</th><th>Ordine Amazon</th><th>Prodotti</th><th class="num">Totale</th><th class="num">Commissioni</th><th class="num">Incasso</th><th>Logistica</th><th>Destinazione</th><th>Tracking</th><th>Stato</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Data</th><th>Ordine Amazon</th><th>Prodotti</th><th class="num">Totale</th><th class="num">Commissioni</th><th class="num">Incasso</th><th class="num">Utile</th><th>Logistica</th><th>Destinazione</th><th>Tracking</th><th>Stato</th></tr></thead><tbody>';
 		if ( ! $ids ) {
-			echo '<tr><td colspan="10"><em>Nessun ordine con questi filtri.</em></td></tr>';
+			echo '<tr><td colspan="11"><em>Nessun ordine con questi filtri.</em></td></tr>';
 		}
-		foreach ( array_slice( $ids, ( $pg - 1 ) * self::PAG, self::PAG ) as $id ) {
+		$pagina_ids = array_slice( $ids, ( $pg - 1 ) * self::PAG, self::PAG );
+		$ut         = self::utili( $pagina_ids );
+		$utili      = $ut['per_ordine'];
+		foreach ( $pagina_ids as $id ) {
 			$o = wc_get_order( $id );
 			if ( ! $o ) {
 				continue;
@@ -176,7 +304,7 @@ class SSFA_Ordini_Amz {
 			}
 			$numero = preg_replace( '/^\S+\s+/', '', $tr );
 			printf(
-				'<tr><td>%s</td><td><a href="https://sellercentral.amazon.it/orders-v3/order/%s" target="_blank" class="ssfa-ord">%s</a> <a href="%s" title="Dettaglio ordine" class="dashicons dashicons-visibility"></a></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td><span class="ssfa-pill %s">%s</span></td><td>%s</td><td>%s</td><td><span class="ssfa-pill %s">%s</span></td></tr>',
+				'<tr><td>%s</td><td><a href="https://sellercentral.amazon.it/orders-v3/order/%s" target="_blank" class="ssfa-ord">%s</a> <a href="%s" title="Dettaglio ordine" class="dashicons dashicons-visibility"></a></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td class="num">%s</td><td><span class="ssfa-pill %s">%s</span></td><td>%s</td><td>%s</td><td><span class="ssfa-pill %s">%s</span></td></tr>',
 				esc_html( $o->get_date_created() ? $o->get_date_created()->date_i18n( 'd/m/Y H:i' ) : '' ),
 				rawurlencode( $az ),
 				esc_html( $az ),
@@ -185,6 +313,7 @@ class SSFA_Ordini_Amz {
 				esc_html( $eur( $o->get_total() ) ),
 				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ),
 				'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
+				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? '<span title="Manca il costo di un prodotto (Amazon Sync → Controlli → Guadagno)" style="color:#996800">costo?</span>' : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' ), // phpcs:ignore
 				$fba ? 'arancio' : 'blu',
 				$fba ? 'FBA' : 'Diretto',
 				esc_html( trim( ucwords( strtolower( $o->get_shipping_city() ) ) . ' ' . $o->get_shipping_state() ) ),
@@ -208,8 +337,62 @@ class SSFA_Ordini_Amz {
 		echo '</div>';
 	}
 
-	private static function box( $titolo, $valore, $nota ) {
-		return sprintf( '<div class="ssfa-box"><div class="t">%s</div><div class="v">%s</div><div class="n">%s</div></div>', esc_html( $titolo ), esc_html( $valore ), esc_html( $nota ) );
+	private static function box( $titolo, $valore, $nota, $extra = '' ) {
+		return sprintf( '<div class="ssfa-box"><div class="t">%s</div><div class="v">%s</div><div class="n">%s</div>%s</div>', esc_html( $titolo ), esc_html( $valore ), esc_html( $nota ), $extra );
+	}
+
+	/** Date di inizio e fine di un periodo: 2026, 2026-S1, 2026-T3, 2026-07. */
+	private static function intervallo( $per ) {
+		$a = (int) substr( $per, 0, 4 );
+		if ( 4 === strlen( $per ) ) {
+			return array( "$a-01-01", "$a-12-31" );
+		}
+		$x = substr( $per, 5 );
+		if ( 'S' === $x[0] ) {
+			return '1' === $x[1] ? array( "$a-01-01", "$a-06-30" ) : array( "$a-07-01", "$a-12-31" );
+		}
+		if ( 'T' === $x[0] ) {
+			$m = ( (int) $x[1] - 1 ) * 3 + 1;
+			return array( sprintf( '%d-%02d-01', $a, $m ), gmdate( 'Y-m-t', strtotime( sprintf( '%d-%02d-01', $a, $m + 2 ) ) ) );
+		}
+		return array( "$a-$x-01", gmdate( 'Y-m-t', strtotime( "$a-$x-01" ) ) );
+	}
+
+	/** Periodo precedente dello stesso tipo (mese, trimestre, semestre, anno) o di uguale durata. */
+	private static function precedente( $per, $dal, $al ) {
+		$tipo = $per ? ( 4 === strlen( $per ) ? 12 : ( 'S' === $per[5] ? 6 : ( 'T' === $per[5] ? 3 : 1 ) ) ) : 0;
+		if ( $tipo ) {
+			$d = gmdate( 'Y-m-01', strtotime( "$dal -$tipo months" ) );
+			$nomi = array( 1 => 'mese prima', 3 => 'trimestre prima', 6 => 'semestre prima', 12 => 'anno prima' );
+			return array( $d, gmdate( 'Y-m-t', strtotime( $d . ' +' . ( $tipo - 1 ) . ' months' ) ), 12 === $tipo ? 'anno prima' : $nomi[ $tipo ] );
+		}
+		$giorni = ( strtotime( $al ) - strtotime( $dal ) ) / DAY_IN_SECONDS + 1;
+		return array( gmdate( 'Y-m-d', strtotime( $dal ) - $giorni * DAY_IN_SECONDS ), gmdate( 'Y-m-d', strtotime( $dal ) - DAY_IN_SECONDS ), 'periodo prima' );
+	}
+
+	private static function anno_prima( $ymd ) {
+		return ( (int) substr( $ymd, 0, 4 ) - 1 ) . substr( $ymd, 4 );
+	}
+
+	private static function somme_n( $f ) {
+		$ids = self::ids( $f );
+		return array( 'n' => count( $ids ) ) + self::somme( $ids );
+	}
+
+	/** Righe "vs periodo prima / anno prima" con variazione %. $costo = una crescita è negativa. */
+	private static function confronti( $conf, $k, $attuale, $costo = false ) {
+		$h = '';
+		foreach ( $conf as $c ) {
+			$prima = (float) $c[1][ $k ];
+			if ( $prima <= 0 ) {
+				$h .= '<div class="cf">vs ' . esc_html( $c[0] ) . ': <span class="nd">n.d.</span></div>';
+				continue;
+			}
+			$var = ( (float) $attuale[ $k ] - $prima ) / $prima * 100;
+			$buono = $costo ? $var <= 0 : $var >= 0;
+			$h .= sprintf( '<div class="cf">vs %s: <span class="%s">%s%s%%</span> <small>(%s)</small></div>', esc_html( $c[0] ), $buono ? 'su' : 'giu', $var >= 0 ? '▲ +' : '▼ ', esc_html( number_format_i18n( $var, 1 ) ), esc_html( 'n' === $k ? number_format_i18n( $prima ) : number_format_i18n( $prima, 0 ) . ' €' ) );
+		}
+		return $h;
 	}
 
 	/** Stile condiviso dalle pagine del plugin (schede, riquadri numerici, etichette colorate). */
@@ -233,6 +416,12 @@ class SSFA_Ordini_Amz {
 .ssfa-pill.verde{background:#e7f5ea;color:#00692a}.ssfa-pill.rosso{background:#fcf0f1;color:#b32d2e}.ssfa-pill.blu{background:#e9f2fa;color:#135e96}
 .ssfa-pill.giallo{background:#fcf9e8;color:#8a6d00}.ssfa-pill.arancio{background:#fff1e6;color:#a34b00}.ssfa-pill.grigio{background:#f0f0f1;color:#646970}
 .ssfa-pagine{display:flex;gap:10px;align-items:center;margin-top:12px}
+.ssfa-periodi{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:0 0 10px}
+.ssfa-periodi a{padding:4px 10px;border:1px solid #dcdcde;border-radius:4px;background:#fff;text-decoration:none;color:#1d2327;font-size:13px}
+.ssfa-periodi a.attiva{background:#2271b1;border-color:#2271b1;color:#fff}.ssfa-periodi a.scelto{border-color:#2271b1;color:#2271b1;font-weight:600}
+.ssfa-periodi a.tutto{border:0;background:none;color:#2271b1;text-decoration:underline}
+.ssfa-periodi .lab{color:#646970;font-size:12px;margin:0 4px 0 2px}.ssfa-periodi .sep{width:1px;height:20px;background:#dcdcde;margin:0 6px}
+.ssfa-box .cf{font-size:12px;color:#646970;margin-top:3px}.ssfa-box .su{color:#00692a;font-weight:600}.ssfa-box .giu{color:#b32d2e;font-weight:600}.ssfa-box .nd{color:#8c8f94}
 </style>';
 	}
 }
