@@ -865,86 +865,252 @@ class SSFA_Spedizioni {
 		return sprintf( '<a class="button button-small" style="background:#25d366;border-color:#1da851;color:#fff" href="https://wa.me/%s?text=%s" target="_blank">WhatsApp</a>', esc_attr( $tel ), rawurlencode( $testo ) );
 	}
 
-	/** Email già compilata per la sede del corriere con il riepilogo dei pacchi da sistemare. */
+	/** Pulsanti per la segnalazione alla sede GLS: anteprima e invio (email HTML, risposte al tuo indirizzo). */
 	private static function bottone_email( $pacchi ) {
-		$m = self::email_gls( $pacchi );
-		if ( ! $m ) {
+		$n = count( self::da_segnalare( $pacchi ) );
+		if ( ! $n ) {
 			return '';
 		}
 		$s = ssfa_settings();
+		if ( ! $s['gls_email'] ) {
+			return ' <small style="font-weight:normal">(per segnalarli a GLS scrivi l\'email della sede in Impostazioni → GLS Italia)</small>';
+		}
+		$a     = 'A: ' . $s['gls_email'] . ( $s['gls_email_cc'] ? ' — Cc: ' . $s['gls_email_cc'] : '' );
+		$prev  = wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima' ), 'ssfa_ajax' );
+		$js    = sprintf(
+			"if(!confirm(%s))return false;var b=this;b.disabled=true;b.textContent='Invio…';jQuery.post(ajaxurl,{action:'ssfa_gls',op:'invia',_ajax_nonce:%s},function(r){b.textContent=r&&r.success?'✅ Inviata':'❌ '+(r&&r.data?r.data:'Errore');});return false;",
+			wp_json_encode( "Inviare la segnalazione a GLS?\n" . $a ),
+			wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) )
+		);
 		return sprintf(
-			'<a class="button button-primary" style="vertical-align:middle;margin-left:8px" href="mailto:%s?%ssubject=%s&body=%s" title="%s">✉️ Email alla sede GLS (%d pacchi)</a>%s',
-			esc_attr( str_replace( ' ', '', $s['gls_email'] ) ),
-			$s['gls_email_cc'] ? 'cc=' . esc_attr( str_replace( ' ', '', $s['gls_email_cc'] ) ) . '&' : '',
-			rawurlencode( $m['oggetto'] ),
-			rawurlencode( $m['testo'] ),
-			esc_attr( 'A: ' . ( $s['gls_email'] ? $s['gls_email'] : '—' ) . ( $s['gls_email_cc'] ? ' · Cc: ' . $s['gls_email_cc'] : '' ) ),
-			$m['n'],
-			$s['gls_email'] ? '' : ' <small style="font-weight:normal">(scrivi l\'email della sede in Impostazioni → GLS Italia)</small>'
+			'<a class="button" style="vertical-align:middle;margin-left:8px" href="%s" target="_blank">👁 Anteprima email GLS</a> <button type="button" class="button button-primary" style="vertical-align:middle" title="%s" onclick="%s">✉️ Invia a GLS (%d pacchi)</button>',
+			esc_url( $prev ),
+			esc_attr( $a ),
+			esc_attr( $js ),
+			$n
 		);
 	}
 
-	/**
-	 * Testo della segnalazione alla sede GLS: solo giacenze, problemi e pacchi non affidati,
-	 * raggruppati per tipo, un blocco per spedizione (testo semplice: il mailto non supporta l'HTML).
-	 */
-	public static function email_gls( $pacchi ) {
-		$s      = ssfa_settings();
-		$ieri   = gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - DAY_IN_SECONDS );
-		$tipi   = array(
-			'giacenza'     => array( 'IN GIACENZA', 'Vi chiedo il motivo della giacenza e di riprogrammare la consegna.' ),
-			'problema'     => array( 'PROBLEMI DI CONSEGNA', 'Vi chiedo di verificare e di farmi sapere come procedere.' ),
-			'non trovato'  => array( 'SENZA INFORMAZIONI DI TRACKING', 'Il tracking non restituisce informazioni: vi chiedo di verificare.' ),
-			'non affidato' => array( 'NON ANCORA RITIRATI DA GLS', 'Etichetta creata ma il pacco risulta mai ritirato: vi chiedo di passare a ritirarlo.' ),
-		);
-		$gruppi = array();
+	/** Pacchi GLS da segnalare alla sede: stato => pacchi (giacenze, problemi, senza tracking, affidati ma mai partiti). */
+	private static function da_segnalare( $pacchi ) {
+		$ieri = gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - DAY_IN_SECONDS );
+		$out  = array();
 		foreach ( $pacchi as $p ) {
-			if ( ! $p['tracking'] || self::is_sda( $p['corriere'] ) ) {
-				continue; // solo GLS: la sede GLS non gestisce i pacchi SDA
+			if ( ! $p['tracking'] || self::is_sda( $p['corriere'] ) || false !== stripos( (string) $p['corriere'], 'tnt' ) ) {
+				continue; // solo GLS
 			}
 			$stato = $p['stato'] ?? '';
 			if ( 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri ) {
 				$stato = 'non affidato';
 			}
-			if ( ! isset( $tipi[ $stato ] ) ) {
-				continue;
+			if ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'non affidato' ), true ) ) {
+				$out[] = array( 'tipo' => $stato ) + $p;
 			}
-			$b = array(
-				'Spedizione:   ' . $p['tracking'],
-				'Rif. ordine:  ' . $p['ordine'],
-				'Spedita il:   ' . self::data( $p['spedito'] ),
-				'Destinazione: ' . ( $p['citta'] ?? '' ),
-			);
-			if ( 'non affidato' !== $stato && ! empty( $p['evento'] ) ) {
-				$b[] = 'Ultimo stato: ' . trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ' - ' . $p['evento'];
-			}
-			if ( ! empty( $p['point'] ) ) {
-				$b[] = 'GLS Point:    ' . $p['point'];
-			}
-			if ( ! empty( $p['entro'] ) ) {
-				$b[] = 'Consegna promessa entro il ' . self::data( $p['entro'] );
-			}
-			$gruppi[ $stato ][] = implode( "\n", $b );
 		}
-		if ( ! $gruppi ) {
+		return $out;
+	}
+
+	/** Momento di un evento "gg/mm/aaaa hh:mm" come timestamp (null se non leggibile). */
+	private static function ts( $quando ) {
+		return preg_match( '/(\d\d)\/(\d\d)\/(\d{4})\D+(\d\d):(\d\d)/', (string) $quando, $m ) ? gmmktime( (int) $m[4], (int) $m[5], 0, (int) $m[2], (int) $m[1], (int) $m[3] ) : null;
+	}
+
+	/** Ore lavorative (lunedì–venerdì) tra due momenti. */
+	private static function ore_lavorative( $da, $a ) {
+		$ore = 0;
+		for ( $t = $da; $t < $a; $t += 900 ) {
+			if ( (int) gmdate( 'N', $t ) <= 5 ) {
+				$ore += min( 900, $a - $t ) / 3600;
+			}
+		}
+		return $ore;
+	}
+
+	/**
+	 * Tempi di consegna GLS degli ultimi N giorni, dall'archivio: dalla partenza dalla sede mittente
+	 * alla consegna (o all'arrivo al GLS Point), in ore lavorative. Più i pacchi ancora in viaggio.
+	 */
+	public static function prestazioni_gls( $giorni = 30 ) {
+		$dal   = current_time( 'timestamp' ) - $giorni * DAY_IN_SECONDS;
+		$ora   = current_time( 'timestamp' );
+		$out   = array( 'consegnati' => 0, 'oltre' => array( 24 => 0, 48 => 0, 72 => 0 ), 'media' => 0, 'lenti' => array(), 'aperti' => array(), 'ritardi' => 0 );
+		$somma = 0;
+		$visti = array();
+		for ( $i = 0; $i < 3; $i++ ) {
+			$mese = gmdate( 'Y-m', strtotime( gmdate( 'Y-m-01', current_time( 'timestamp' ) ) . " -$i month" ) );
+			foreach ( (array) get_option( self::chiave_mese( $mese . '-01' ), array() ) as $tr => $a ) {
+				if ( isset( $visti[ $tr ] ) || self::is_sda( $a['corriere'] ?? '' ) || false !== stripos( (string) ( $a['corriere'] ?? '' ), 'tnt' ) || empty( $a['storico'] ) ) {
+					continue;
+				}
+				$visti[ $tr ] = true;
+				$ev      = array_reverse( (array) $a['storico'] ); // dal più vecchio
+				$partito = null;
+				$arrivo  = null;
+				$luogo   = '';
+				$ritardo = false;
+				foreach ( $ev as $e ) {
+					$t = self::ts( $e[0] ?? '' );
+					if ( ! $t ) {
+						continue;
+					}
+					if ( null === $partito && false === stripos( (string) $e[2], 'creata dal mittente' ) ) {
+						$partito = $t;
+					}
+					if ( false !== stripos( (string) $e[2], 'non e\' arrivata presso la sede gls destinataria' ) ) {
+						$ritardo = true;
+					}
+					if ( null === $arrivo && in_array( self::stato_da( (string) $e[2] ), array( 'consegnato', 'da ritirare al point' ), true ) ) {
+						$arrivo = $t;
+						$luogo  = (string) ( $e[1] ?? '' );
+					}
+				}
+				if ( ! $partito || $partito < $dal ) {
+					continue;
+				}
+				$riga = array(
+					'tracking' => $tr,
+					'ordine'   => $a['ordine'] ?? '',
+					'partito'  => $partito,
+					'luogo'    => $luogo,
+				);
+				if ( $arrivo ) {
+					$h = self::ore_lavorative( $partito, $arrivo );
+					$out['consegnati']++;
+					$somma += $h;
+					$out['ritardi'] += $ritardo ? 1 : 0;
+					foreach ( array( 24, 48, 72 ) as $soglia ) {
+						$out['oltre'][ $soglia ] += $h > $soglia ? 1 : 0;
+					}
+					if ( $h > 72 ) {
+						$out['lenti'][] = $riga + array( 'arrivo' => $arrivo, 'ore' => $h );
+					}
+				} elseif ( ! in_array( $a['stato'] ?? '', array( 'consegnato', 'non tracciabile' ), true ) ) {
+					$h = self::ore_lavorative( $partito, $ora );
+					if ( $h > 72 ) {
+						$out['aperti'][] = $riga + array( 'ore' => $h, 'stato' => $a['stato'] ?? '' );
+					}
+				}
+			}
+		}
+		$out['media'] = $out['consegnati'] ? $somma / $out['consegnati'] : 0;
+		usort( $out['lenti'], fn( $x, $y ) => $y['ore'] <=> $x['ore'] );
+		usort( $out['aperti'], fn( $x, $y ) => $y['ore'] <=> $x['ore'] );
+		return $out;
+	}
+
+	/**
+	 * Segnalazione alla sede GLS in HTML: pacchi da sistemare raggruppati per tipo e riepilogo dei tempi di consegna.
+	 * Per i pacchi mai partiti controlla su Sell&Send se la distinta è stata trasmessa (pacco affidato).
+	 */
+	public static function email_gls( $pacchi ) {
+		$s     = ssfa_settings();
+		$lista = self::da_segnalare( $pacchi );
+		if ( ! $lista ) {
 			return null;
 		}
-		$n    = 0;
-		$riep = array();
-		$corpo = '';
+		$ss   = class_exists( 'SSFA_Sellsend' ) && SSFA_Sellsend::attivo();
+		$tipi = array(
+			'non affidato' => array( 'Affidati a GLS ma mai partiti', 'Distinta trasmessa ma il pacco non risulta partito dalla sede: vi chiedo di verificare se è fermo in sede e di farlo partire.', '#b42318' ),
+			'giacenza'     => array( 'In giacenza', 'Vi chiedo il motivo della giacenza e di riprogrammare la consegna.', '#b54708' ),
+			'problema'     => array( 'Problemi di consegna', 'Vi chiedo di verificare e di farmi sapere come procedere.', '#b54708' ),
+			'non trovato'  => array( 'Senza informazioni di tracking', 'Il tracking non restituisce informazioni: vi chiedo di verificare.', '#475467' ),
+		);
+		$gruppi = array();
+		foreach ( $lista as $p ) {
+			$nota = '';
+			if ( 'non affidato' === $p['tipo'] ) {
+				$d = $ss ? SSFA_Sellsend::destinatario( $p['tracking'] ) : null;
+				if ( $ss && ( is_wp_error( $d ) || empty( $d['trasmessa'] ) ) ) {
+					continue; // distinta non trasmessa: il pacco non è ancora stato affidato, non è un problema di GLS
+				}
+				$nota = $d && $d['trasmessa'] ? 'Distinta trasmessa il ' . wp_date( 'd/m/Y \a\l\l\e H:i', strtotime( $d['trasmessa'] . ' ' . wp_timezone_string() ) ) . ', nessuna lettura GLS dopo' : 'Etichetta creata, mai ritirato';
+			} else {
+				$nota = trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ': ' . ( $p['evento'] ?? '' ) . ( ! empty( $p['point'] ) ? ' — GLS Point: ' . $p['point'] : '' );
+			}
+			$gruppi[ $p['tipo'] ][] = $p + array( 'nota' => $nota );
+		}
+		$n = array_sum( array_map( 'count', $gruppi ) );
+		$st = self::prestazioni_gls( 30 );
+		if ( ! $n && ! $st['lenti'] && ! $st['aperti'] ) {
+			return null;
+		}
+		$e    = fn( $t ) => esc_html( (string) $t );
+		$nome = $s['gls_nome'] ? $s['gls_nome'] : get_bloginfo( 'name' );
+		$cod  = $s['gls_cliente'] ? 'codice cliente ' . $s['gls_cliente'] . ( $s['gls_sede'] ? ', sede ' . $s['gls_sede'] : '' ) : '';
+		$td   = 'padding:7px 9px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:13px;';
+		$th   = 'padding:7px 9px;border-bottom:2px solid #d0d5dd;text-align:left;font-size:12px;color:#475467;';
+		$h    = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:820px;">';
+		$h   .= '<p style="font-size:14px;margin:0 0 12px;">Buongiorno,<br>sono ' . $e( $nome ) . ( $cod ? ' (' . $e( $cod ) . ')' : '' ) . '. Vi segnalo le spedizioni da verificare e, in fondo, il riepilogo dei tempi di consegna degli ultimi 30 giorni.</p>';
+		if ( $n ) {
+			$chip = array();
+			foreach ( $tipi as $k => $t ) {
+				if ( ! empty( $gruppi[ $k ] ) ) {
+					$chip[] = '<span style="display:inline-block;margin:0 6px 6px 0;padding:4px 10px;border-radius:12px;background:#f2f4f7;font-size:13px;"><b style="color:' . $t[2] . ';">' . count( $gruppi[ $k ] ) . '</b> ' . $e( mb_strtolower( $t[0] ) ) . '</span>';
+				}
+			}
+			$h .= '<div style="margin:0 0 8px;">' . implode( '', $chip ) . '</div>';
+		}
 		foreach ( $tipi as $k => $t ) {
 			if ( empty( $gruppi[ $k ] ) ) {
 				continue;
 			}
-			$n      += count( $gruppi[ $k ] );
-			$riep[]  = '- ' . count( $gruppi[ $k ] ) . ' ' . str_ireplace( 'gls', 'GLS', mb_strtolower( $t[0] ) );
-			$corpo  .= "\n\n" . str_repeat( '=', 40 ) . "\n" . $t[0] . ' (' . count( $gruppi[ $k ] ) . ")\n" . $t[1] . "\n" . str_repeat( '=', 40 ) . "\n\n" . implode( "\n\n", $gruppi[ $k ] );
+			$h .= '<h3 style="margin:20px 0 2px;font-size:16px;color:' . $t[2] . ';">' . $e( $t[0] ) . ' (' . count( $gruppi[ $k ] ) . ')</h3><p style="margin:0 0 8px;font-size:13px;color:#475467;">' . $e( $t[1] ) . '</p>';
+			$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinazione</th><th style="' . $th . '">Situazione</th></tr>';
+			foreach ( $gruppi[ $k ] as $p ) {
+				$h .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . $e( $p['citta'] ?? '' ) . '</td><td style="' . $td . '">' . $e( $p['nota'] ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
+			}
+			$h .= '</table>';
 		}
-		$firma = get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? "\nCodice cliente " . $s['gls_cliente'] . ( $s['gls_sede'] ? ' - sede ' . $s['gls_sede'] : '' ) : '' );
+		// Tempi di consegna.
+		$pct = fn( $x ) => $st['consegnati'] ? round( 100 * $x / $st['consegnati'] ) . '%' : '—';
+		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in ore lavorative lunedì–venerdì.</p>';
+		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><th style="' . $th . '">Consegnate</th><th style="' . $th . '">Oltre 24 ore</th><th style="' . $th . '">Oltre 48 ore</th><th style="' . $th . '">Oltre 72 ore</th><th style="' . $th . '">Media</th></tr><tr>';
+		$h  .= '<td style="' . $td . 'font-size:15px;font-weight:600;">' . $st['consegnati'] . '</td>';
+		foreach ( array( 24 => '#b54708', 48 => '#c4320a', 72 => '#b42318' ) as $soglia => $col ) {
+			$h .= '<td style="' . $td . 'font-size:15px;"><b style="color:' . $col . ';">' . $st['oltre'][ $soglia ] . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $st['oltre'][ $soglia ] ) . ')</span></td>';
+		}
+		$h .= '<td style="' . $td . 'font-size:15px;">' . $e( number_format_i18n( $st['media'], 0 ) ) . ' ore</td></tr></table>';
+		if ( $st['ritardi'] ) {
+			$h .= '<p style="margin:6px 0 0;font-size:13px;">' . $st['ritardi'] . ' consegne hanno avuto il passaggio «la spedizione non è arrivata presso la sede GLS destinataria».</p>';
+		}
+		$righe = function ( $titolo, $elenco, $aperti ) use ( $e, $td, $th ) {
+			if ( ! $elenco ) {
+				return '';
+			}
+			$o = '<h4 style="margin:16px 0 6px;font-size:14px;">' . $e( $titolo ) . ' (' . count( $elenco ) . ')</h4><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Partita</th><th style="' . $th . '">' . ( $aperti ? 'Stato' : 'Consegnata' ) . '</th><th style="' . $th . '">Ore lavorative</th></tr>';
+			foreach ( array_slice( $elenco, 0, 40 ) as $r ) {
+				$o .= '<tr><td style="' . $td . '">' . $e( $r['tracking'] ) . '</td><td style="' . $td . '">' . $e( $r['ordine'] ) . '</td><td style="' . $td . '">' . $e( gmdate( 'd/m H:i', $r['partito'] ) ) . '</td><td style="' . $td . '">' . $e( $aperti ? $r['stato'] : gmdate( 'd/m H:i', $r['arrivo'] ) . ( $r['luogo'] ? ' · ' . $r['luogo'] : '' ) ) . '</td><td style="' . $td . 'font-weight:600;">' . $e( number_format_i18n( $r['ore'], 0 ) ) . '</td></tr>';
+			}
+			return $o . '</table>';
+		};
+		$h .= $righe( 'Consegnate oltre 72 ore', $st['lenti'], false );
+		$h .= $righe( 'Non ancora consegnate da oltre 72 ore', $st['aperti'], true );
+		$h .= '<p style="margin:24px 0 0;font-size:14px;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
 		return array(
 			'n'       => $n,
-			'oggetto' => 'Segnalazione ' . $n . ( 1 === $n ? ' spedizione' : ' spedizioni' ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . get_bloginfo( 'name' ),
-			'testo'   => "Buongiorno,\nvi segnalo queste spedizioni da verificare:\n" . implode( "\n", $riep ) . $corpo . "\n\n\nGrazie e buon lavoro,\n" . $firma,
+			'oggetto' => ( $n ? 'Segnalazione ' . $n . ( 1 === $n ? ' spedizione' : ' spedizioni' ) : 'Tempi di consegna' ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . $nome,
+			'html'    => $h,
 		);
+	}
+
+	/** Invia la segnalazione alla sede GLS (A e Cc dalle impostazioni); le risposte arrivano al tuo indirizzo. */
+	public static function invia_gls() {
+		$s = ssfa_settings();
+		$m = self::email_gls( self::dati()['pacchi'] );
+		if ( ! $m ) {
+			return new WP_Error( 'ssfa', 'Niente da segnalare.' );
+		}
+		if ( ! ssfa_email_lista( $s['gls_email'] ) ) {
+			return new WP_Error( 'ssfa', 'Manca l\'email della sede GLS nelle impostazioni.' );
+		}
+		$mio  = explode( ',', ssfa_email_lista( $s['alert_email'] ) )[0];
+		$head = array( 'Content-Type: text/html; charset=UTF-8' );
+		if ( $mio ) {
+			$head[] = 'Reply-To: ' . ( $s['gls_nome'] ? $s['gls_nome'] . ' <' . trim( $mio ) . '>' : trim( $mio ) );
+		}
+		foreach ( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email_cc'] ) . ( $mio ? ',' . $mio : '' ) ) ) ) as $cc ) {
+			$head[] = 'Cc: ' . $cc;
+		}
+		return wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) ) ), $m['oggetto'], $m['html'], $head ) ? true : new WP_Error( 'ssfa', 'Invio non riuscito.' );
 	}
 }

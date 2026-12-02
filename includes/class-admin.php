@@ -35,6 +35,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_articolo_nuovo', array( __CLASS__, 'ajax_articolo_nuovo' ) );
 		add_action( 'wp_ajax_ssfa_ss_prova', array( __CLASS__, 'ajax_ss_prova' ) );
 		add_action( 'wp_ajax_ssfa_storico', array( __CLASS__, 'ajax_storico' ) );
+		add_action( 'wp_ajax_ssfa_gls', array( __CLASS__, 'ajax_gls' ) );
 		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_field' ) );
 		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'product_save' ) );
 	}
@@ -620,7 +621,7 @@ class SSFA_Admin {
 		self::row( 'Vendite Amazon in WooCommerce', sprintf( '<label><input type="checkbox" name="vendite_on" value="1" %s> Importa gli ordini Amazon come ordini WooCommerce con stato «Amazon», dal</label> <input type="date" name="vendite_dal" value="%s"><p class="description">Per vedere in WooCommerce → Analisi sito e Amazon insieme. Niente email, niente fatture, scorte non toccate; numero ordine = numero Amazon; incasso, commissioni e rimborsi veri da Amazon. Aggiornamento ogni ora.</p>%s', checked( $s['vendite_on'], 1, false ), esc_attr( $s['vendite_dal'] ), SSFA_Vendite::stato_html() ) );
 		self::row( 'GLS Sell&Send', sprintf( '<label>Email <input name="ss_email" type="email" value="%s" class="regular-text" autocomplete="off"></label> <label>Password <input name="ss_password" type="password" value="" placeholder="%s" autocomplete="new-password" style="width:180px"></label> <button type="button" class="button" id="ssfa-ss-prova">Salva e prova accesso</button> <span id="ssfa-ss-esito"></span><p class="description">Facoltativo, se spedisci con GLS Sell&amp;Send 2.0: per i soli pacchi con un problema di consegna (giacenza, GLS Point, mancata consegna) il plugin legge il telefono del destinatario, così puoi chiamarlo. La password è salvata cifrata; svuota l\'email per togliere l\'accesso.</p>', esc_attr( $s['ss_email'] ), $s['ss_password'] ? '•••••••• (salvata)' : '' ) );
 		self::row( 'spedireonline.net (SDA)', sprintf( '<label>Email <input name="so_email" type="email" value="%s" class="regular-text" autocomplete="off"></label> <label>Password <input name="so_password" type="password" value="" placeholder="%s" autocomplete="new-password" style="width:180px"></label> <button type="button" class="button" id="ssfa-so-prova">Salva e prova accesso</button> <span id="ssfa-so-esito"></span><p class="description">Facoltativo, se spedisci SDA tramite il portale spedireonline.net: il plugin entra con il tuo accesso e legge per ogni pacco destinatario, chi ha ritirato, misure rilevate e storico. La password è salvata cifrata; lascia il campo vuoto per non cambiarla, svuota l\'email per togliere l\'accesso. Senza accesso si usa il tracking pubblico di Poste.</p>', esc_attr( $s['so_email'] ), $s['so_password'] ? '•••••••• (salvata)' : '' ) );
-		self::row( 'GLS Italia', sprintf( '<label>Sigla sede <input name="gls_sede" value="%s" maxlength="2" style="width:50px;text-transform:uppercase"></label> <label>Codice cliente <input name="gls_cliente" value="%s" style="width:110px"></label> <br><label>Email della sede: A <input name="gls_email" type="text" value="%s" class="regular-text" placeholder="una o più, separate da virgola"></label> <label>Cc <input name="gls_email_cc" type="text" value="%s" class="regular-text" placeholder="in copia (facoltativo)"></label><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (consegna, giacenza, nome di chi ha firmato, telefono della sede). La <strong>sigla sede</strong> sono le 2 lettere con cui iniziano i tuoi numeri di spedizione (es. FW); il <strong>codice cliente</strong> per il tracking te lo dà la tua sede GLS (può essere diverso dal codice di accesso a WebLabeling). Vuoti = tracking pubblico GLS. I pacchi <strong>SDA / Poste</strong> si controllano senza codici.</p>', esc_attr( $s['gls_sede'] ), esc_attr( $s['gls_cliente'] ), esc_attr( $s['gls_email'] ), esc_attr( $s['gls_email_cc'] ) ) );
+		self::row( 'GLS Italia', sprintf( '<label>Sigla sede <input name="gls_sede" value="%s" maxlength="2" style="width:50px;text-transform:uppercase"></label> <label>Codice cliente <input name="gls_cliente" value="%s" style="width:110px"></label> <label>Nome sul contratto <input name="gls_nome" value="%s" style="width:180px" placeholder="firma delle email a GLS"></label> <br><label>Email della sede: A <input name="gls_email" type="text" value="%s" class="regular-text" placeholder="una o più, separate da virgola"></label> <label>Cc <input name="gls_email_cc" type="text" value="%s" class="regular-text" placeholder="in copia (facoltativo)"></label><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (consegna, giacenza, nome di chi ha firmato, telefono della sede). La <strong>sigla sede</strong> sono le 2 lettere con cui iniziano i tuoi numeri di spedizione (es. FW); il <strong>codice cliente</strong> per il tracking te lo dà la tua sede GLS (può essere diverso dal codice di accesso a WebLabeling). Vuoti = tracking pubblico GLS. I pacchi <strong>SDA / Poste</strong> si controllano senza codici.</p>', esc_attr( $s['gls_sede'] ), esc_attr( $s['gls_cliente'] ), esc_attr( $s['gls_nome'] ), esc_attr( $s['gls_email'] ), esc_attr( $s['gls_email_cc'] ) ) );
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
 		self::row( 'IVA sulle commissioni Amazon', sprintf( '<label><input type="checkbox" name="iva_comm_detraibile" value="1" %s> È IVA a credito (la detraggo): nell\'utile non è un costo</label><p class="description">Amazon fattura le commissioni con l\'IVA. Per chi ha partita IVA e la detrae, l\'utile la esclude; togli la spunta se per te è un costo.</p>', checked( $s['iva_comm_detraibile'], 1, false ) ) );
 		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
@@ -1028,6 +1029,7 @@ class SSFA_Admin {
 			'gls_email_cc'   => ssfa_email_lista( wp_unslash( $_POST['gls_email_cc'] ?? '' ) ),
 			'gls_sede'       => strtoupper( substr( preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['gls_sede'] ?? '' ) ), 0, 2 ) ),
 			'gls_cliente'    => preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['gls_cliente'] ?? '' ) ),
+			'gls_nome'       => sanitize_text_field( wp_unslash( $_POST['gls_nome'] ?? '' ) ),
 			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
 			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
 			'iva_comm_detraibile' => empty( $_POST['iva_comm_detraibile'] ) ? 0 : 1,
@@ -1182,6 +1184,22 @@ class SSFA_Admin {
 				'message' => $st['message'],
 			)
 		);
+	}
+
+	/** Segnalazione alla sede GLS: op anteprima (pagina HTML) o invia. */
+	public static function ajax_gls() {
+		self::ajax_guard();
+		@set_time_limit( 120 ); // phpcs:ignore
+		if ( 'invia' === ( $_REQUEST['op'] ?? '' ) ) {
+			$r = SSFA_Spedizioni::invia_gls();
+			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success();
+		}
+		$m = SSFA_Spedizioni::email_gls( SSFA_Spedizioni::dati()['pacchi'] );
+		$s = ssfa_settings();
+		header( 'Content-Type: text/html; charset=utf-8' );
+		echo '<!doctype html><meta charset="utf-8"><title>Anteprima email GLS</title><body style="margin:20px;background:#fff">'; // phpcs:ignore
+		echo $m ? '<p style="font:13px sans-serif;color:#475467">A: ' . esc_html( $s['gls_email'] ) . ( $s['gls_email_cc'] ? ' · Cc: ' . esc_html( $s['gls_email_cc'] ) : '' ) . '<br>Oggetto: <b>' . esc_html( $m['oggetto'] ) . '</b></p><hr>' . $m['html'] : 'Niente da segnalare.'; // phpcs:ignore
+		exit;
 	}
 
 	/** Aggiorna ora le spedizioni: op avvia (legge gli ordini) poi passo finché la coda non è vuota. */

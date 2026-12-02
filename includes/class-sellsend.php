@@ -137,9 +137,21 @@ class SSFA_Sellsend {
 			return '';
 		};
 		$tel = preg_replace( '/[^\d+]/', '', $valore( 'Tel' ) );
+		// Date di lavorazione: "Transmitted 23/11/26 15:34:57" = distinta trasmessa a GLS (pacco affidato).
+		$data = function ( $etichetta ) use ( $l ) {
+			foreach ( $l as $i => $x ) {
+				$riga = preg_match( '/^' . $etichetta . '\b\s*(.*)$/i', $x, $v ) ? ( '' !== trim( $v[1] ) ? $v[1] : ( $l[ $i + 1 ] ?? '' ) ) : '';
+				if ( preg_match( '/(\d\d)\/(\d\d)\/(\d\d)\s+(\d\d:\d\d)/', $riga, $d ) ) {
+					return "20$d[3]-$d[2]-$d[1] $d[4]";
+				}
+			}
+			return '';
+		};
 		return array(
-			'tel'  => strlen( preg_replace( '/\D/', '', $tel ) ) >= 8 ? $tel : '',
-			'nome' => $valore( 'Utente' ),
+			'tel'       => strlen( preg_replace( '/\D/', '', $tel ) ) >= 8 ? $tel : '',
+			'nome'      => $valore( 'Utente' ),
+			'creata'    => $data( 'Label Created' ),
+			'trasmessa' => $data( 'Transmitted' ),
 		);
 	}
 }
