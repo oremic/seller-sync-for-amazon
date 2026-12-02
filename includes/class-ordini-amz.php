@@ -483,9 +483,14 @@ class SSFA_Ordini_Amz {
 				continue;
 			}
 			$az   = (string) $o->get_meta( '_ssfa_amazon_id' );
-			$prod = array();
+			$prod      = array();
+			$skus_riga = array();
 			foreach ( $o->get_items() as $it ) {
-				$prod[] = $it->get_quantity() . '× ' . ( $it->get_meta( 'SKU Amazon' ) ? $it->get_meta( 'SKU Amazon' ) : $it->get_name() );
+				$s_amz = (string) $it->get_meta( 'SKU Amazon' );
+				$prod[] = $it->get_quantity() . '× ' . ( $s_amz ? $s_amz : $it->get_name() );
+				if ( $s_amz ) {
+					$skus_riga[] = $s_amz;
+				}
 			}
 			$tr    = (string) $o->get_meta( '_ssfa_tracking' );
 			$fba   = 'FBA' === $o->get_meta( '_ssfa_logistica' );
@@ -498,7 +503,7 @@ class SSFA_Ordini_Amz {
 				esc_html( $az ),
 				esc_url( $o->get_edit_order_url() ),
 				esc_html( implode( ', ', $prod ) ),
-				esc_html( $eur( $o->get_total() ) ),
+				esc_html( $eur( $o->get_total() ) ) . ( $skus_riga ? sprintf( ' <a href="#" class="ssfa-prezzo-apri ssfa-matita" data-sku="%s" title="Cambia il prezzo di vendita su Amazon">✏️</a>', esc_attr( implode( ',', array_unique( $skus_riga ) ) ) ) : '' ), // phpcs:ignore
 				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ) . ( '' !== (string) $o->get_meta( '_ssfa_comm_vendita' ) ? '<br><small style="color:#646970;white-space:nowrap">vend. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_vendita' ), 2 ) ) . ( (float) $o->get_meta( '_ssfa_comm_logistica' ) ? ' · log. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_logistica' ), 2 ) ) : '' ) . '</small>' : '' ), // phpcs:ignore
 				'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
 				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? sprintf( '<a href="#" class="ssfa-costo-apri" data-sku="%s" title="Manca il costo di acquisto: clicca per inserirlo">costo?</a>', esc_attr( implode( ',', array_unique( $ut['mancanti'][ $id ] ?? array() ) ) ) ) : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' . sprintf( ' <a href="#" class="ssfa-costo-apri ssfa-matita" data-sku="%s" title="Modifica il costo di acquisto">✏️</a>', esc_attr( str_replace( ', ', ',', $info[ $id ]['prodotti'] ) ) ) ), // phpcs:ignore
@@ -511,6 +516,7 @@ class SSFA_Ordini_Amz {
 			);
 		}
 		echo '</tbody></table>';
+		self::finestra_prezzo();
 		echo '<script>jQuery(function($){$(document).on("click",".ssfa-menu-apri",function(e){e.preventDefault();e.stopPropagation();var $m=$(this).next(".ssfa-menu");$(".ssfa-menu").not($m).hide();$m.toggle();});$(document).on("click",function(){$(".ssfa-menu").hide();});$(document).on("click",".ssfa-copia",function(){var $b=$(this);if(navigator.clipboard){navigator.clipboard.writeText($b.data("testo")).then(function(){$b.text("✅ Copiato: incolla nella chat");});}});});</script>';
 		if ( $pagine > 1 ) {
 			echo '<div class="ssfa-pagine">';
@@ -639,6 +645,71 @@ class SSFA_Ordini_Amz {
 			if (r && r.success && /^manca/.test(r.data)) { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text(r.data); return; }
 			location.reload();
 		}).fail(function () { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text('Errore di rete'); });
+	});
+})(jQuery);
+</script>
+		<?php
+	}
+
+	/**
+	 * Finestra "prezzo di vendita su Amazon" di uno SKU: prezzo attuale, nuovo prezzo (IVA incl.) o margine %,
+	 * calcolo con le commissioni Amazon e invio. Usa gli stessi calcoli di Amazon Sync → Controlli.
+	 */
+	private static function finestra_prezzo() {
+		$prezzi = array();
+		foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+			$prezzi[ $sku ] = array( (float) $l['price'], mb_strimwidth( (string) $l['title'], 0, 90, '…' ) );
+		}
+		?>
+<div id="ssfa-pz" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100000;align-items:center;justify-content:center">
+	<div style="background:#fff;border-radius:8px;width:min(520px,94vw);padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.3)">
+		<h2 style="margin:0 0 4px">Prezzo di vendita su Amazon</h2>
+		<p id="ssfa-pz-scegli" style="display:none;margin:6px 0">Prodotto dell'ordine: <select id="ssfa-pz-sel"></select></p>
+		<p style="margin:4px 0"><code id="ssfa-pz-sku"></code> <span id="ssfa-pz-tit" class="ssfa-sotto"></span></p>
+		<p style="font-size:15px;margin:10px 0">Prezzo attuale: <strong id="ssfa-pz-ora">—</strong> <small>(IVA incl.)</small></p>
+		<p style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">Nuovo prezzo <input id="ssfa-pz-in" type="text" inputmode="decimal" placeholder="€ IVA incl. o 45%" style="width:150px"> <button type="button" class="button" id="ssfa-pz-calc">Calcola</button></p>
+		<p class="ssfa-sotto" style="margin:0 0 8px">Scrivi il prezzo <strong>IVA inclusa</strong> (es. 39,90) oppure il margine che vuoi (es. 45%). Il calcolo usa le commissioni vere di Amazon e il costo di acquisto.</p>
+		<div id="ssfa-pz-es" style="min-height:22px;font-size:14px"></div>
+		<p style="display:flex;gap:8px;justify-content:flex-end;margin:12px 0 0"><button type="button" class="button" id="ssfa-pz-chiudi">Chiudi</button><button type="button" class="button button-primary" id="ssfa-pz-invia" disabled>Invia ad Amazon</button></p>
+	</div>
+</div>
+<script>
+(function ($) {
+	var P = <?php echo wp_json_encode( $prezzi ); ?>, nonce = <?php echo wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ); ?>, sku = '', nuovo = null;
+	var eur = function (v) { return Number(v).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'; };
+	function mostra(s) {
+		sku = s; nuovo = null;
+		$('#ssfa-pz-sku').text(s); $('#ssfa-pz-tit').text(P[s] ? P[s][1] : '(SKU non trovato tra le offerte Amazon)');
+		$('#ssfa-pz-ora').text(P[s] && P[s][0] ? eur(P[s][0]) : '—');
+		$('#ssfa-pz-in').val(''); $('#ssfa-pz-es').text(''); $('#ssfa-pz-invia').prop('disabled', true);
+	}
+	$(document).on('click', '.ssfa-prezzo-apri', function (e) {
+		e.preventDefault();
+		var lista = String($(this).data('sku')).split(',').filter(Boolean);
+		$('#ssfa-pz-sel').html($.map(lista, function (s) { return $('<option>').val(s).text(s)[0].outerHTML; }).join(''));
+		$('#ssfa-pz-scegli').toggle(lista.length > 1);
+		mostra(lista[0]); $('#ssfa-pz').css('display', 'flex'); $('#ssfa-pz-in').focus();
+	});
+	$('#ssfa-pz-sel').on('change', function () { mostra(this.value); });
+	$('#ssfa-pz-chiudi').on('click', function () { $('#ssfa-pz').hide(); });
+	$('#ssfa-pz').on('click', function (e) { if (e.target === this) { $(this).hide(); } });
+	$('#ssfa-pz-in').on('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('#ssfa-pz-calc').click(); } });
+	$('#ssfa-pz-calc').on('click', function () {
+		var v = $('#ssfa-pz-in').val(); if (!v) { $('#ssfa-pz-es').text('Scrivi un prezzo o un margine %.'); return; }
+		$('#ssfa-pz-es').text('Calcolo con le commissioni di Amazon…'); $('#ssfa-pz-invia').prop('disabled', true);
+		$.post(ajaxurl, { action: 'ssfa_prezzo', _ajax_nonce: nonce, sku: sku, op: 'calcola', canale: 'amazon', richiesta: v }, function (r) {
+			if (!(r && r.success)) { $('#ssfa-pz-es').text('❌ ' + (r && r.data ? r.data : 'errore')); return; }
+			nuovo = r.data.prezzo; $('#ssfa-pz-es').html('').text(r.data.msg); $('#ssfa-pz-invia').prop('disabled', false).text('Invia ad Amazon: ' + eur(nuovo));
+		}).fail(function () { $('#ssfa-pz-es').text('❌ errore di rete'); });
+	});
+	$('#ssfa-pz-invia').on('click', function () {
+		if (nuovo === null || !confirm('Mettere su Amazon il prezzo ' + eur(nuovo) + ' per ' + sku + '?')) { return; }
+		var $b = $(this).prop('disabled', true).text('Invio ad Amazon…');
+		$.post(ajaxurl, { action: 'ssfa_prezzo', _ajax_nonce: nonce, sku: sku, op: 'applica', canale: 'amazon', prezzo: nuovo }, function (r) {
+			if (!(r && r.success)) { $b.prop('disabled', false).text('Invia ad Amazon'); $('#ssfa-pz-es').text('❌ ' + (r && r.data ? r.data : 'errore')); return; }
+			if (P[sku]) { P[sku][0] = nuovo; } $('#ssfa-pz-ora').text(eur(nuovo));
+			$('#ssfa-pz-es').text('✅ ' + r.data.msg); $b.text('Inviato');
+		}).fail(function () { $b.prop('disabled', false).text('Invia ad Amazon'); $('#ssfa-pz-es').text('❌ errore di rete'); });
 	});
 })(jQuery);
 </script>
