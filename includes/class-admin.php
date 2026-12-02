@@ -211,7 +211,7 @@ class SSFA_Admin {
 		echo $nav; // phpcs:ignore
 		// Riga appena modificata: spazio per la barra in alto ed evidenziazione.
 		echo '<style>.widefat tr[id]{scroll-margin-top:80px}.widefat tr:target td{background:#fff3b0;transition:background 2s}</style>';
-		echo '<table class="widefat striped"><thead><tr><th>SKU Amazon</th><th>Prodotto Amazon</th><th>Prezzo Amazon</th><th>Prodotto sito</th><th>Prezzo sito</th><th>Comanda</th><th>Cosa succederà</th><th>Azioni</th></tr></thead><tbody>';
+		echo '<table class="widefat striped"><thead><tr><th>SKU Amazon</th><th>Prodotto Amazon</th><th>Prezzo Amazon <small>(IVA incl.)</small></th><th>Prodotto sito</th><th>Prezzo sito <small>(IVA incl.)</small></th><th>Comanda</th><th>Cosa succederà</th><th>Azioni</th></tr></thead><tbody>';
 		foreach ( $plan as $sku => $r ) {
 			$l = $r['listing'];
 			printf( '<tr id="%s">', esc_attr( self::row_id( $sku ) ) );
@@ -416,7 +416,7 @@ class SSFA_Admin {
 		printf( '<form method="get" style="margin:8px 0"><input type="hidden" name="page" value="%s"><input type="hidden" name="tab" value="solo-sito">%s<button class="button">Applica</button></form>', esc_attr( self::SLUG ), self::per_page_select() ); // phpcs:ignore
 		list( $righe, $nav ) = self::paginate( $righe );
 		echo $nav; // phpcs:ignore
-		echo '<table class="widefat striped"><thead><tr><th>Prodotto sito</th><th>SKU sito</th><th>Prezzo</th><th>Disponibilità</th><th></th></tr></thead><tbody>';
+		echo '<table class="widefat striped"><thead><tr><th>Prodotto sito</th><th>SKU sito</th><th>Prezzo <small>(IVA incl.)</small></th><th>Disponibilità</th><th></th></tr></thead><tbody>';
 		foreach ( $righe as $p ) {
 			printf(
 				'<tr><td><a href="%s">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td><a class="button button-small" href="%s">Crea su Amazon</a></td></tr>',
@@ -820,7 +820,7 @@ class SSFA_Admin {
 			$tot = array_sum( array_filter( array_column( $g, 'utile_30' ), fn( $v ) => null !== $v ) );
 			$con = count( array_filter( $g, fn( $r ) => null !== $r['costo'] ) );
 			printf( '<p style="font-size:14px">Prodotti con costo: <strong>%d</strong> di %d. Utile stimato ultimi 30 giorni: <strong style="color:%s">%s</strong></p>', $con, count( $g ), $tot < 0 ? '#b32d2e' : '#007017', esc_html( self::money( $tot ) ) );
-			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo</th><th>Prezzo Amazon</th><th>Commissioni</th><th>Ricavo Amazon</th><th>Utile Amazon</th><th>Margine Amazon %</th><th>Prezzo sito</th><th>Utile sito</th><th>Utile 30 gg</th><th>Prezzo sito a pari guadagno</th><th style="width:220px">Nuovo prezzo Amazon<br><small>prezzo (46,90) o margine (45%)</small></th><th style="width:200px">Nuovo prezzo sito<br><small>prezzo (49,90) o margine (45%)</small></th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" id="ssfa-guadagni"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th style="width:210px">Costo (senza IVA) o composizione</th><th>Sped. + imballo<br><small>senza IVA</small></th><th>Prezzo Amazon<br><small>IVA incl.</small></th><th>Commissioni<br><small>senza IVA</small></th><th>Ricavo Amazon<br><small>senza IVA</small></th><th>Utile Amazon<br><small>senza IVA</small></th><th>Margine Amazon %</th><th>Prezzo sito<br><small>IVA incl.</small></th><th>Utile sito<br><small>senza IVA</small></th><th>Utile 30 gg<br><small>senza IVA</small></th><th>Prezzo sito a pari guadagno<br><small>IVA incl.</small></th><th style="width:220px">Nuovo prezzo Amazon<br><small><b>IVA incl.</b> (46,90) o margine (45%)</small></th><th style="width:200px">Nuovo prezzo sito<br><small><b>IVA incl.</b> (49,90) o margine (45%)</small></th></tr></thead><tbody>';
 			$col = fn( $v ) => null === $v ? '' : ( $v < 0 ? 'color:#b32d2e;font-weight:600' : 'color:#007017' );
 			foreach ( $g as $r ) {
 				$sotto = null !== $r['costo'] && ! is_numeric( str_replace( ',', '.', $r['costo_testo'] ) ) ? '= ' . self::money( $r['costo'] ) : '';
@@ -829,7 +829,7 @@ class SSFA_Admin {
 				}
 				echo '<tr data-sku="' . esc_attr( $r['sku'] ) . '">' . self::celle_id( $r['asin'], $r['sku'], $r['fba'] ); // phpcs:ignore
 				printf(
-					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="8.50 o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td class="ssfa-prezzo"><input type="text" placeholder="46,90 o 45%%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div></td><td class="ssfa-prezzo" data-canale="sito">%s</td></tr>',
+					'<td>%s</td><td><input type="text" class="ssfa-costo" value="%s" placeholder="€ senza IVA o 2x T40X30" style="width:190px"><br><small>%s</small></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td style="%s">%s</td><td style="%s">%s</td><td>%s</td><td class="ssfa-prezzo"><input type="text" placeholder="€ IVA incl. o 45%%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div></td><td class="ssfa-prezzo" data-canale="sito">%s</td></tr>',
 					esc_html( mb_strimwidth( $r['titolo'], 0, 55, '…' ) ),
 					esc_attr( $r['costo_testo'] ),
 					$sotto, // phpcs:ignore
@@ -847,7 +847,7 @@ class SSFA_Admin {
 					esc_attr( $col( $r['utile_30'] ) ),
 					esc_html( null === $r['utile_30'] ? '—' : self::money( $r['utile_30'] ) ),
 					esc_html( self::money( $r['pari'] ) ),
-					null === $r['prezzo_sito'] && ! wc_get_product_id_by_sku( $r['sku'] ) ? '—' : '<input type="text" placeholder="49,90 o 45%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div>' // phpcs:ignore
+					null === $r['prezzo_sito'] && ! wc_get_product_id_by_sku( $r['sku'] ) ? '—' : '<input type="text" placeholder="€ IVA incl. o 45%" style="width:90px"> <button type="button" class="button button-small" data-op="calcola">Calcola</button><div class="ssfa-esito" style="font-size:12px;margin-top:4px"></div>' // phpcs:ignore
 				);
 			}
 			echo '</tbody></table><p class="description">Dopo aver scritto i costi, ricarica la pagina per vedere utili e totale aggiornati.</p>';
@@ -866,7 +866,7 @@ class SSFA_Admin {
 		}
 		foreach ( $art + array( '' => array( 'nome' => '', 'costo' => null ) ) as $cod => $a ) {
 			printf(
-				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:140px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" value="%s" style="width:100px" placeholder="€"></td><td>%s</td></tr>',
+				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:140px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" value="%s" style="width:100px" placeholder="€ senza IVA"></td><td>%s</td></tr>',
 				esc_attr( $cod ),
 				esc_attr( $a['nome'] ),
 				esc_attr( null === $a['costo'] ? '' : $a['costo'] ),
@@ -893,7 +893,7 @@ class SSFA_Admin {
 			$titoli = array_column( get_option( 'ssfa_listings', array() ), 'title', 'asin' );
 			$cont   = array_count_values( array_column( $off, 'bb' ) );
 			printf( '<p>Buy Box tua su <strong>%d</strong> prodotti, di altri su <strong>%d</strong>, assente su <strong>%d</strong> (di solito prezzo troppo alto o offerta poco competitiva).</p>', $cont['tua'] ?? 0, $cont['altro'] ?? 0, $cont['nessuna'] ?? 0 );
-			echo '<table class="widefat striped ssfa-ord"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri</th></tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Buy Box</th><th>Altri venditori</th><th>Prezzo più basso degli altri <small>(IVA incl.)</small></th></tr></thead><tbody>';
 			$mon = SSFA_Monitor::monitorati();
 			$ord = array( 'altro', 'nessuna', 'tua' );
 			uksort(

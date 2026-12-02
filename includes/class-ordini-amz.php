@@ -376,7 +376,7 @@ class SSFA_Ordini_Amz {
 		$parti = $sum['_ssfa_comm_vendita'] + $sum['_ssfa_comm_logistica'] > 0
 			? '<div class="cf">vendita <strong>' . esc_html( $eur( $sum['_ssfa_comm_vendita'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_vendita'] ) . ') · logistica FBA <strong>' . esc_html( $eur( $sum['_ssfa_comm_logistica'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_logistica'] ) . ') · altre ' . esc_html( $eur( $sum['_ssfa_comm_altre'] ) ) . '</div><div class="cf">di cui IVA ' . esc_html( $eur( $sum['_ssfa_comm_iva'] ) ) . ( ! empty( ssfa_settings()['iva_comm_detraibile'] ) ? ' (a credito, non conta nell\'utile)' : '' ) . '</div>'
 			: '';
-		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? $pc( $sum['_ssfa_commissioni'] ) . ' del venduto' : '', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
+		echo self::box( 'Commissioni Amazon (IVA incl.)', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? $pc( $sum['_ssfa_commissioni'] ) . ' del venduto' : '', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
 		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
 		$nota = $sum['netto_venduto'] > 0 && $sum['con_utile'] ? 'margine ' . number_format_i18n( $sum['utile'] / $sum['netto_venduto'] * 100, 1 ) . '% · ' : '';
 		$nota .= number_format_i18n( $sum['con_utile'] ) . ' ordini calcolati' . ( $sum['stimati'] ? ' (' . number_format_i18n( $sum['stimati'] ) . ' con commissioni stimate)' : '' ) . ( $sum['senza_costo'] ? ', ' . number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' );
@@ -422,7 +422,7 @@ class SSFA_Ordini_Amz {
 		);
 		$th_utile = $menu(
 			'utile',
-			'Utile',
+			'Utile (senza IVA)',
 			'ut',
 			array(
 				''        => 'Tutti',
@@ -442,7 +442,7 @@ class SSFA_Ordini_Amz {
 				'fba'     => 'FBA' . $n( $cont['fba'] ),
 			)
 		);
-		echo '<table class="widefat striped ssfa-tab"><thead><tr>' . $th( 'data', 'Data' ) . $th( 'ordine', 'Ordine Amazon' ) . $th( 'prodotti', 'Prodotti' ) . $th( 'totale', 'Totale', true ) . $th( 'comm', 'Commissioni', true ) . $th( 'incasso', 'Incasso', true ) . $th_utile . $th_log . $th( 'dest', 'Destinazione' ) . '<th>Tracking</th>' . $th_stato . '</tr></thead><tbody>'; // phpcs:ignore
+		echo '<table class="widefat striped ssfa-tab"><thead><tr>' . $th( 'data', 'Data' ) . $th( 'ordine', 'Ordine Amazon' ) . $th( 'prodotti', 'Prodotti' ) . $th( 'totale', 'Totale (IVA incl.)', true ) . $th( 'comm', 'Commissioni (IVA incl.)', true ) . $th( 'incasso', 'Incasso', true ) . $th_utile . $th_log . $th( 'dest', 'Destinazione' ) . '<th>Tracking</th>' . $th_stato . '</tr></thead><tbody>'; // phpcs:ignore
 		if ( ! $ids ) {
 			echo '<tr><td colspan="11"><em>Nessun ordine con questi filtri.</em></td></tr>';
 		}
@@ -525,17 +525,17 @@ class SSFA_Ordini_Amz {
 		<h2 style="margin:0 0 4px">Costo di acquisto <span id="ssfa-mod-sku" style="font-family:monospace"></span></h2>
 		<p class="ssfa-sotto" style="margin:0 0 10px">Quanto paghi tu questo prodotto, <strong>senza IVA</strong>. Serve per calcolare l'utile vero di ogni vendita. Vale per tutte le vendite di questo SKU, passate e future.</p>
 		<p id="ssfa-mod-scegli" style="display:none">Prodotto dell'ordine: <select id="ssfa-mod-sel"></select></p>
-		<p><label><input type="radio" name="ssfa-mod-tipo" value="unico" checked> <strong>Un importo unico</strong></label> <input id="ssfa-mod-unico" type="text" inputmode="decimal" placeholder="es. 8,50" style="width:100px"> €</p>
+		<p><label><input type="radio" name="ssfa-mod-tipo" value="unico" checked> <strong>Un importo unico</strong></label> <input id="ssfa-mod-unico" type="text" inputmode="decimal" placeholder="es. 8,50" style="width:100px"> € <b>senza IVA</b></p>
 		<p style="margin-bottom:4px"><label><input type="radio" name="ssfa-mod-tipo" value="comp"> <strong>Somma di articoli singoli</strong></label> <small class="ssfa-sotto">per confezioni e kit: es. 2 teglie + 1 accessorio. Il costo si aggiorna da solo se cambi il costo di un articolo.</small></p>
 		<div id="ssfa-mod-comp" style="border:1px solid #dcdcde;border-radius:6px;padding:10px;opacity:.5">
 			<table style="width:100%;border-collapse:collapse"><tbody id="ssfa-mod-righe"></tbody></table>
 			<p style="margin:8px 0 0"><button type="button" class="button button-small" id="ssfa-mod-riga">+ Aggiungi articolo</button></p>
 			<details style="margin-top:10px"><summary style="cursor:pointer">L'articolo non c'è? Crealo</summary>
-				<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0"><input id="ssfa-mod-ncod" placeholder="Codice (es. T40X30)" style="width:140px"><input id="ssfa-mod-nnome" placeholder="Descrizione" style="flex:1;min-width:160px"><input id="ssfa-mod-ncosto" placeholder="Costo €" inputmode="decimal" style="width:90px"><button type="button" class="button" id="ssfa-mod-nuovo">Crea</button></p>
+				<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0"><input id="ssfa-mod-ncod" placeholder="Codice (es. T40X30)" style="width:140px"><input id="ssfa-mod-nnome" placeholder="Descrizione" style="flex:1;min-width:160px"><input id="ssfa-mod-ncosto" placeholder="Costo € senza IVA" inputmode="decimal" style="width:130px"><button type="button" class="button" id="ssfa-mod-nuovo">Crea</button></p>
 			</details>
 		</div>
-		<p style="font-size:16px;margin:14px 0">Costo totale: <strong id="ssfa-mod-tot">—</strong></p>
-		<p style="border-top:1px solid #dcdcde;padding-top:10px">Spedizione + imballo di questo prodotto <input id="ssfa-mod-sped" type="text" inputmode="decimal" placeholder="<?php echo esc_attr( number_format_i18n( (float) ssfa_settings()['sped_pacco'] + (float) ssfa_settings()['imb_pacco'], 2 ) ); ?>" style="width:80px"> € <small class="ssfa-sotto">solo se diverso dal valore medio (es. articoli grandi o pesanti); vuoto = medio. Per gli ordini spediti da te.</small></p>
+		<p style="font-size:16px;margin:14px 0">Costo totale <small>(senza IVA)</small>: <strong id="ssfa-mod-tot">—</strong></p>
+		<p style="border-top:1px solid #dcdcde;padding-top:10px">Spedizione + imballo di questo prodotto <input id="ssfa-mod-sped" type="text" inputmode="decimal" placeholder="<?php echo esc_attr( number_format_i18n( (float) ssfa_settings()['sped_pacco'] + (float) ssfa_settings()['imb_pacco'], 2 ) ); ?>" style="width:80px"> € <b>senza IVA</b> <small class="ssfa-sotto">solo se diverso dal valore medio (es. articoli grandi o pesanti); vuoto = medio. Per gli ordini spediti da te.</small></p>
 		<p style="display:flex;gap:8px;justify-content:flex-end;margin:0"><span id="ssfa-mod-esito" style="margin-right:auto;color:#b32d2e"></span><button type="button" class="button" id="ssfa-mod-chiudi">Annulla</button><button type="button" class="button button-primary" id="ssfa-mod-salva">Salva e ricalcola</button></p>
 	</div>
 </div>
@@ -649,7 +649,7 @@ class SSFA_Ordini_Amz {
 		echo self::stile(); // phpcs:ignore
 		echo '<p class="ssfa-sotto">Il costo di acquisto di ogni prodotto venduto, <strong>senza IVA</strong>: un importo oppure la somma di articoli singoli (es. 2 teglie + 1 accessorio). Serve per l\'utile in Ordini Amazon e in Controlli. Modificarlo ricalcola tutte le vendite di quel prodotto. In alto i prodotti senza costo, dal più venduto.</p>';
 		printf( '<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="vista" value="costi"><input type="search" name="q" value="%s" placeholder="Cerca SKU o prodotto"><button class="button button-primary">Cerca</button><span style="margin-left:auto">%s</span></form>', esc_attr( self::SLUG ), esc_attr( $q ), esc_html( sprintf( '%d prodotti, %d senza costo', count( $righe ), $senza ) ) );
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>SKU</th><th>Prodotto</th><th class="num">Pezzi venduti</th><th class="num">Ordini</th><th>Costo (composizione)</th><th class="num">Costo unitario</th><th class="num">Spedizione propria</th><th></th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>SKU</th><th>Prodotto</th><th class="num">Pezzi venduti</th><th class="num">Ordini</th><th>Costo (composizione)</th><th class="num">Costo unitario <small>(senza IVA)</small></th><th class="num">Spedizione propria</th><th></th></tr></thead><tbody>';
 		$sped_sku = (array) get_option( 'ssfa_sped_sku', array() );
 		foreach ( $righe as $sku => $r ) {
 			printf(
