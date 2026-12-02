@@ -722,6 +722,9 @@ class SSFA_Ordini_Amz {
 			return array( 'Rimborsato ' . number_format_i18n( $r['rimb'], 2 ) . ' €', 'rosso', 'rimborsato' );
 		}
 		// Stato del corriere: dal controllo degli ultimi giorni, altrimenti quello salvato sull'ordine.
+		if ( 0 === strpos( (string) $r['consegna'], 'non tracciabile' ) ) {
+			return array( 'Spedito (non più tracciabile)', 'grigio', 'spedito' );
+		}
 		if ( 0 === strpos( (string) $r['consegna'], 'non controllato' ) ) {
 			return array( 'Spedito (' . strtok( (string) $r['tracking'], ' ' ) . ', non controllato)', 'grigio', 'spedito' );
 		}

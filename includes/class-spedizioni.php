@@ -546,7 +546,7 @@ class SSFA_Spedizioni {
 			foreach ( $o->get_items() as $it ) {
 				$prodotti[] = $it->get_quantity() . '× ' . $it->get_meta( 'SKU Amazon' );
 			}
-			self::aggiorna(
+			$p = self::aggiorna(
 				array(
 					'canale'   => 'amazon',
 					'ordine'   => (string) $o->get_meta( '_ssfa_amazon_id' ),
@@ -559,6 +559,10 @@ class SSFA_Spedizioni {
 					'entro'    => '',
 				)
 			);
+			// Spedizioni vecchie che il corriere non tiene più: non sono un problema, solo non più tracciabili.
+			if ( $p && 'non trovato' === $p['stato'] && $o->get_date_created() && $o->get_date_created()->getTimestamp() < time() - 60 * DAY_IN_SECONDS ) {
+				update_post_meta( $id, '_ssfa_consegna', 'non tracciabile|' );
+			}
 			usleep( 300000 );
 		}
 		$r['fatti'] = $r['totale'] - count( $r['coda'] );
