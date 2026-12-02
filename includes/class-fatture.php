@@ -177,8 +177,13 @@ class SSFA_Fatture {
 
 	/* ---------- Abbinamento codice fornitore → articolo singolo ---------- */
 
+	/** Righe che non sono merce: spese (imballo, cartone, banca, trasporto…) e righe descrittive a zero. */
 	private static function spesa( $r ) {
-		return '' === $r['cod'] && preg_match( '/spes|trasport|imball|contribut|bollo/i', $r['desc'] );
+		return abs( (float) $r['tot'] ) < 0.005 || preg_match( '/^(spes[ea]|trasport|imball|cartone|contribut|bollo)|spese bancarie|spese di trasporto/i', $r['desc'] );
+	}
+
+	private static function norm( $c ) {
+		return strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $c ) );
 	}
 
 	/** Articolo singolo (codice di Costi) per una riga di fattura, "-" se da ignorare, '' se non abbinato. */
@@ -198,7 +203,13 @@ class SSFA_Fatture {
 		if ( '' !== $a && isset( $art[ $a ] ) ) {
 			return $cache[ $k ] = $a;
 		}
-		return $cache[ $k ] = ( isset( $art[ $k ] ) ? $k : '' );
+		// Stesso codice dell'articolo, ignorando punti, trattini e spazi (es. "FTSM101." = FTSM101).
+		foreach ( array_keys( $art ) as $c ) {
+			if ( '' !== $r['cod'] && self::norm( $c ) === self::norm( $r['cod'] ) ) {
+				return $cache[ $k ] = $c;
+			}
+		}
+		return $cache[ $k ] = '';
 	}
 
 	public static function salva_mappa() {
@@ -210,6 +221,22 @@ class SSFA_Fatture {
 			$v = strtoupper( sanitize_text_field( wp_unslash( $v ) ) );
 			if ( '' === $v ) {
 				continue;
+			}
+			if ( '+' === $v ) {
+				// Nuovo articolo singolo con il codice e la descrizione del fornitore; il costo arriva dalla fattura.
+				$v = strtoupper( preg_replace( '/[^A-Za-z0-9_.\-]/', '', str_replace( '/', '_', $k ) ) );
+				$v = rtrim( $v, '.-_' );
+				if ( '' === $v ) {
+					continue;
+				}
+				if ( ! isset( $art[ $v ] ) ) {
+					$art[ $v ] = array(
+						'nome'  => mb_strimwidth( sanitize_text_field( wp_unslash( $_POST['desc'][ $k ] ?? $k ) ), 0, 60, '' ), // phpcs:ignore
+						'costo' => null,
+					);
+					ksort( $art, SORT_NATURAL );
+					update_option( 'ssfa_articoli', $art, false );
+				}
 			}
 			if ( isset( $art[ $v ] ) || '-' === $v ) {
 				$m[ $k ] = $v; // "-" = da ignorare
@@ -288,13 +315,16 @@ class SSFA_Fatture {
 	 * Per articolo: acquisti (data, q, prezzo), pezzi nel periodo, ultimo prezzo e prezzo diverso precedente,
 	 * media ponderata. Più spese accessorie, spesa per mese e righe non abbinate.
 	 */
-	public static function analisi( $dal ) {
+	public static function analisi( $dal, $piva = '' ) {
 		$per   = array();
 		$non   = array();
 		$spese = 0.0;
 		$pz_p  = 0;
 		$mesi  = array();
 		foreach ( self::tutte() as $f ) {
+			if ( '' !== $piva && $f['piva'] !== $piva ) {
+				continue;
+			}
 			$nel = $f['data'] >= $dal;
 			if ( $nel ) {
 				$mesi[ substr( $f['data'], 0, 7 ) ] = ( $mesi[ substr( $f['data'], 0, 7 ) ] ?? 0 ) + $f['imponibile'];
@@ -426,7 +456,20 @@ class SSFA_Fatture {
 	private static function vista_analisi() {
 		$t     = strtotime( current_time( 'Y-m-01' ) );
 		$dal   = gmdate( 'Y-m-d', strtotime( '-11 month', $t ) ); // stessi 12 mesi del Riordino
-		$a     = self::analisi( $dal );
+		$forn  = array();
+		foreach ( self::tutte() as $f ) {
+			$forn[ $f['piva'] ] = $f['fornitore'];
+		}
+		$piva = isset( $forn[ $_GET['forn'] ?? '' ] ) ? (string) $_GET['forn'] : ''; // phpcs:ignore
+		if ( count( $forn ) > 1 ) {
+			echo '<div class="ssfa-schede">';
+			printf( '<a href="%s" class="%s">Tutti i fornitori</a>', esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ), '' === $piva ? 'attiva' : '' );
+			foreach ( $forn as $pi => $n ) {
+				printf( '<a href="%s" class="%s">%s</a>', esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&forn=' . rawurlencode( $pi ) ) ), $pi === $piva ? 'attiva' : '', esc_html( $n ) );
+			}
+			echo '</div>';
+		}
+		$a     = self::analisi( $dal, $piva );
 		$vend  = SSFA_Ordini_Amz::riordino( 12 )['righe'];
 		$art   = SSFA_Monitor::articoli();
 		$aum   = array_filter( $a['per'], fn( $x ) => $x['prec'] && $x['ult']['pz'] > $x['prec']['pz'] && $x['ult']['data'] >= $dal );
@@ -447,13 +490,13 @@ class SSFA_Fatture {
 		echo '</div>';
 
 		if ( $a['non'] ) {
-			$opz = '<option value="">— scegli —</option><option value="-">ignora</option>';
+			$opz = '<option value="">— scegli —</option><option value="+">➕ nuovo articolo con questo codice</option><option value="-">ignora</option>';
 			foreach ( $art as $c => $v ) {
 				$opz .= '<option value="' . esc_attr( $c ) . '">' . esc_html( $c . ' – ' . $v['nome'] ) . '</option>';
 			}
 			printf( '<form method="post" action="%s" style="background:#fcf9e8;border:1px solid #dba617;padding:10px 14px;margin:0 0 16px"><input type="hidden" name="action" value="ssfa_fatture_mappa">%s<strong>Righe da abbinare a un articolo singolo</strong> (scegli l\'articolo di Costi, oppure «ignora»):<table class="widefat" style="margin-top:8px;max-width:900px"><tbody>', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_fatture', '_wpnonce', true, false ) ); // phpcs:ignore
 			foreach ( $a['non'] as $k => $x ) {
-				printf( '<tr><td><code>%s</code></td><td>%s</td><td class="num">%s pz</td><td><select name="mappa[%s]">%s</select></td></tr>', esc_html( $k ), esc_html( $x['desc'] ), esc_html( number_format_i18n( $x['q'] ) ), esc_attr( $k ), $opz ); // phpcs:ignore
+				printf( '<tr><td><code>%s</code></td><td>%s<input type="hidden" name="desc[%s]" value="%s"></td><td class="num">%s pz</td><td><select name="mappa[%s]">%s</select></td></tr>', esc_html( $k ), esc_html( $x['desc'] ), esc_attr( $k ), esc_attr( $x['desc'] ), esc_html( number_format_i18n( $x['q'] ) ), esc_attr( $k ), $opz ); // phpcs:ignore
 			}
 			echo '</tbody></table><p><button class="button button-primary">Salva abbinamenti</button></p></form>';
 		}
