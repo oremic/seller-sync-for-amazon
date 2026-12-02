@@ -92,6 +92,68 @@ class SSFA_Admin {
 		return null === $v || '' === $v ? '—' : number_format_i18n( (float) $v, 2 ) . ' €';
 	}
 
+	/** Tabella dei costi degli articoli singoli (senza IVA), modificabile; usata nella pagina Costi. */
+	public static function tabella_articoli() {
+		$art = SSFA_Monitor::articoli();
+		$uso = array();
+		foreach ( SSFA_Monitor::costi() as $sku => $tx ) {
+			foreach ( array_keys( SSFA_Monitor::composizione( is_numeric( str_replace( ',', '.', $tx ) ) ? '' : $tx ) ) as $cod ) {
+				$uso[ $cod ] = ( $uso[ $cod ] ?? 0 ) + 1;
+			}
+		}
+		echo '<p class="ssfa-sotto">I pezzi singoli che compri dal fornitore, con il costo <strong>senza IVA</strong>. Scrivi il costo una volta qui: tutti i prodotti che li contengono (singoli, confezioni, kit) si aggiornano. «Proponi composizioni» compila da solo il costo dei prodotti che non ce l\'hanno, leggendo misure e pezzi dal titolo.</p>';
+		echo '<p style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="search" id="ssfa-art-cerca" placeholder="Cerca codice o descrizione" style="width:260px"> <button type="button" class="button" id="ssfa-art-riga">+ Nuovo articolo</button> <button type="button" class="button button-primary" id="ssfa-art-salva">Salva costi</button> <span id="ssfa-art-esito"></span> <button type="button" class="button" id="ssfa-proponi" style="margin-left:auto">Proponi composizioni</button> <span id="ssfa-proponi-esito"></span></p>';
+		echo '<table class="widefat striped" id="ssfa-articoli-tab" style="max-width:900px"><thead><tr><th style="width:170px">Codice</th><th>Descrizione</th><th style="width:150px">Costo € <small>(senza IVA)</small></th><th style="width:100px">Usato in</th></tr></thead><tbody>';
+		foreach ( $art + array( '' => array( 'nome' => '', 'costo' => null ) ) as $cod => $a ) {
+			printf(
+				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:150px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" inputmode="decimal" value="%s" style="width:110px" placeholder="€ senza IVA"></td><td>%s</td></tr>',
+				esc_attr( $cod ),
+				esc_attr( $a['nome'] ),
+				esc_attr( null === $a['costo'] ? '' : $a['costo'] ),
+				$cod && isset( $uso[ $cod ] ) ? (int) $uso[ $cod ] . ( 1 === $uso[ $cod ] ? ' prodotto' : ' prodotti' ) : ''
+			);
+		}
+		echo '</tbody></table>';
+		?>
+<script>
+(function ($) {
+	var nonce = <?php echo wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ); ?>, cambiato = false;
+	$('#ssfa-articoli-tab').on('input', 'input', function () { cambiato = true; $(this).css('background', '#fff8e5'); $('#ssfa-art-esito').text('Modifiche non salvate'); });
+	$('#ssfa-art-cerca').on('input', function () {
+		var q = this.value.toLowerCase();
+		$('#ssfa-articoli-tab tbody tr').each(function () {
+			var t = ($(this).find('.ssfa-art-cod').val() + ' ' + $(this).find('.ssfa-art-nome').val()).toLowerCase();
+			$(this).toggle(!q || t.indexOf(q) > -1 || !$(this).find('.ssfa-art-cod').val());
+		});
+	});
+	$('#ssfa-art-riga').on('click', function () {
+		var $r = $('#ssfa-articoli-tab tbody tr:last').clone();
+		$r.find('input').val('').css('background', ''); $r.find('td:last').text('');
+		$('#ssfa-articoli-tab tbody').append($r); $r.find('.ssfa-art-cod').focus();
+	});
+	$('#ssfa-art-salva').on('click', function () {
+		var righe = $('#ssfa-articoli-tab tbody tr').map(function () {
+			return { codice: $(this).find('.ssfa-art-cod').val(), nome: $(this).find('.ssfa-art-nome').val(), costo: $(this).find('.ssfa-art-costo').val() };
+		}).get();
+		$('#ssfa-art-esito').text('Salvataggio…');
+		$.post(ajaxurl, { action: 'ssfa_articoli', _ajax_nonce: nonce, righe: JSON.stringify(righe) }, function (r) {
+			$('#ssfa-art-esito').text(r && r.success ? r.data + ' Ricarico…' : 'Errore');
+			if (r && r.success) { cambiato = false; location.reload(); }
+		});
+	});
+	$('#ssfa-proponi').on('click', function () {
+		$('#ssfa-proponi-esito').text('…');
+		$.post(ajaxurl, { action: 'ssfa_proponi', _ajax_nonce: nonce }, function (r) {
+			$('#ssfa-proponi-esito').text(r && r.success ? r.data + ' Ricarico…' : 'Errore');
+			if (r && r.success) { location.reload(); }
+		});
+	});
+	$(window).on('beforeunload', function () { if (cambiato) { return 'Costi non salvati'; } });
+})(jQuery);
+</script>
+		<?php
+	}
+
 	/* ---------- Pagina ---------- */
 
 	public static function page() {
@@ -102,6 +164,7 @@ class SSFA_Admin {
 			'spedizioni'   => 'Spedizioni' . ( ( $np = count( SSFA_Spedizioni::gruppi()['problemi'] ) + count( SSFA_Spedizioni::gruppi()['ritardo'] ) ) ? ' (' . $np . ')' : '' ),
 			'aplus'        => 'A+ Amazon',
 			'controlli'    => 'Controlli' . ( ( $na = count( SSFA_Monitor::stato()['avvisi'] ) ) ? ' (' . $na . ')' : '' ),
+			'costi'        => '💶 Costi',
 			'impostazioni' => 'Impostazioni',
 			'registro'     => 'Registro',
 		);
@@ -115,7 +178,7 @@ class SSFA_Admin {
 		echo '<nav class="nav-tab-wrapper">';
 		foreach ( $tabs as $k => $label ) {
 			$attiva = $tab === $k || ( 'crea' === $tab && 'solo-sito' === $k );
-			printf( '<a href="%s" class="nav-tab %s">%s</a>', esc_url( self::url( $k ) ), $attiva ? 'nav-tab-active' : '', esc_html( $label ) );
+			printf( '<a href="%s" class="nav-tab %s">%s</a>', esc_url( 'costi' === $k ? admin_url( 'admin.php?page=ssfa-costi' ) : self::url( $k ) ), $attiva ? 'nav-tab-active' : '', esc_html( $label ) );
 		}
 		echo '</nav>';
 		if ( 'crea' === $tab ) {
@@ -853,27 +916,8 @@ class SSFA_Admin {
 			echo '</tbody></table><p class="description">Dopo aver scritto i costi, ricarica la pagina per vedere utili e totale aggiornati.</p>';
 		}
 
-		// Articoli base con il loro costo.
-		$art = SSFA_Monitor::articoli();
-		echo '<h2 id="ssfa-articoli">Costi articoli (senza IVA)</h2><p class="description">I pezzi singoli che compri dal fornitore. Scrivi il costo una volta qui e tutti i prodotti che li contengono (singoli, confezioni, kit) si aggiornano. «Proponi composizioni» compila da solo la colonna Costo dei prodotti che ancora non ce l\'hanno, leggendo misure e pezzi dal titolo.</p>';
-		echo '<p><button type="button" class="button" id="ssfa-proponi">Proponi composizioni</button> <span id="ssfa-proponi-esito"></span></p>';
-		echo '<table class="widefat striped ssfa-ord" id="ssfa-articoli-tab" style="max-width:760px"><thead><tr><th style="width:160px">Codice</th><th>Descrizione</th><th style="width:130px">Costo senza IVA</th><th style="width:90px">Usato in</th></tr></thead><tbody>';
-		$uso = array();
-		foreach ( SSFA_Monitor::costi() as $sku => $tx ) {
-			foreach ( array_keys( SSFA_Monitor::composizione( is_numeric( str_replace( ',', '.', $tx ) ) ? '' : $tx ) ) as $cod ) {
-				$uso[ $cod ] = ( $uso[ $cod ] ?? 0 ) + 1;
-			}
-		}
-		foreach ( $art + array( '' => array( 'nome' => '', 'costo' => null ) ) as $cod => $a ) {
-			printf(
-				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:140px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" value="%s" style="width:100px" placeholder="€ senza IVA"></td><td>%s</td></tr>',
-				esc_attr( $cod ),
-				esc_attr( $a['nome'] ),
-				esc_attr( null === $a['costo'] ? '' : $a['costo'] ),
-				$cod && isset( $uso[ $cod ] ) ? (int) $uso[ $cod ] . ' prodotti' : ''
-			);
-		}
-		echo '</tbody></table><p><button type="button" class="button" id="ssfa-art-riga">+ Aggiungi riga</button> <button type="button" class="button button-primary" id="ssfa-art-salva">Salva costi articoli</button> <span id="ssfa-art-esito"></span></p>';
+		// I costi degli articoli singoli hanno una pagina dedicata.
+		printf( '<div style="background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;padding:10px 14px;margin:16px 0;font-size:14px">💶 I <strong>costi degli articoli singoli</strong> e dei prodotti (senza IVA) si inseriscono nella pagina dedicata: <a class="button button-primary" style="margin-left:8px" href="%s">Apri Costi</a></div>', esc_url( admin_url( 'admin.php?page=ssfa-costi' ) ) );
 
 		// Buy Box.
 		echo '<h2 id="ssfa-buybox">Buy Box e altri venditori</h2><p class="description">In alto (e nelle email) i prodotti che hai anche sul sito; sotto gli articoli che rivendi solo su Amazon, dove altri venditori sono normali.</p>';

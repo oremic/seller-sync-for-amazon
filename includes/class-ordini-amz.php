@@ -48,6 +48,8 @@ class SSFA_Ordini_Amz {
 
 	public static function menu() {
 		add_menu_page( 'Ordini AMZ', 'Ordini AMZ', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
+		add_submenu_page( self::SLUG, 'Ordini Amazon', 'Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
+		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
 	}
 
 	/* ---------- Dati ---------- */
@@ -212,7 +214,7 @@ class SSFA_Ordini_Amz {
 			return;
 		}
 		if ( 'costi' === ( $_GET['vista'] ?? '' ) ) { // phpcs:ignore
-			self::vista_costi();
+			self::pagina_costi( 'prodotti' );
 			return;
 		}
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- filtri di sola lettura.
@@ -320,7 +322,7 @@ class SSFA_Ordini_Amz {
 		foreach ( $nomi as $k => $n ) {
 			printf( '<a href="%s" class="%s">%s <span>%s</span></a>', $url( array( 'log' => $k, 'pg' => '' ) ), $k === $f['log'] ? 'attiva' : '', esc_html( $n ), esc_html( number_format_i18n( $cont[ $k ] ) ) ); // phpcs:ignore
 		}
-		printf( '<a href="%s" style="margin-left:auto">💶 Costi prodotti</a>', esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&vista=costi' ) ) );
+		printf( '<a href="%s" style="margin-left:auto">💶 Costi</a>', esc_url( admin_url( 'admin.php?page=ssfa-costi' ) ) );
 		echo '</div>';
 		// Periodi rapidi: anno, semestri, trimestri, mesi.
 		$mesi  = array( 'Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic' );
@@ -617,7 +619,36 @@ class SSFA_Ordini_Amz {
 		<?php
 	}
 
-	/** Scheda "Costi prodotti": tutti gli SKU venduti su Amazon con il loro costo, modificabile. */
+	/**
+	 * Pagina dedicata ai costi (senza IVA), raggiungibile da Ordini AMZ e da Amazon Sync:
+	 * scheda "Articoli singoli" (costi del fornitore) e scheda "Costi per prodotto" (SKU venduti).
+	 */
+	public static function pagina_costi( $tab = '' ) {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$tab  = $tab ? $tab : ( 'prodotti' === ( $_GET['tab'] ?? '' ) ? 'prodotti' : 'articoli' ); // phpcs:ignore
+		$base = admin_url( 'admin.php?page=ssfa-costi' );
+		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">💶 Costi</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">Ordini AMZ</a> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli#ssfa-guadagno' ) ) . '">Guadagni (Amazon Sync)</a>';
+		echo self::stile(); // phpcs:ignore
+		echo '<p class="ssfa-sotto" style="font-size:14px">Tutti i costi qui si scrivono <strong>senza IVA</strong>, come nella fattura del fornitore. Servono per l\'utile in Ordini AMZ e in Amazon Sync → Controlli.</p>';
+		printf(
+			'<nav class="nav-tab-wrapper" style="margin-bottom:12px"><a href="%s" class="nav-tab %s">Articoli singoli (%d)</a><a href="%s" class="nav-tab %s">Costi per prodotto</a></nav>',
+			esc_url( $base ),
+			'articoli' === $tab ? 'nav-tab-active' : '',
+			count( SSFA_Monitor::articoli() ),
+			esc_url( $base . '&tab=prodotti' ),
+			'prodotti' === $tab ? 'nav-tab-active' : ''
+		);
+		if ( 'prodotti' === $tab ) {
+			self::vista_costi();
+		} else {
+			SSFA_Admin::tabella_articoli();
+		}
+		echo '</div>';
+	}
+
+	/** Scheda "Costi per prodotto": tutti gli SKU venduti su Amazon con il loro costo, modificabile. */
 	private static function vista_costi() {
 		global $wpdb;
 		$q    = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ); // phpcs:ignore
@@ -645,10 +676,8 @@ class SSFA_Ordini_Amz {
 		}
 		uasort( $righe, fn( $a, $b ) => ( null !== $a['costo'] ) <=> ( null !== $b['costo'] ) ?: $b['pezzi'] <=> $a['pezzi'] );
 		$senza = count( array_filter( $righe, fn( $r ) => null === $r['costo'] ) );
-		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">Costi prodotti</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">← Ordini Amazon</a>';
-		echo self::stile(); // phpcs:ignore
 		echo '<p class="ssfa-sotto">Il costo di acquisto di ogni prodotto venduto, <strong>senza IVA</strong>: un importo oppure la somma di articoli singoli (es. 2 teglie + 1 accessorio). Serve per l\'utile in Ordini Amazon e in Controlli. Modificarlo ricalcola tutte le vendite di quel prodotto. In alto i prodotti senza costo, dal più venduto.</p>';
-		printf( '<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="vista" value="costi"><input type="search" name="q" value="%s" placeholder="Cerca SKU o prodotto"><button class="button button-primary">Cerca</button><span style="margin-left:auto">%s</span></form>', esc_attr( self::SLUG ), esc_attr( $q ), esc_html( sprintf( '%d prodotti, %d senza costo', count( $righe ), $senza ) ) );
+		printf( '<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="tab" value="prodotti"><input type="search" name="q" value="%s" placeholder="Cerca SKU o prodotto"><button class="button button-primary">Cerca</button><span style="margin-left:auto">%s</span></form>', 'ssfa-costi', esc_attr( $q ), esc_html( sprintf( '%d prodotti, %d senza costo', count( $righe ), $senza ) ) );
 		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>SKU</th><th>Prodotto</th><th class="num">Pezzi venduti</th><th class="num">Ordini</th><th>Costo (composizione)</th><th class="num">Costo unitario <small>(senza IVA)</small></th><th class="num">Spedizione propria</th><th></th></tr></thead><tbody>';
 		$sped_sku = (array) get_option( 'ssfa_sped_sku', array() );
 		foreach ( $righe as $sku => $r ) {
@@ -665,7 +694,7 @@ class SSFA_Ordini_Amz {
 				null === $r['costo'] ? 'Inserisci' : 'Modifica'
 			);
 		}
-		echo '</tbody></table></div>';
+		echo '</tbody></table>';
 		self::finestra_costo();
 	}
 

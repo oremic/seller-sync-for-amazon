@@ -165,29 +165,6 @@ jQuery(function ($) {
 	$(document).on('keydown', '.ssfa-qta', function (e) { if (e.key === 'Enter') { e.preventDefault(); salvaQta($(this)); } });
 	$(document).on('input', '.ssfa-qta', function () { $(this).css('background', '#fff8e5').siblings('.ssfa-qta-ok').text('Aggiorna'); });
 
-	/* Articoli base: aggiungi riga, salva tutto, proponi composizioni. */
-	$('#ssfa-art-riga').on('click', function () {
-		var $r = $('#ssfa-articoli-tab tbody tr:last').clone();
-		$r.find('input').val(''); $r.find('td:last').text('');
-		$('#ssfa-articoli-tab tbody').append($r);
-	});
-	$('#ssfa-art-salva').on('click', function () {
-		var righe = $('#ssfa-articoli-tab tbody tr').map(function () {
-			return { codice: $(this).find('.ssfa-art-cod').val(), nome: $(this).find('.ssfa-art-nome').val(), costo: $(this).find('.ssfa-art-costo').val() };
-		}).get();
-		$('#ssfa-art-esito').text('Salvataggio…');
-		$.post(SSFA.ajax, { action: 'ssfa_articoli', _ajax_nonce: SSFA.nonce, righe: JSON.stringify(righe) }, function (r) {
-			$('#ssfa-art-esito').text(r && r.success ? r.data + ' Ricarico…' : 'Errore');
-			if (r && r.success) { location.reload(); }
-		});
-	});
-	$('#ssfa-proponi').on('click', function () {
-		$('#ssfa-proponi-esito').text('…');
-		$.post(SSFA.ajax, { action: 'ssfa_proponi', _ajax_nonce: SSFA.nonce }, function (r) {
-			$('#ssfa-proponi-esito').text(r && r.success ? r.data + ' Ricarico…' : 'Errore');
-			if (r && r.success) { location.reload(); }
-		});
-	});
 
 	/* Nuovo prezzo Amazon: calcola (da prezzo o margine %), poi applica. */
 	$(document).on('click', '.ssfa-prezzo button', function () {
