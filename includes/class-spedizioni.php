@@ -846,23 +846,47 @@ class SSFA_Spedizioni {
 	/** WhatsApp per gli ordini del sito; per Amazon la messaggistica Amazon (le regole Amazon vietano altri canali). */
 	public static function bottone_cliente( $p ) {
 		$testo = self::testo_cliente( $p );
-		if ( 'amazon' === $p['canale'] ) {
-			$url      = 'https://sellercentral.amazon.it/messaging/contact?orderID=' . rawurlencode( $p['ordine'] ) . '&marketplaceID=' . rawurlencode( ssfa_settings()['marketplace_id'] );
-			$chiama   = '';
-			$tel      = preg_replace( '/[^\d+]/', '', (string) ( $p['tel_cli'] ?? '' ) );
-			if ( $tel ) {
-				$chiama = sprintf( '<a class="button button-small" href="tel:%s" title="Amazon consente di telefonare al cliente per un problema di consegna">📞 %s</a> ', esc_attr( $tel ), esc_html( $tel ) );
+		$tel   = preg_replace( '/[^\d+]/', '', (string) ( $p['tel_cli'] ?? '' ) );
+		$out   = self::script_condividi();
+		// Telefono: chiama + copia (Amazon consente di telefonare per un problema di consegna).
+		if ( $tel ) {
+			$out .= sprintf(
+				'<span class="ssfa-azioni"><a class="button button-small" href="tel:%1$s" title="Chiama il cliente">📞 %2$s</a><button type="button" class="button button-small ssfa-cp" data-testo="%2$s" title="Copia il numero">📋</button></span>',
+				esc_attr( $tel ),
+				esc_html( $tel )
+			);
+		}
+		// Messaggio: copia o condividi (da incollare nella messaggistica di Seller Central o in WhatsApp).
+		$out .= sprintf(
+			'<span class="ssfa-azioni"><button type="button" class="button button-small ssfa-cp" data-testo="%1$s" title="Copia il messaggio per il cliente">📋 Copia messaggio</button><button type="button" class="button button-small ssfa-condividi" data-testo="%1$s" data-titolo="%2$s" title="Condividi il messaggio (Note, Mail, Seller Central…)">📤 Condividi</button></span>',
+			esc_attr( $testo ),
+			esc_attr( 'Ordine ' . $p['ordine'] )
+		);
+		if ( 'amazon' !== $p['canale'] ) {
+			$wa = preg_replace( '/\D/', '', $tel );
+			if ( 10 === strlen( $wa ) && '3' === $wa[0] ) {
+				$wa = '39' . $wa;
 			}
-			return $chiama . sprintf( '<a class="button button-small ssfa-copia" href="%s" target="_blank" data-testo="%s" title="Apre la chat Amazon dell\'ordine e copia il messaggio: incollalo con Cmd+V">💬 Messaggio Amazon</a>', esc_url( $url ), esc_attr( $testo ) );
+			$out .= $wa ? sprintf( '<span class="ssfa-azioni"><a class="button button-small" style="background:#25d366;border-color:#1da851;color:#fff" href="https://wa.me/%s?text=%s" target="_blank">WhatsApp</a></span>', esc_attr( $wa ), rawurlencode( $testo ) ) : '';
+		} elseif ( ! $tel ) {
+			$out = '<small style="display:block;color:#8c8f94">nessun telefono</small>' . $out;
 		}
-		$tel = preg_replace( '/\D/', '', (string) ( $p['tel_cli'] ?? '' ) );
-		if ( ! $tel ) {
-			return '<small>nessun telefono</small>';
+		return $out;
+	}
+
+	/** Script (una volta per pagina) dei pulsanti Copia e Condividi. */
+	private static function script_condividi() {
+		static $fatto = false;
+		if ( $fatto ) {
+			return '';
 		}
-		if ( 10 === strlen( $tel ) && '3' === $tel[0] ) {
-			$tel = '39' . $tel;
-		}
-		return sprintf( '<a class="button button-small" style="background:#25d366;border-color:#1da851;color:#fff" href="https://wa.me/%s?text=%s" target="_blank">WhatsApp</a>', esc_attr( $tel ), rawurlencode( $testo ) );
+		$fatto = true;
+		return '<style>.ssfa-azioni{display:flex;gap:4px;margin:2px 0;flex-wrap:wrap}.ssfa-azioni .button{white-space:nowrap}</style><script>jQuery(function($){'
+			. 'function ok($b,t){var v=$b.html();$b.text(t);setTimeout(function(){$b.html(v);},1600);}'
+			. 'function copia(t,$b){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){ok($b,"✅ Copiato");});}else{var a=$("<textarea>").val(t).appendTo("body").select();document.execCommand("copy");a.remove();ok($b,"✅ Copiato");}}'
+			. '$(document).on("click",".ssfa-cp",function(e){e.preventDefault();copia(String($(this).data("testo")),$(this));});'
+			. '$(document).on("click",".ssfa-condividi",function(e){e.preventDefault();var $b=$(this),t=String($b.data("testo"));if(navigator.share){navigator.share({title:String($b.data("titolo")),text:t}).catch(function(){});}else{copia(t,$b);}});'
+			. '});</script>';
 	}
 
 	/** Pulsanti per la segnalazione alla sede GLS: anteprima e invio (email HTML, risposte al tuo indirizzo). */
