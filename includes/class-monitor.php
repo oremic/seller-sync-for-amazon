@@ -736,6 +736,12 @@ class SSFA_Monitor {
 			$ha_imb   = (bool) array_filter( $codici, fn( $c ) => 0 === strpos( $c, 'IMB' ) );
 			$incluso  = $ha_sped && $ha_imb;
 			$sped     = ( $ha_sped ? 0.0 : (float) $s['sped_pacco'] ) + ( $ha_imb ? 0.0 : (float) $s['imb_pacco'] );
+			// Spedizione + imballo propri del prodotto (es. articoli grandi), impostati nella finestra del costo.
+			$propria = ( (array) get_option( 'ssfa_sped_sku', array() ) )[ $sku ] ?? null;
+			if ( is_numeric( $propria ) ) {
+				$sped    = (float) $propria;
+				$incluso = false;
+			}
 			$log_amz  = $fba ? ssfa_invio_fba( $sku, $l['title'] ) : $sped;
 			$log_sito = $sped;
 			$v        = $st['vendite'][ $sku ] ?? array();

@@ -375,7 +375,10 @@ class SSFA_Vendite {
 			if ( array_intersect( $chiavi, $fatte ) ) {
 				continue;
 			}
-			list( $merce, $commissioni ) = self::scomponi( $t );
+			list( $merce, $commissioni, $parti ) = self::scomponi( $t );
+			foreach ( $parti as $voce => $valore ) {
+				$w->update_meta_data( '_ssfa_comm_' . $voce, round( (float) $w->get_meta( '_ssfa_comm_' . $voce ) + $valore, 2 ) );
+			}
 			$w->update_meta_data( '_ssfa_incasso', round( (float) $w->get_meta( '_ssfa_incasso' ) + (float) ( $t['totalAmount']['currencyAmount'] ?? 0 ), 2 ) );
 			$w->update_meta_data( '_ssfa_commissioni', round( (float) $w->get_meta( '_ssfa_commissioni' ) + $commissioni, 2 ) );
 			$fatte = array_values( array_unique( array_merge( $fatte, $chiavi ) ) );
@@ -438,22 +441,49 @@ class SSFA_Vendite {
 		return '';
 	}
 
-	/** Merce (prezzo + IVA + spedizione, con segno) e commissioni Amazon (positive = costo) di una transazione. */
+	/**
+	 * Merce (prezzo + IVA + spedizione, con segno) e commissioni Amazon di una transazione.
+	 * Commissioni (positive = costo) divise in vendita, logistica (FBA e addebiti di spedizione), altre; più la loro IVA.
+	 *
+	 * @return array( merce, totale commissioni, array( vendita, logistica, altre, iva ) )
+	 */
 	private static function scomponi( $t ) {
 		$merce = 0.0;
-		$comm  = 0.0;
+		$parti = array(
+			'vendita'   => 0.0,
+			'logistica' => 0.0,
+			'altre'     => 0.0,
+			'iva'       => 0.0,
+		);
 		foreach ( (array) ( $t['items'] ?? array() ) as $it ) {
 			foreach ( (array) ( $it['breakdowns'] ?? array() ) as $b ) {
 				$tipo = $b['breakdownType'] ?? '';
 				$v    = (float) ( $b['breakdownAmount']['currencyAmount'] ?? 0 );
 				if ( in_array( $tipo, array( 'ProductCharges', 'Tax', 'ShippingCharges', 'Shipping', 'ShippingTax', 'GiftWrap' ), true ) ) {
 					$merce += $v;
-				} elseif ( preg_match( '/Fee|Commission/i', $tipo ) ) {
-					$comm -= $v;
+					continue;
+				}
+				if ( ! preg_match( '/Fee|Commission/i', $tipo ) ) {
+					continue;
+				}
+				// Secondo livello: Commission, FBAPerUnitFulfillmentFee, ShippingChargeback, DigitalServicesFee…
+				$figli = (array) ( $b['breakdowns'] ?? array() );
+				if ( ! $figli ) {
+					$figli = array( $b );
+				}
+				foreach ( $figli as $f ) {
+					$nome = $f['breakdownType'] ?? '';
+					$voce = preg_match( '/Commission/i', $nome ) ? 'vendita' : ( preg_match( '/FBA|Fulfil|Shipping|Pick|Pack|Weight|Storage/i', $nome ) ? 'logistica' : 'altre' );
+					$parti[ $voce ] -= (float) ( $f['breakdownAmount']['currencyAmount'] ?? 0 );
+					foreach ( (array) ( $f['breakdowns'] ?? array() ) as $g ) {
+						if ( 'Tax' === ( $g['breakdownType'] ?? '' ) ) {
+							$parti['iva'] -= (float) ( $g['breakdownAmount']['currencyAmount'] ?? 0 );
+						}
+					}
 				}
 			}
 		}
-		return array( $merce, $comm );
+		return array( $merce, $parti['vendita'] + $parti['logistica'] + $parti['altre'], $parti );
 	}
 
 	/* ---------- Pannello ---------- */

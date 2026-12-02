@@ -82,10 +82,14 @@ class SSFA_Ordini_Amz {
 			'_order_total'      => 0.0,
 			'_ssfa_incasso'     => 0.0,
 			'_ssfa_commissioni' => 0.0,
+			'_ssfa_comm_vendita'   => 0.0,
+			'_ssfa_comm_logistica' => 0.0,
+			'_ssfa_comm_altre'     => 0.0,
+			'_ssfa_comm_iva'       => 0.0,
 		);
 		foreach ( array_chunk( $ids, 1000 ) as $pezzo ) {
 			$in = implode( ',', array_map( 'intval', $pezzo ) );
-			foreach ( $wpdb->get_results( "SELECT meta_key, SUM(meta_value) s FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_order_total','_ssfa_incasso','_ssfa_commissioni') GROUP BY meta_key" ) as $r ) { // phpcs:ignore
+			foreach ( $wpdb->get_results( "SELECT meta_key, SUM(meta_value) s FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_order_total','_ssfa_incasso','_ssfa_commissioni','_ssfa_comm_vendita','_ssfa_comm_logistica','_ssfa_comm_altre','_ssfa_comm_iva') GROUP BY meta_key" ) as $r ) { // phpcs:ignore
 				$out[ $r->meta_key ] += (float) $r->s;
 			}
 		}
@@ -120,10 +124,12 @@ class SSFA_Ordini_Amz {
 		static $costi = array();
 		// Commissioni stimate da Amazon per SKU (dipendono da categoria e prezzo), per gli ordini non ancora pagati.
 		$stime = class_exists( 'SSFA_Monitor' ) ? (array) ( SSFA_Monitor::stato()['commissioni'] ?? array() ) : array();
+		// Spedizione + imballo propri di alcuni prodotti (es. articoli grandi), al posto del valore medio.
+		$sped_sku = (array) get_option( 'ssfa_sped_sku', array() );
 		foreach ( array_chunk( $ids, 1000 ) as $pezzo ) {
 			$in   = implode( ',', array_map( 'intval', $pezzo ) );
 			$meta = array();
-			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_ssfa_incasso','_order_tax','_order_total','_ssfa_logistica')" ) as $r ) { // phpcs:ignore
+			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_ssfa_incasso','_order_tax','_order_total','_ssfa_logistica','_ssfa_comm_iva')" ) as $r ) { // phpcs:ignore
 				$meta[ $r->post_id ][ $r->meta_key ] = $r->meta_value;
 			}
 			$righe = array();
@@ -166,16 +172,27 @@ class SSFA_Ordini_Amz {
 					$out['per_ordine'][ $id ] = null; // né pagamento né stima delle commissioni: utile non calcolabile
 					continue;
 				}
-				// Diretti: corriere + imballo una volta per ordine. FBA: invio al magazzino per ogni pezzo venduto.
+				// Diretti: spedizione + imballo una volta per ordine (la più alta tra quelle dei prodotti, se un prodotto ne ha una sua).
+				// FBA: invio al magazzino per ogni pezzo venduto.
 				$log = (float) $s['sped_pacco'] + (float) $s['imb_pacco'];
 				if ( 'FBA' === ( $m['_ssfa_logistica'] ?? '' ) ) {
 					$log = 0.0;
 					foreach ( $righe[ $id ] ?? array() as $r ) {
 						$log += ssfa_invio_fba( $r[0], $r[2] ) * $r[1];
 					}
+				} else {
+					$propria = array_filter( array_map( fn( $r ) => $sped_sku[ $r[0] ] ?? null, $righe[ $id ] ?? array() ), 'is_numeric' );
+					if ( $propria ) {
+						$log = (float) max( $propria );
+					}
 				}
 				$incasso = $stimato ? (float) ( $m['_order_total'] ?? 0 ) - $comm : (float) $m['_ssfa_incasso'];
-				$utile   = $incasso - (float) ( $m['_order_tax'] ?? 0 ) - $costo - $log;
+				// L'IVA sulle commissioni Amazon è a credito per chi la detrae: non è un costo.
+				$iva_comm = 0.0;
+				if ( ! empty( $s['iva_comm_detraibile'] ) ) {
+					$iva_comm = $stimato ? $comm - $comm / ( 1 + (float) $s['iva_pct'] / 100 ) : (float) ( $m['_ssfa_comm_iva'] ?? 0 );
+				}
+				$utile = $incasso + $iva_comm - (float) ( $m['_order_tax'] ?? 0 ) - $costo - $log;
 				$out['per_ordine'][ $id ] = $utile;
 				if ( $stimato ) {
 					$out['stima'][ $id ] = true;
@@ -355,7 +372,11 @@ class SSFA_Ordini_Amz {
 		echo '<div class="ssfa-kpi">';
 		echo self::box( 'Ordini', number_format_i18n( count( $ids ) ), '', self::confronti( $conf, 'n', $attuale ) ); // phpcs:ignore
 		echo self::box( 'Venduto (IVA incl.)', $eur( $sum['_order_total'] ), '', self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
-		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? number_format_i18n( $sum['_ssfa_commissioni'] / $sum['_order_total'] * 100, 1 ) . '% del venduto' : '', self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
+		$pc    = fn( $v ) => $sum['_order_total'] > 0 ? number_format_i18n( $v / $sum['_order_total'] * 100, 1 ) . '%' : '';
+		$parti = $sum['_ssfa_comm_vendita'] + $sum['_ssfa_comm_logistica'] > 0
+			? '<div class="cf">vendita <strong>' . esc_html( $eur( $sum['_ssfa_comm_vendita'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_vendita'] ) . ') · logistica FBA <strong>' . esc_html( $eur( $sum['_ssfa_comm_logistica'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_logistica'] ) . ') · altre ' . esc_html( $eur( $sum['_ssfa_comm_altre'] ) ) . '</div><div class="cf">di cui IVA ' . esc_html( $eur( $sum['_ssfa_comm_iva'] ) ) . ( ! empty( ssfa_settings()['iva_comm_detraibile'] ) ? ' (a credito, non conta nell\'utile)' : '' ) . '</div>'
+			: '';
+		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? $pc( $sum['_ssfa_commissioni'] ) . ' del venduto' : '', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
 		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
 		$nota = $sum['netto_venduto'] > 0 && $sum['con_utile'] ? 'margine ' . number_format_i18n( $sum['utile'] / $sum['netto_venduto'] * 100, 1 ) . '% · ' : '';
 		$nota .= number_format_i18n( $sum['con_utile'] ) . ' ordini calcolati' . ( $sum['stimati'] ? ' (' . number_format_i18n( $sum['stimati'] ) . ' con commissioni stimate)' : '' ) . ( $sum['senza_costo'] ? ', ' . number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' );
@@ -450,7 +471,7 @@ class SSFA_Ordini_Amz {
 				esc_url( $o->get_edit_order_url() ),
 				esc_html( implode( ', ', $prod ) ),
 				esc_html( $eur( $o->get_total() ) ),
-				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ),
+				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ) . ( '' !== (string) $o->get_meta( '_ssfa_comm_vendita' ) ? '<br><small style="color:#646970;white-space:nowrap">vend. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_vendita' ), 2 ) ) . ( (float) $o->get_meta( '_ssfa_comm_logistica' ) ? ' · log. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_logistica' ), 2 ) ) : '' ) . '</small>' : '' ), // phpcs:ignore
 				'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
 				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? sprintf( '<a href="#" class="ssfa-costo-apri" data-sku="%s" title="Manca il costo di acquisto: clicca per inserirlo">costo?</a>', esc_attr( implode( ',', array_unique( $ut['mancanti'][ $id ] ?? array() ) ) ) ) : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' . sprintf( ' <a href="#" class="ssfa-costo-apri ssfa-matita" data-sku="%s" title="Modifica il costo di acquisto">✏️</a>', esc_attr( str_replace( ', ', ',', $info[ $id ]['prodotti'] ) ) ) ), // phpcs:ignore
 				$fba ? 'arancio' : 'blu',
@@ -496,6 +517,7 @@ class SSFA_Ordini_Amz {
 			'nonce'    => wp_create_nonce( 'ssfa_ajax' ),
 			'articoli' => $art,
 			'costi'    => SSFA_Monitor::costi(),
+			'sped'     => (array) get_option( 'ssfa_sped_sku', array() ),
 		);
 		?>
 <div id="ssfa-mod" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100000;align-items:center;justify-content:center">
@@ -513,6 +535,7 @@ class SSFA_Ordini_Amz {
 			</details>
 		</div>
 		<p style="font-size:16px;margin:14px 0">Costo totale: <strong id="ssfa-mod-tot">—</strong></p>
+		<p style="border-top:1px solid #dcdcde;padding-top:10px">Spedizione + imballo di questo prodotto <input id="ssfa-mod-sped" type="text" inputmode="decimal" placeholder="<?php echo esc_attr( number_format_i18n( (float) ssfa_settings()['sped_pacco'] + (float) ssfa_settings()['imb_pacco'], 2 ) ); ?>" style="width:80px"> € <small class="ssfa-sotto">solo se diverso dal valore medio (es. articoli grandi o pesanti); vuoto = medio. Per gli ordini spediti da te.</small></p>
 		<p style="display:flex;gap:8px;justify-content:flex-end;margin:0"><span id="ssfa-mod-esito" style="margin-right:auto;color:#b32d2e"></span><button type="button" class="button" id="ssfa-mod-chiudi">Annulla</button><button type="button" class="button button-primary" id="ssfa-mod-salva">Salva e ricalcola</button></p>
 	</div>
 </div>
@@ -550,6 +573,7 @@ class SSFA_Ordini_Amz {
 	function carica(s) {
 		sku = s; $('#ssfa-mod-sku').text(s); $('#ssfa-mod-esito').text(''); $('#ssfa-mod-righe').empty(); $('#ssfa-mod-unico').val('');
 		var c = D.costi[s] || '';
+		$('#ssfa-mod-sped').val(D.sped[s] !== undefined ? String(D.sped[s]).replace('.', ',') : '');
 		if (c && num(c) !== null && /^[\d.,\s]+$/.test(c)) { $('input[value="unico"]').prop('checked', true); $('#ssfa-mod-unico').val(c); }
 		else if (c) { $('input[value="comp"]').prop('checked', true); c.split(/\s*[+,;]\s*/).forEach(function (p) { var m = p.match(/^(\d+)\s*[x×*]\s*(.+)$/i); riga(m ? m[2].toUpperCase() : p.toUpperCase(), m ? m[1] : 1); }); }
 		else { $('input[value="unico"]').prop('checked', true); }
@@ -583,7 +607,7 @@ class SSFA_Ordini_Amz {
 		var t = testo();
 		if (!t) { $('#ssfa-mod-esito').text(tipo() === 'unico' ? 'Scrivi il costo.' : 'Scegli almeno un articolo.'); return; }
 		$(this).prop('disabled', true).text('Salvo…');
-		$.post(D.ajax, { action: 'ssfa_costo', _ajax_nonce: D.nonce, sku: sku, costo: t }, function (r) {
+		$.post(D.ajax, { action: 'ssfa_costo', _ajax_nonce: D.nonce, sku: sku, costo: t, sped: $('#ssfa-mod-sped').val() }, function (r) {
 			if (r && r.success && /^manca/.test(r.data)) { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text(r.data); return; }
 			location.reload();
 		}).fail(function () { $('#ssfa-mod-salva').prop('disabled', false).text('Salva e ricalcola'); $('#ssfa-mod-esito').text('Errore di rete'); });
@@ -625,16 +649,18 @@ class SSFA_Ordini_Amz {
 		echo self::stile(); // phpcs:ignore
 		echo '<p class="ssfa-sotto">Il costo di acquisto di ogni prodotto venduto, <strong>senza IVA</strong>: un importo oppure la somma di articoli singoli (es. 2 teglie + 1 accessorio). Serve per l\'utile in Ordini Amazon e in Controlli. Modificarlo ricalcola tutte le vendite di quel prodotto. In alto i prodotti senza costo, dal più venduto.</p>';
 		printf( '<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="%s"><input type="hidden" name="vista" value="costi"><input type="search" name="q" value="%s" placeholder="Cerca SKU o prodotto"><button class="button button-primary">Cerca</button><span style="margin-left:auto">%s</span></form>', esc_attr( self::SLUG ), esc_attr( $q ), esc_html( sprintf( '%d prodotti, %d senza costo', count( $righe ), $senza ) ) );
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>SKU</th><th>Prodotto</th><th class="num">Pezzi venduti</th><th class="num">Ordini</th><th>Costo (composizione)</th><th class="num">Costo unitario</th><th></th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>SKU</th><th>Prodotto</th><th class="num">Pezzi venduti</th><th class="num">Ordini</th><th>Costo (composizione)</th><th class="num">Costo unitario</th><th class="num">Spedizione propria</th><th></th></tr></thead><tbody>';
+		$sped_sku = (array) get_option( 'ssfa_sped_sku', array() );
 		foreach ( $righe as $sku => $r ) {
 			printf(
-				'<tr><td><code>%s</code></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td class="num">%s</td><td><a href="#" class="button button-small ssfa-costo-apri" data-sku="%s">%s</a></td></tr>',
+				'<tr><td><code>%s</code></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td><a href="#" class="button button-small ssfa-costo-apri" data-sku="%s">%s</a></td></tr>',
 				esc_html( $sku ),
 				esc_html( mb_strimwidth( (string) $r['nome'], 0, 70, '…' ) ),
 				esc_html( number_format_i18n( $r['pezzi'] ) ),
 				esc_html( number_format_i18n( $r['ordini'] ) ),
 				$r['testo'] ? esc_html( $r['testo'] ) . ( $r['manca'] ? ' <span style="color:#b32d2e">(manca il costo di: ' . esc_html( implode( ', ', $r['manca'] ) ) . ')</span>' : '' ) : '<span class="ssfa-pill giallo">senza costo</span>', // phpcs:ignore
 				null === $r['costo'] ? '—' : '<strong>' . esc_html( number_format_i18n( $r['costo'], 2 ) . ' €' ) . '</strong>', // phpcs:ignore
+				isset( $sped_sku[ $sku ] ) ? esc_html( number_format_i18n( $sped_sku[ $sku ], 2 ) . ' €' ) : '<span style="color:#8c8f94">media</span>', // phpcs:ignore
 				esc_attr( $sku ),
 				null === $r['costo'] ? 'Inserisci' : 'Modifica'
 			);

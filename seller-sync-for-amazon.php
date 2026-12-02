@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.24.0
+ * Version: 1.25.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.24.0' );
+define( 'SSFA_VERSION', '1.25.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -85,6 +85,7 @@ function ssfa_settings() {
 		'sped_pacco'     => 0,               // costo corriere per pacco spedito da te, senza IVA
 		'imb_pacco'      => 0,               // costo imballaggio per pacco spedito da te, senza IVA
 		'fba_invio'      => 0,
+		'iva_comm_detraibile' => 1,          // 1 = l'IVA sulle commissioni Amazon è a credito (non è un costo)
 		'fba_invio_leggero' => 0,            // invio FBA per pezzo dei prodotti leggeri
 		'fba_leggeri'    => '',              // parole (SKU o titolo) dei prodotti leggeri, separate da virgola
 		'ss_email'       => '',              // accesso a GLS Sell&Send (telefono del destinatario), facoltativo

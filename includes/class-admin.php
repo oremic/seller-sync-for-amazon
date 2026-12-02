@@ -622,6 +622,7 @@ class SSFA_Admin {
 		self::row( 'spedireonline.net (SDA)', sprintf( '<label>Email <input name="so_email" type="email" value="%s" class="regular-text" autocomplete="off"></label> <label>Password <input name="so_password" type="password" value="" placeholder="%s" autocomplete="new-password" style="width:180px"></label> <button type="button" class="button" id="ssfa-so-prova">Salva e prova accesso</button> <span id="ssfa-so-esito"></span><p class="description">Facoltativo, se spedisci SDA tramite il portale spedireonline.net: il plugin entra con il tuo accesso e legge per ogni pacco destinatario, chi ha ritirato, misure rilevate e storico. La password è salvata cifrata; lascia il campo vuoto per non cambiarla, svuota l\'email per togliere l\'accesso. Senza accesso si usa il tracking pubblico di Poste.</p>', esc_attr( $s['so_email'] ), $s['so_password'] ? '•••••••• (salvata)' : '' ) );
 		self::row( 'GLS Italia', sprintf( '<label>Sigla sede <input name="gls_sede" value="%s" maxlength="2" style="width:50px;text-transform:uppercase"></label> <label>Codice cliente <input name="gls_cliente" value="%s" style="width:110px"></label> <br><label>Email della sede: A <input name="gls_email" type="text" value="%s" class="regular-text" placeholder="una o più, separate da virgola"></label> <label>Cc <input name="gls_email_cc" type="text" value="%s" class="regular-text" placeholder="in copia (facoltativo)"></label><p class="description">Per leggere lo stato dei pacchi dal servizio ufficiale GLS Italia (consegna, giacenza, nome di chi ha firmato, telefono della sede). La <strong>sigla sede</strong> sono le 2 lettere con cui iniziano i tuoi numeri di spedizione (es. FW); il <strong>codice cliente</strong> per il tracking te lo dà la tua sede GLS (può essere diverso dal codice di accesso a WebLabeling). Vuoti = tracking pubblico GLS. I pacchi <strong>SDA / Poste</strong> si controllano senza codici.</p>', esc_attr( $s['gls_sede'] ), esc_attr( $s['gls_cliente'] ), esc_attr( $s['gls_email'] ), esc_attr( $s['gls_email_cc'] ) ) );
 		self::row( 'Avviso scorta (giorni)', sprintf( '<input name="alert_days" type="number" min="1" max="120" value="%d" style="width:90px"><p class="description">Avvisa quando, al ritmo di vendita degli ultimi 30 giorni (sito + Amazon), la scorta finisce entro questi giorni.</p>', (int) $s['alert_days'] ) );
+		self::row( 'IVA sulle commissioni Amazon', sprintf( '<label><input type="checkbox" name="iva_comm_detraibile" value="1" %s> È IVA a credito (la detraggo): nell\'utile non è un costo</label><p class="description">Amazon fattura le commissioni con l\'IVA. Per chi ha partita IVA e la detrae, l\'utile la esclude; togli la spunta se per te è un costo.</p>', checked( $s['iva_comm_detraibile'], 1, false ) ) );
 		self::row( 'Costo pagamenti sito (%)', sprintf( '<input name="site_fee_pct" type="number" step="0.1" min="0" max="20" value="%s" style="width:90px"><p class="description">Commissione media di PayPal/Stripe/carte sul sito, per confrontare il guadagno netto con Amazon. Es. 2.</p>', esc_attr( $s['site_fee_pct'] ) ) );
 		self::row( 'Aliquota IVA dei prezzi (%)', sprintf( '<input name="iva_pct" type="number" step="0.1" min="0" max="30" value="%s" style="width:90px"><p class="description">I prezzi di vendita sono IVA inclusa: l\'utile si calcola togliendo l\'IVA, con i costi di acquisto senza IVA.</p>', esc_attr( $s['iva_pct'] ) ) );
 		self::row( 'Spedizione e imballaggio (senza IVA)', sprintf( 'Corriere per pacco <input name="sped_pacco" type="text" value="%s" style="width:70px"> €&nbsp;&nbsp; Imballaggio per pacco <input name="imb_pacco" type="text" value="%s" style="width:70px"> €&nbsp;&nbsp; Invio ai magazzini Amazon (FBA) per pezzo <input name="fba_invio" type="text" value="%s" style="width:70px"> €<p class="description">Valori medi, tolti dall\'utile: corriere + imballaggio per ogni vendita spedita da te (Amazon e sito); per le offerte FBA solo l\'invio al magazzino (spedizione al cliente e imballo li fa Amazon e sono già nelle commissioni). Per un prodotto diverso (es. pacco grande 60x40) aggiungi alla sua composizione un articolo che inizia con <code>SPED</code> o <code>IMB</code> (es. <code>2x T60X40 + 1x SPED-GRANDE</code>): per quel prodotto sostituisce il valore medio.</p>', esc_attr( $s['sped_pacco'] ), esc_attr( $s['imb_pacco'] ), esc_attr( $s['fba_invio'] ) ) );
@@ -1029,6 +1030,7 @@ class SSFA_Admin {
 			'gls_cliente'    => preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['gls_cliente'] ?? '' ) ),
 			'alert_days'     => max( 1, min( 120, (int) ( $_POST['alert_days'] ?? 14 ) ) ),
 			'site_fee_pct'   => max( 0, min( 20, (float) ( $_POST['site_fee_pct'] ?? 0 ) ) ),
+			'iva_comm_detraibile' => empty( $_POST['iva_comm_detraibile'] ) ? 0 : 1,
 			'iva_pct'        => max( 0, min( 30, (float) ( $_POST['iva_pct'] ?? 22 ) ) ),
 			'sped_pacco'     => max( 0, (float) str_replace( ',', '.', $_POST['sped_pacco'] ?? 0 ) ),
 			'imb_pacco'      => max( 0, (float) str_replace( ',', '.', $_POST['imb_pacco'] ?? 0 ) ),
@@ -1330,6 +1332,17 @@ class SSFA_Admin {
 		self::ajax_guard();
 		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
 		SSFA_Monitor::salva_costo( $sku, sanitize_text_field( wp_unslash( $_POST['costo'] ?? '' ) ) );
+		// Spedizione + imballo propri del prodotto (vuoto = valore medio).
+		if ( isset( $_POST['sped'] ) ) {
+			$sp = (array) get_option( 'ssfa_sped_sku', array() );
+			$v  = trim( str_replace( ',', '.', (string) wp_unslash( $_POST['sped'] ) ) );
+			if ( '' === $v || ! is_numeric( $v ) ) {
+				unset( $sp[ $sku ] );
+			} else {
+				$sp[ $sku ] = round( max( 0, (float) $v ), 2 );
+			}
+			update_option( 'ssfa_sped_sku', $sp, false );
+		}
 		list( $c, , $manca ) = SSFA_Monitor::costo_di( $sku );
 		wp_send_json_success( $manca ? 'manca il costo di: ' . implode( ', ', $manca ) : ( null === $c ? '' : '= ' . number_format_i18n( $c, 2 ) . ' €' ) );
 	}
