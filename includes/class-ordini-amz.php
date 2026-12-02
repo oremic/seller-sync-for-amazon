@@ -17,6 +17,7 @@ class SSFA_Ordini_Amz {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ), 60 );
 		add_action( 'init', array( __CLASS__, 'stato_annullato' ) );
 		add_filter( 'wc_order_statuses', array( __CLASS__, 'stati' ) );
+		add_action( 'admin_post_ssfa_riordino_csv', array( __CLASS__, 'csv_riordino' ) );
 		// Un rimborso totale di un ordine Amazon non lo sposta tra i "Rimborsati" del sito.
 		add_filter( 'woocommerce_order_fully_refunded_status', array( __CLASS__, 'rimborsato' ), 10, 2 );
 	}
@@ -50,6 +51,7 @@ class SSFA_Ordini_Amz {
 		add_menu_page( 'Ordini AMZ', 'Ordini AMZ', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
 		add_submenu_page( self::SLUG, 'Ordini Amazon', 'Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
+		add_submenu_page( self::SLUG, 'Riordino', '📦 Riordino', 'manage_woocommerce', 'ssfa-riordino', array( __CLASS__, 'pagina_riordino' ) );
 	}
 
 	/* ---------- Dati ---------- */
@@ -743,6 +745,160 @@ class SSFA_Ordini_Amz {
 			SSFA_Admin::tabella_articoli();
 		}
 		echo '</div>';
+	}
+
+	/**
+	 * Pezzi venduti per mese di ogni articolo singolo (kit e confezioni scomposti con la composizione dei Costi),
+	 * dagli ordini Amazon (FBA e diretti) e del sito. Serve per l'ordine al fornitore.
+	 *
+	 * @return array mesi (Y-m), righe: codice => nome, mesi (Y-m => pezzi), tot, da (SKU => pezzi), senza (true se SKU senza composizione)
+	 */
+	public static function riordino( $n_mesi, $canale = '' ) {
+		global $wpdb;
+		$mesi = array();
+		$t    = strtotime( current_time( 'Y-m-01' ) );
+		for ( $i = $n_mesi - 1; $i >= 0; $i-- ) {
+			$mesi[] = gmdate( 'Y-m', strtotime( "-$i month", $t ) );
+		}
+		$dal  = $mesi[0] . '-01 00:00:00';
+		$oi   = $wpdb->prefix . 'woocommerce_order_items';
+		$im   = $wpdb->prefix . 'woocommerce_order_itemmeta';
+		$sql  = array();
+		if ( 'sito' !== $canale ) {
+			// Ordini Amazon importati (gli annullati hanno lo stato wc-amz-annullato e restano fuori).
+			$sql[] = $wpdb->prepare( "SELECT DATE_FORMAT(p.post_date,'%%Y-%%m') m, s.meta_value sku, SUM(q.meta_value) n, MAX(oi.order_item_name) nome FROM $oi oi JOIN {$wpdb->posts} p ON p.ID = oi.order_id AND p.post_status = 'wc-amazon' AND p.post_date >= %s JOIN $im s ON s.order_item_id = oi.order_item_id AND s.meta_key = 'SKU Amazon' JOIN $im q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' GROUP BY 1, 2", $dal );
+		}
+		if ( 'amazon' !== $canale ) {
+			// Ordini del sito: SKU del prodotto WooCommerce (variazione se c'è).
+			$sql[] = $wpdb->prepare( "SELECT DATE_FORMAT(p.post_date,'%%Y-%%m') m, COALESCE(NULLIF(sv.meta_value,''), sp.meta_value) sku, SUM(q.meta_value) n, MAX(oi.order_item_name) nome FROM $oi oi JOIN {$wpdb->posts} p ON p.ID = oi.order_id AND p.post_type = 'shop_order' AND p.post_status IN ('wc-completed','wc-processing','wc-on-hold') AND p.post_date >= %s LEFT JOIN {$wpdb->postmeta} via ON via.post_id = p.ID AND via.meta_key = '_created_via' JOIN $im q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' JOIN $im pr ON pr.order_item_id = oi.order_item_id AND pr.meta_key = '_product_id' LEFT JOIN $im va ON va.order_item_id = oi.order_item_id AND va.meta_key = '_variation_id' LEFT JOIN {$wpdb->postmeta} sp ON sp.post_id = pr.meta_value AND sp.meta_key = '_sku' LEFT JOIN {$wpdb->postmeta} sv ON sv.post_id = va.meta_value AND sv.meta_key = '_sku' WHERE oi.order_item_type = 'line_item' AND COALESCE(via.meta_value,'') <> 'amazon' GROUP BY 1, 2", $dal );
+		}
+		$art   = SSFA_Monitor::articoli();
+		$righe = array();
+		foreach ( $sql as $q ) {
+			foreach ( $wpdb->get_results( $q ) as $r ) { // phpcs:ignore
+				$sku = (string) $r->sku;
+				list( , $testo ) = SSFA_Monitor::costo_di( $sku );
+				$comp  = ( '' !== $testo && ! is_numeric( str_replace( ',', '.', $testo ) ) ) ? SSFA_Monitor::composizione( $testo ) : array();
+				$senza = ! $comp;
+				if ( $senza ) {
+					$comp = array( '' !== $sku ? $sku : '(senza SKU)' => 1 );
+				}
+				foreach ( $comp as $cod => $qta ) {
+					if ( 0 === strpos( $cod, 'SPED' ) || 0 === strpos( $cod, 'IMB' ) ) {
+						continue; // spedizione e imballo non si ordinano al fornitore delle merci
+					}
+					if ( ! isset( $righe[ $cod ] ) ) {
+						$righe[ $cod ] = array(
+							'nome'  => $senza ? (string) $r->nome : (string) ( $art[ $cod ]['nome'] ?? $cod ),
+							'mesi'  => array_fill_keys( $mesi, 0 ),
+							'tot'   => 0,
+							'da'    => array(),
+							'senza' => $senza,
+						);
+					}
+					$pezzi                        = (int) $r->n * $qta;
+					$righe[ $cod ]['mesi'][ $r->m ] += $pezzi;
+					$righe[ $cod ]['tot']         += $pezzi;
+					$righe[ $cod ]['da'][ $sku ]   = ( $righe[ $cod ]['da'][ $sku ] ?? 0 ) + $pezzi;
+				}
+			}
+		}
+		// Prima gli articoli singoli, poi gli SKU senza composizione; dal più venduto.
+		uasort( $righe, fn( $a, $b ) => $a['senza'] <=> $b['senza'] ?: $b['tot'] <=> $a['tot'] );
+		return array(
+			'mesi'  => $mesi,
+			'righe' => $righe,
+		);
+	}
+
+	/** Pagina "Riordino": pezzi venduti per mese di ogni articolo singolo, con media e file CSV per il fornitore. */
+	public static function pagina_riordino() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$n      = in_array( (int) ( $_GET['mesi'] ?? 6 ), array( 3, 6, 12 ), true ) ? (int) $_GET['mesi'] : 6; // phpcs:ignore
+		$canale = in_array( $_GET['canale'] ?? '', array( 'amazon', 'sito' ), true ) ? $_GET['canale'] : ''; // phpcs:ignore
+		$q      = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ); // phpcs:ignore
+		$d      = self::riordino( $n, $canale );
+		$cur    = end( $d['mesi'] );
+		$chiusi = count( $d['mesi'] ) - 1; // mesi completi (il corrente è in corso)
+		$nomi   = array( '', 'gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic' );
+		$etich  = fn( $m ) => $nomi[ (int) substr( $m, 5 ) ] . ' ' . substr( $m, 2, 2 );
+		$righe  = array_filter( $d['righe'], fn( $r, $c ) => ! $q || false !== stripos( $c . ' ' . $r['nome'], $q ), ARRAY_FILTER_USE_BOTH );
+		$base   = admin_url( 'admin.php?page=ssfa-riordino' );
+		$link   = fn( $agg ) => esc_url( add_query_arg( array_merge( array( 'mesi' => $n, 'canale' => $canale, 'q' => $q ), $agg ), $base ) );
+
+		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">📦 Riordino</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">Ordini AMZ</a> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=ssfa-costi' ) ) . '">Costi</a>';
+		echo self::stile(); // phpcs:ignore
+		echo '<p class="ssfa-sotto" style="font-size:14px">Pezzi venduti ogni mese di ogni <strong>articolo singolo</strong>: kit e confezioni sono scomposti con la composizione scritta in Costi (es. «2x T40X30» conta 2 teglie 40x30). Contano gli ordini Amazon (FBA e spediti da te) e del sito, senza gli annullati. <strong>Media/mese</strong> e <strong>Per ' . esc_html( $n ) . ' mesi</strong> usano solo i mesi completi.</p>';
+		echo '<div class="ssfa-schede">';
+		foreach ( array( 3, 6, 12 ) as $m ) {
+			printf( '<a href="%s" class="%s">Ultimi %d mesi</a>', $link( array( 'mesi' => $m ) ), $m === $n ? 'attiva' : '', $m ); // phpcs:ignore
+		}
+		echo '<span style="width:16px"></span>';
+		foreach ( array( '' => 'Amazon + sito', 'amazon' => 'Solo Amazon', 'sito' => 'Solo sito' ) as $k => $nome ) {
+			printf( '<a href="%s" class="%s">%s</a>', $link( array( 'canale' => $k ) ), $k === $canale ? 'attiva' : '', esc_html( $nome ) ); // phpcs:ignore
+		}
+		echo '</div>';
+		printf(
+			'<form method="get" class="ssfa-barra"><input type="hidden" name="page" value="ssfa-riordino"><input type="hidden" name="mesi" value="%d"><input type="hidden" name="canale" value="%s"><input type="search" name="q" value="%s" placeholder="Cerca codice o articolo (es. T40)"><button class="button button-primary">Cerca</button><a class="button" href="%s" style="margin-left:auto">⬇️ Scarica CSV (Excel)</a></form>',
+			(int) $n,
+			esc_attr( $canale ),
+			esc_attr( $q ),
+			esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'ssfa_riordino_csv', 'mesi' => $n, 'canale' => $canale, 'q' => $q ), admin_url( 'admin-post.php' ) ), 'ssfa_riordino' ) )
+		);
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Codice</th><th>Articolo</th>';
+		foreach ( $d['mesi'] as $m ) {
+			printf( '<th class="num">%s%s</th>', esc_html( $etich( $m ) ), $m === $cur ? '<br><small>in corso</small>' : '' ); // phpcs:ignore
+		}
+		printf( '<th class="num">Totale</th><th class="num">Media/mese</th><th class="num" style="background:#f0f6fc">Per %d mesi</th></tr></thead><tbody>', (int) $n );
+		$separato = false;
+		foreach ( $righe as $cod => $r ) {
+			if ( $r['senza'] && ! $separato ) {
+				$separato = true;
+				printf( '<tr><td colspan="%d" style="background:#fcf9e8"><strong>Prodotti senza composizione</strong> — scrivi in <a href="%s">Costi → Costi per prodotto</a> di quali articoli sono fatti (es. <code>2x T40X30</code>) per contarli sopra.</td></tr>', count( $d['mesi'] ) + 5, esc_url( admin_url( 'admin.php?page=ssfa-costi&tab=prodotti' ) ) );
+			}
+			$chiusi_tot = $r['tot'] - $r['mesi'][ $cur ];
+			$media      = $chiusi ? $chiusi_tot / $chiusi : 0;
+			arsort( $r['da'] );
+			$da = implode( "\n", array_map( fn( $s, $p ) => "$s: $p", array_keys( $r['da'] ), $r['da'] ) );
+			printf( '<tr><td><code title="%s">%s</code></td><td>%s</td>', esc_attr( "Venduti come:\n" . $da ), esc_html( $cod ), esc_html( mb_strimwidth( $r['nome'], 0, 60, '…' ) ) );
+			foreach ( $d['mesi'] as $m ) {
+				printf( '<td class="num"%s>%s</td>', $m === $cur ? ' style="color:#646970"' : '', $r['mesi'][ $m ] ? esc_html( number_format_i18n( $r['mesi'][ $m ] ) ) : '<span style="color:#c3c4c7">0</span>' ); // phpcs:ignore
+			}
+			printf( '<td class="num"><strong>%s</strong></td><td class="num">%s</td><td class="num" style="background:#f0f6fc"><strong>%s</strong></td></tr>', esc_html( number_format_i18n( $r['tot'] ) ), esc_html( number_format_i18n( $media, 1 ) ), esc_html( number_format_i18n( ceil( $media * $n ) ) ) );
+		}
+		if ( ! $righe ) {
+			printf( '<tr><td colspan="%d">Nessuna vendita nel periodo.</td></tr>', count( $d['mesi'] ) + 5 );
+		}
+		echo '</tbody></table><p class="ssfa-sotto">Passa il mouse sul codice per vedere con quali prodotti è stato venduto. «Per ' . esc_html( $n ) . ' mesi» = media mensile × ' . esc_html( $n ) . ': quanti pezzi servono per coprire lo stesso periodo, da confrontare con la merce che hai in magazzino e da Amazon.</p></div>';
+	}
+
+	/** File CSV del riordino (si apre con Excel / Numbers), da mandare o incollare per il fornitore. */
+	public static function csv_riordino() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_riordino' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$n      = in_array( (int) ( $_GET['mesi'] ?? 6 ), array( 3, 6, 12 ), true ) ? (int) $_GET['mesi'] : 6;
+		$canale = in_array( $_GET['canale'] ?? '', array( 'amazon', 'sito' ), true ) ? $_GET['canale'] : '';
+		$q      = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) );
+		$d      = self::riordino( $n, $canale );
+		$cur    = end( $d['mesi'] );
+		$chiusi = count( $d['mesi'] ) - 1;
+		header( 'Content-Type: text/csv; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="riordino-' . current_time( 'Y-m-d' ) . '.csv"' );
+		$f = fopen( 'php://output', 'w' );
+		fwrite( $f, "\xEF\xBB\xBF" ); // BOM: Excel legge gli accenti
+		fputcsv( $f, array_merge( array( 'Codice', 'Articolo' ), array_map( fn( $m ) => $m === $cur ? "$m (in corso)" : $m, $d['mesi'] ), array( 'Totale', 'Media/mese', "Per $n mesi" ) ), ';' );
+		foreach ( $d['righe'] as $cod => $r ) {
+			if ( $q && false === stripos( $cod . ' ' . $r['nome'], $q ) ) {
+				continue;
+			}
+			$media = $chiusi ? ( $r['tot'] - $r['mesi'][ $cur ] ) / $chiusi : 0;
+			fputcsv( $f, array_merge( array( $cod, $r['nome'] . ( $r['senza'] ? ' (senza composizione)' : '' ) ), array_values( $r['mesi'] ), array( $r['tot'], number_format( $media, 1, ',', '' ), ceil( $media * $n ) ) ), ';' );
+		}
+		fclose( $f );
+		exit;
 	}
 
 	/** Scheda "Costi per prodotto": tutti gli SKU venduti su Amazon con il loro costo, modificabile. */
