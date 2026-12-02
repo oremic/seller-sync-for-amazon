@@ -229,13 +229,16 @@ class SSFA_Ordini_Amz {
 		$f['ord'] = in_array( $_GET['ord'] ?? '', array( 'data', 'ordine', 'prodotti', 'totale', 'comm', 'incasso', 'utile', 'log', 'dest', 'stato' ), true ) ? $_GET['ord'] : '';
 		$f['dir'] = 'asc' === ( $_GET['dir'] ?? '' ) ? 'asc' : '';
 		$pg   = max( 1, absint( $_GET['pg'] ?? 1 ) );
-		$per  = preg_match( '/^\d{4}(-(S[12]|T[1-4]|\d\d))?$/', $_GET['per'] ?? '' ) ? $_GET['per'] : '';
+		// Senza periodo scelto si apre sul mese corrente (confrontato con lo stesso tratto del mese prima); "tutto" = nessun limite.
+		$per_get = $_GET['per'] ?? ( empty( $_GET['dal'] ) && empty( $_GET['al'] ) && empty( $_GET['anno'] ) ? current_time( 'Y-m' ) : '' );
+		$tutto   = 'tutto' === $per_get;
+		$per     = preg_match( '/^\d{4}(-(S[12]|T[1-4]|\d\d))?$/', $per_get ) ? $per_get : '';
 		$anno = (int) ( $per ? substr( $per, 0, 4 ) : ( absint( $_GET['anno'] ?? 0 ) ? absint( $_GET['anno'] ) : (int) current_time( 'Y' ) ) );
 		// phpcs:enable
 		if ( $per ) {
 			list( $f['dal'], $f['al'] ) = self::intervallo( $per );
 		}
-		$base = $per ? array_merge( $f, array( 'dal' => '', 'al' => '', 'per' => $per ) ) : $f;
+		$base = $per ? array_merge( $f, array( 'dal' => '', 'al' => '', 'per' => $per ) ) : ( $tutto ? $f + array( 'per' => 'tutto' ) : $f );
 		$url  = fn( $agg ) => esc_url( add_query_arg( array_filter( array_merge( array( 'page' => self::SLUG ), $base, $agg ), 'strlen' ), admin_url( 'admin.php' ) ) );
 		$ids  = self::ids( $f );
 		// Filtri di colonna (utile, stato) e ordinamento su tutti gli ordini, non solo sulla pagina.
@@ -343,7 +346,7 @@ class SSFA_Ordini_Amz {
 			echo $chip( sprintf( '%d-%02d', $anno, $i + 1 ), $m ); // phpcs:ignore
 		}
 		if ( $per || $f['dal'] || $f['al'] ) {
-			printf( '<a href="%s" class="tutto">Tutto il periodo</a>', $url( array( 'per' => '', 'dal' => '', 'al' => '', 'pg' => '' ) ) ); // phpcs:ignore
+			printf( '<a href="%s" class="tutto">Tutto il periodo</a>', $url( array( 'per' => 'tutto', 'dal' => '', 'al' => '', 'pg' => '' ) ) ); // phpcs:ignore
 		}
 		echo '</div>';
 		printf(
@@ -364,11 +367,19 @@ class SSFA_Ordini_Amz {
 		$conf = array();
 		if ( $f['dal'] && $f['al'] ) {
 			list( $pd, $pa, $pnome ) = self::precedente( $per, $f['dal'], $f['al'] );
-			$conf[]                  = array( $pnome, self::somme_n( array_merge( $f, array( 'dal' => $pd, 'al' => $pa ) ) ) );
-			if ( 'anno prima' !== $pnome ) {
-				$conf[] = array( 'anno prima', self::somme_n( array_merge( $f, array( 'dal' => self::anno_prima( $f['dal'] ), 'al' => self::anno_prima( $f['al'] ) ) ) ) );
+			// Periodo in corso (es. il mese attuale): si confronta con lo stesso numero di giorni del periodo prima.
+			$oggi     = current_time( 'Y-m-d' );
+			$in_corso = $f['dal'] <= $oggi && $f['al'] > $oggi;
+			$fino     = $in_corso ? $oggi : $f['al'];
+			if ( $in_corso ) {
+				$pa     = min( $pa, gmdate( 'Y-m-d', strtotime( $pd ) + ( strtotime( $oggi ) - strtotime( $f['dal'] ) ) ) );
+				$pnome .= ' (stessi giorni)';
 			}
-			printf( '<p class="ssfa-sotto" style="margin:0 0 8px">Periodo: <strong>%s – %s</strong></p>', esc_html( mysql2date( 'd/m/Y', $f['dal'] ) ), esc_html( mysql2date( 'd/m/Y', $f['al'] ) ) );
+			$conf[] = array( $pnome, self::somme_n( array_merge( $f, array( 'dal' => $pd, 'al' => $pa ) ) ) );
+			if ( 0 !== strpos( $pnome, 'anno prima' ) ) {
+				$conf[] = array( 'anno prima', self::somme_n( array_merge( $f, array( 'dal' => self::anno_prima( $f['dal'] ), 'al' => self::anno_prima( $fino ) ) ) ) );
+			}
+			printf( '<p class="ssfa-sotto" style="margin:0 0 8px">Periodo: <strong>%s – %s</strong>%s</p>', esc_html( mysql2date( 'd/m/Y', $f['dal'] ) ), esc_html( mysql2date( 'd/m/Y', $fino ) ), $in_corso ? esc_html( sprintf( ' (in corso) · confronto con %s – %s', mysql2date( 'd/m/Y', $pd ), mysql2date( 'd/m/Y', $pa ) ) ) : '' );
 		}
 		$attuale = array( 'n' => count( $ids ) ) + $sum;
 		echo '<div class="ssfa-kpi">';
