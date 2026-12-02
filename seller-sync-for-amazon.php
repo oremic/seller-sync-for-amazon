@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.27.0
+ * Version: 1.28.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.27.0' );
+define( 'SSFA_VERSION', '1.28.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -35,6 +35,7 @@ require_once SSFA_DIR . 'includes/class-spedireonline.php';
 require_once SSFA_DIR . 'includes/class-sellsend.php';
 require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-ordini-amz.php';
+require_once SSFA_DIR . 'includes/class-fatture.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
 
 /**
@@ -92,6 +93,7 @@ function ssfa_settings() {
 		'ss_password'    => '',              // cifrata
 		'so_email'       => '',              // accesso al portale spedireonline.net (SDA), facoltativo
 		'so_password'    => '',              // cifrata
+		'so_token'       => '',              // token API spedireonline (BSSI-TokenKey), cifrato: tracking SDA senza login
 		'gls_sede'       => '',              // sigla della sede GLS (2 caratteri, es. FW)
 		'gls_cliente'    => '',
 		'gls_nome'       => '',              // nome sul contratto GLS (firma delle segnalazioni alla sede)
@@ -161,6 +163,7 @@ SSFA_Stock::init();
 SSFA_Spedizioni::init();
 SSFA_Vendite::init();
 SSFA_Ordini_Amz::init();
+SSFA_Fatture::init();
 
 add_action(
 	'plugins_loaded',

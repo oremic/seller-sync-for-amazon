@@ -52,6 +52,7 @@ class SSFA_Ordini_Amz {
 		add_submenu_page( self::SLUG, 'Ordini Amazon', 'Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
 		add_submenu_page( self::SLUG, 'Riordino', '📦 Riordino', 'manage_woocommerce', 'ssfa-riordino', array( __CLASS__, 'pagina_riordino' ) );
+		add_submenu_page( self::SLUG, 'Fatture acquisto', '🧾 Fatture acquisto', 'manage_woocommerce', 'ssfa-fatture', array( 'SSFA_Fatture', 'pagina' ) );
 	}
 
 	/* ---------- Dati ---------- */
@@ -828,7 +829,7 @@ class SSFA_Ordini_Amz {
 		$base   = admin_url( 'admin.php?page=ssfa-riordino' );
 		$link   = fn( $agg ) => esc_url( add_query_arg( array_merge( array( 'mesi' => $n, 'canale' => $canale, 'q' => $q ), $agg ), $base ) );
 
-		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">📦 Riordino</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">Ordini AMZ</a> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=ssfa-costi' ) ) . '">Costi</a>';
+		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">📦 Riordino</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ) . '">Ordini AMZ</a> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=ssfa-costi' ) ) . '">Costi</a> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=ssfa-fatture' ) ) . '">Fatture acquisto</a>';
 		echo self::stile(); // phpcs:ignore
 		echo '<p class="ssfa-sotto" style="font-size:14px">Pezzi venduti ogni mese di ogni <strong>articolo singolo</strong>: kit e confezioni sono scomposti con la composizione scritta in Costi (es. «2x T40X30» conta 2 teglie 40x30). Contano gli ordini Amazon (FBA e spediti da te) e del sito, senza gli annullati. <strong>Media/mese</strong> e <strong>Per ' . esc_html( $n ) . ' mesi</strong> usano solo i mesi completi.</p>';
 		echo '<div class="ssfa-schede">';

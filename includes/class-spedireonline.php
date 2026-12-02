@@ -2,7 +2,8 @@
 /**
  * Lettura delle spedizioni dal portale spedireonline.net (Business Service Srl / Kipoint),
  * con l'accesso del venditore: destinatario, chi ha ritirato, misure rilevate e storico completo.
- * Provvisorio finché il portale non offre un'API.
+ * Con il token API (BSSI-TokenKey) il tracking si legge dalle API ufficiali, 50 pacchi per chiamata;
+ * il login al portale resta come riserva e per il telefono del destinatario.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -16,6 +17,132 @@ class SSFA_Spedireonline {
 	public static function attivo() {
 		$s = ssfa_settings();
 		return '' !== $s['so_email'] && '' !== $s['so_password'];
+	}
+
+	const API = 'https://web.spedireonline.cloud/globaltrs/TRACKING-WS-WEB/rest/TrackingRSService';
+
+	public static function api_attiva() {
+		return '' !== (string) ( ssfa_settings()['so_token'] ?? '' );
+	}
+
+	/** Chiamata al tracking ufficiale: array di LDV (max 50) => risposta decodificata. */
+	private static function api_chiama( $ldv ) {
+		$r = wp_remote_post(
+			self::API,
+			array(
+				'timeout' => 30,
+				'headers' => array(
+					'Content-Type'  => 'application/json',
+					'BSSI-TokenKey' => self::decifra( ssfa_settings()['so_token'] ),
+				),
+				'body'    => wp_json_encode( array( 'datiSpedizione' => array_map( fn( $l ) => array( 'shipNumber' => (string) $l, 'ultimoStato' => 'N' ), array_values( $ldv ) ) ) ),
+			)
+		);
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $r );
+		$b    = json_decode( wp_remote_retrieve_body( $r ), true );
+		if ( 403 === $code ) {
+			return new WP_Error( 'ssfa_so_api', 'Token API non valido o non abilitato (' . ( $b['Message'] ?? '403' ) . ').' );
+		}
+		if ( 200 !== $code || ! is_array( $b ) ) {
+			return new WP_Error( 'ssfa_so_api', 'API spedireonline non raggiungibile (HTTP ' . $code . ').' );
+		}
+		if ( 'KO' === ( $b['outcome'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_so_api', 'API spedireonline: ' . ( $b['messages']['messages'][0]['message'] ?? $b['messages']['messages'][0]['code'] ?? 'errore' ) );
+		}
+		return $b;
+	}
+
+	/** Verifica il token con una richiesta senza spedizioni reali. */
+	public static function api_prova() {
+		$b = self::api_chiama( array( '0' ) );
+		return is_wp_error( $b ) ? $b : true;
+	}
+
+	/**
+	 * Eventi di una LDV dalle API, nello stesso formato di eventi(). Legge insieme fino a 50 pacchi SDA
+	 * in coda nel controllo spedizioni e tiene le risposte 20 minuti (limite: 85 chiamate l'ora).
+	 */
+	public static function api_eventi( $ldv, $lotto = true ) {
+		$cache = get_transient( 'ssfa_so_api' );
+		$cache = is_array( $cache ) ? $cache : array();
+		if ( ! isset( $cache[ $ldv ] ) ) {
+			$lista = array( $ldv );
+			if ( $lotto && class_exists( 'SSFA_Spedizioni' ) ) {
+				$d = SSFA_Spedizioni::dati();
+				foreach ( (array) ( $d['coda'] ?? array() ) as $k ) {
+					$p = $d['pacchi'][ $k ] ?? null;
+					if ( $p && $p['tracking'] && ! isset( $cache[ $p['tracking'] ] ) && preg_match( '/\bsda\b|poste/i', (string) $p['corriere'] ) ) {
+						$lista[] = $p['tracking'];
+					}
+				}
+				$lista = array_slice( array_values( array_unique( $lista ) ), 0, 50 );
+			}
+			$b = self::api_chiama( $lista );
+			if ( is_wp_error( $b ) ) {
+				return $b;
+			}
+			foreach ( $lista as $l ) {
+				$cache[ $l ] = null; // nessun risultato per questa LDV
+			}
+			foreach ( (array) ( $b['spedizione'] ?? array() ) as $sp ) {
+				$chiavi = array_filter( array_merge( array( $sp['shipNumber'] ?? '' ), array_column( (array) ( $sp['colli'] ?? array() ), 'idLdv' ) ) );
+				foreach ( $chiavi as $c ) {
+					if ( in_array( $c, $lista, true ) ) {
+						$cache[ $c ] = self::api_formato( $sp );
+					}
+				}
+			}
+			set_transient( 'ssfa_so_api', $cache, 20 * MINUTE_IN_SECONDS );
+		}
+		return $cache[ $ldv ] ?? new WP_Error( 'ssfa_so_api', 'Spedizione non trovata nelle API.' );
+	}
+
+	/** Risposta API di una spedizione => ev (data, luogo, stato, note), citta, tel, prova. */
+	private static function api_formato( $sp ) {
+		$dt  = fn( $x ) => preg_match( '/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d:\d\d)/', (string) $x, $m ) ? "$m[3]/$m[2]/$m[1] $m[4]" : (string) $x;
+		$ev  = array();
+		foreach ( (array) ( $sp['tracking'] ?? array() ) as $t ) {
+			$ev[] = array( $dt( $t['data'] ?? '' ), (string) ( $t['filiale'] ?? $t['luogo'] ?? '' ), ucfirst( mb_strtolower( trim( (string) ( $t['descrizioneStato'] ?? $t['stato'] ?? '' ) ) ) ), ! empty( $t['firma'] ) ? 'Firma: ' . $t['firma'] : '' );
+		}
+		usort( $ev, fn( $a, $b ) => strcmp( self::ordinabile( $b[0] ), self::ordinabile( $a[0] ) ) );
+		// Le bandierine della spedizione valgono più della descrizione dell'ultimo evento.
+		if ( $ev ) {
+			$t = mb_strtolower( $ev[0][2] );
+			if ( ! empty( $sp['consegnata'] ) && false === strpos( $t, 'consegnat' ) ) {
+				$ev[0][2] = 'Consegnata';
+			} elseif ( ! empty( $sp['inReso'] ) && false === strpos( $t, 'reso' ) ) {
+				$ev[0][2] = 'Reso al mittente – ' . $ev[0][2];
+			} elseif ( ! empty( $sp['inGiacenza'] ) && false === strpos( $t, 'giacen' ) ) {
+				$ev[0][2] = 'In giacenza – ' . $ev[0][2];
+			}
+		}
+		$de = (array) ( $sp['destinatario'] ?? array() );
+		$p  = array(
+			'Destinatario'    => (string) ( $de['ragioneSociale'] ?? $de['intestatario'] ?? '' ),
+			'Indirizzo'       => (string) ( $de['indirizzo'] ?? '' ),
+			'CAP'             => (string) ( $de['cap'] ?? '' ),
+			'Località'        => (string) ( $de['localita'] ?? '' ),
+			'Provincia'       => (string) ( $de['provincia'] ?? '' ),
+			'Telefono'        => (string) ( $de['telefono'] ?? $de['cellulare'] ?? '' ),
+			'Email'           => (string) ( $de['email'] ?? '' ),
+			'Riferimento'     => (string) ( $sp['numRifInterno'] ?? '' ),
+			'Partita il'      => (string) ( $sp['dataPartenza'] ?? '' ),
+			'Consegnata il'   => (string) ( $sp['dataConsegna'] ?? '' ),
+			'Firma'           => (string) ( array_values( array_filter( array_column( (array) ( $sp['tracking'] ?? array() ), 'firma' ) ) )[0] ?? '' ),
+			'Colli'           => isset( $sp['numeroColli'] ) ? (string) $sp['numeroColli'] : '',
+			'Peso dichiarato' => isset( $sp['pesoDichiarato'] ) ? $sp['pesoDichiarato'] . ' kg' : '',
+			'Corriere'        => 'SDA (API spedireonline)',
+		);
+		$p = array_filter( $p, 'strlen' );
+		return array(
+			'ev'    => $ev,
+			'citta' => trim( ( $p['Località'] ?? '' ) . ( ! empty( $p['CAP'] ) ? ' (' . $p['CAP'] . ')' : '' ) ),
+			'tel'   => '',
+			'prova' => $p,
+		);
 	}
 
 	/* ---------- Password cifrata con le chiavi di WordPress ---------- */

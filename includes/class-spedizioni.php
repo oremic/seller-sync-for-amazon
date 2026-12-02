@@ -158,7 +158,13 @@ class SSFA_Spedizioni {
 	/** Stato del pacco dal corriere giusto. */
 	public static function eventi( $p ) {
 		if ( self::is_sda( $p['corriere'] ) ) {
-			// Con l'accesso a spedireonline: destinatario, chi ha ritirato, misure. Altrimenti tracking pubblico Poste.
+			// Token API spedireonline: tracking ufficiale (storico, giacenza, reso). Poi il portale, poi il tracking pubblico Poste.
+			if ( SSFA_Spedireonline::api_attiva() ) {
+				$so = SSFA_Spedireonline::api_eventi( $p['tracking'] );
+				if ( ! is_wp_error( $so ) && $so['ev'] ) {
+					return $so;
+				}
+			}
 			if ( SSFA_Spedireonline::attivo() ) {
 				$so = SSFA_Spedireonline::eventi( $p['tracking'] );
 				if ( ! is_wp_error( $so ) && $so['ev'] ) {
@@ -483,6 +489,13 @@ class SSFA_Spedizioni {
 			if ( ! empty( $gls['prova']['Telefono'] ) ) {
 				$p['tel_cli']  = $gls['prova']['Telefono'];
 				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $gls['prova']['Destinatario'] ?? '' );
+			} elseif ( self::is_sda( $p['corriere'] ) && SSFA_Spedireonline::attivo() && SSFA_Spedireonline::api_attiva() ) {
+				// Le API non danno il telefono: lo legge dal portale, solo per i pacchi con problemi.
+				$so = SSFA_Spedireonline::eventi( $p['tracking'] );
+				if ( ! is_wp_error( $so ) && ! empty( $so['prova']['Telefono'] ) ) {
+					$p['tel_cli']  = $so['prova']['Telefono'];
+					$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $so['prova']['Destinatario'] ?? '' );
+				}
 			} elseif ( ! self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Sellsend' ) && SSFA_Sellsend::attivo() ) {
 				$dest = SSFA_Sellsend::destinatario( $p['tracking'] );
 				if ( ! is_wp_error( $dest ) && $dest['tel'] ) {
