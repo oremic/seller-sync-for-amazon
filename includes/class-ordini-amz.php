@@ -127,8 +127,8 @@ class SSFA_Ordini_Amz {
 				$meta[ $r->post_id ][ $r->meta_key ] = $r->meta_value;
 			}
 			$righe = array();
-			foreach ( $wpdb->get_results( "SELECT oi.order_id, sku.meta_value sku, q.meta_value q FROM {$wpdb->prefix}woocommerce_order_items oi JOIN {$wpdb->prefix}woocommerce_order_itemmeta sku ON sku.order_item_id = oi.order_item_id AND sku.meta_key = 'SKU Amazon' JOIN {$wpdb->prefix}woocommerce_order_itemmeta q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' WHERE oi.order_id IN ($in) AND oi.order_item_type = 'line_item'" ) as $r ) { // phpcs:ignore
-				$righe[ $r->order_id ][] = array( $r->sku, (int) $r->q );
+			foreach ( $wpdb->get_results( "SELECT oi.order_id, sku.meta_value sku, q.meta_value q, oi.order_item_name nome FROM {$wpdb->prefix}woocommerce_order_items oi JOIN {$wpdb->prefix}woocommerce_order_itemmeta sku ON sku.order_item_id = oi.order_item_id AND sku.meta_key = 'SKU Amazon' JOIN {$wpdb->prefix}woocommerce_order_itemmeta q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' WHERE oi.order_id IN ($in) AND oi.order_item_type = 'line_item'" ) as $r ) { // phpcs:ignore
+				$righe[ $r->order_id ][] = array( $r->sku, (int) $r->q, (string) $r->nome );
 			}
 			foreach ( $pezzo as $id ) {
 				$m = $meta[ $id ] ?? array();
@@ -166,7 +166,14 @@ class SSFA_Ordini_Amz {
 					$out['per_ordine'][ $id ] = null; // né pagamento né stima delle commissioni: utile non calcolabile
 					continue;
 				}
-				$log   = 'FBA' === ( $m['_ssfa_logistica'] ?? '' ) ? (float) $s['fba_invio'] * $pezzi : (float) $s['sped_pacco'] + (float) $s['imb_pacco'];
+				// Diretti: corriere + imballo una volta per ordine. FBA: invio al magazzino per ogni pezzo venduto.
+				$log = (float) $s['sped_pacco'] + (float) $s['imb_pacco'];
+				if ( 'FBA' === ( $m['_ssfa_logistica'] ?? '' ) ) {
+					$log = 0.0;
+					foreach ( $righe[ $id ] ?? array() as $r ) {
+						$log += ssfa_invio_fba( $r[0], $r[2] ) * $r[1];
+					}
+				}
 				$incasso = $stimato ? (float) ( $m['_order_total'] ?? 0 ) - $comm : (float) $m['_ssfa_incasso'];
 				$utile   = $incasso - (float) ( $m['_order_tax'] ?? 0 ) - $costo - $log;
 				$out['per_ordine'][ $id ] = $utile;

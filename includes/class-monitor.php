@@ -736,7 +736,7 @@ class SSFA_Monitor {
 			$ha_imb   = (bool) array_filter( $codici, fn( $c ) => 0 === strpos( $c, 'IMB' ) );
 			$incluso  = $ha_sped && $ha_imb;
 			$sped     = ( $ha_sped ? 0.0 : (float) $s['sped_pacco'] ) + ( $ha_imb ? 0.0 : (float) $s['imb_pacco'] );
-			$log_amz  = $fba ? (float) $s['fba_invio'] : $sped;
+			$log_amz  = $fba ? ssfa_invio_fba( $sku, $l['title'] ) : $sped;
 			$log_sito = $sped;
 			$v        = $st['vendite'][ $sku ] ?? array();
 			$utile_a  = null === $costo ? null : $netto - $costo - $log_amz;

@@ -805,10 +805,12 @@ class SSFA_Admin {
 		printf( '<p class="description">Tutto <strong>senza IVA</strong> (IVA %s%%): i prezzi di vendita sono IVA inclusa e l\'IVA si versa, quella sugli acquisti si recupera. Nella colonna <strong>Costo</strong> scrivi il costo di acquisto senza IVA (es. <code>8.50</code>) oppure la <strong>composizione</strong> con i codici degli articoli base (es. <code>2x T40X30 + 1x PINZA</code>): kit e confezioni usano così i costi dei singoli. Si salva da solo. Ricavo Amazon = prezzo senza IVA − commissioni. Utile = ricavo − costo − spedizione e imballaggio (valori medi in Impostazioni). «Prezzo sito a pari guadagno» (IVA inclusa) = il prezzo più basso a cui vendere sul sito ricavando come su Amazon.</p>', esc_html( number_format_i18n( $iva, 0 ) ) );
 		$so = ssfa_settings();
 		printf(
-			'<div id="ssfa-logistica" style="background:#fff;border:1px solid #dcdcde;padding:8px 12px;margin:8px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><strong>Spedizione e imballaggio (senza IVA):</strong> <label>Corriere per pacco <input name="sped_pacco" value="%s" style="width:70px"> €</label> <label>Imballaggio per pacco <input name="imb_pacco" value="%s" style="width:70px"> €</label> <label>Invio ai magazzini FBA per pezzo <input name="fba_invio" value="%s" style="width:70px"> €</label> <button type="button" class="button button-primary">Salva e ricalcola</button> <span class="ssfa-esito"></span><br><small style="flex-basis:100%%">Corriere e imballo si tolgono da ogni vendita spedita da te (Amazon e sito); per FBA solo l\'invio al magazzino. Per un pacco diverso aggiungi alla composizione un articolo <code>SPED…</code> o <code>IMB…</code>.</small></div>',
+			'<div id="ssfa-logistica" style="background:#fff;border:1px solid #dcdcde;padding:8px 12px;margin:8px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><strong>Spedizione e imballaggio (senza IVA):</strong> <label>Corriere per pacco <input name="sped_pacco" value="%s" style="width:70px"> €</label> <label>Imballaggio per pacco <input name="imb_pacco" value="%s" style="width:70px"> €</label> <label>Invio FBA per pezzo <input name="fba_invio" value="%s" style="width:60px"> €</label> <label>leggero <input name="fba_invio_leggero" value="%s" style="width:60px"> €</label> <label>prodotti leggeri <input name="fba_leggeri" value="%s" style="width:140px" placeholder="es. shelly, cavo"></label> <button type="button" class="button button-primary">Salva e ricalcola</button> <span class="ssfa-esito"></span><br><small style="flex-basis:100%%">Corriere e imballo si tolgono da ogni vendita spedita da te (Amazon e sito); per FBA solo l\'invio al magazzino. Per un pacco diverso aggiungi alla composizione un articolo <code>SPED…</code> o <code>IMB…</code>. L\'invio FBA vale per ogni pezzo della confezione (es. «[2 PEZZI]» = 2 volte); «prodotti leggeri» = parole cercate in SKU e titolo, separate da virgola.</small></div>',
 			esc_attr( $so['sped_pacco'] ),
 			esc_attr( $so['imb_pacco'] ),
-			esc_attr( $so['fba_invio'] )
+			esc_attr( $so['fba_invio'] ),
+			esc_attr( $so['fba_invio_leggero'] ),
+			esc_attr( $so['fba_leggeri'] )
 		);
 		if ( ! $g ) {
 			echo '<p>Nessun dato ancora.</p>';
@@ -1031,6 +1033,8 @@ class SSFA_Admin {
 			'sped_pacco'     => max( 0, (float) str_replace( ',', '.', $_POST['sped_pacco'] ?? 0 ) ),
 			'imb_pacco'      => max( 0, (float) str_replace( ',', '.', $_POST['imb_pacco'] ?? 0 ) ),
 			'fba_invio'      => max( 0, (float) str_replace( ',', '.', $_POST['fba_invio'] ?? 0 ) ),
+			'fba_invio_leggero' => $old['fba_invio_leggero'],
+			'fba_leggeri'    => $old['fba_leggeri'],
 		);
 		// I segreti vuoti significano "non cambiare".
 		foreach ( array( 'client_secret', 'refresh_token' ) as $k ) {
@@ -1371,9 +1375,10 @@ class SSFA_Admin {
 	public static function ajax_logistica() {
 		self::ajax_guard();
 		$s = get_option( 'ssfa_settings', array() );
-		foreach ( array( 'sped_pacco', 'imb_pacco', 'fba_invio' ) as $k ) {
+		foreach ( array( 'sped_pacco', 'imb_pacco', 'fba_invio', 'fba_invio_leggero' ) as $k ) {
 			$s[ $k ] = round( max( 0, (float) str_replace( ',', '.', wp_unslash( $_POST[ $k ] ?? 0 ) ) ), 2 );
 		}
+		$s['fba_leggeri'] = sanitize_text_field( wp_unslash( $_POST['fba_leggeri'] ?? '' ) );
 		update_option( 'ssfa_settings', $s, false );
 		wp_send_json_success( 'Salvato.' );
 	}

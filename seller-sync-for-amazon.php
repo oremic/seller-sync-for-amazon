@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.23.1
+ * Version: 1.24.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.23.1' );
+define( 'SSFA_VERSION', '1.24.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -36,6 +36,24 @@ require_once SSFA_DIR . 'includes/class-sellsend.php';
 require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-ordini-amz.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
+
+/**
+ * Costo d'invio ai magazzini FBA per unità venduta: per pezzo (pesante o leggero, secondo le parole
+ * delle impostazioni cercate in SKU e titolo) moltiplicato per i pezzi della confezione ("[2 PEZZI]").
+ */
+function ssfa_invio_fba( $sku, $titolo ) {
+	$s       = ssfa_settings();
+	$testo   = mb_strtolower( $sku . ' ' . $titolo );
+	$leggero = false;
+	foreach ( array_filter( array_map( 'trim', explode( ',', mb_strtolower( (string) $s['fba_leggeri'] ) ) ) ) as $parola ) {
+		if ( false !== strpos( $testo, $parola ) ) {
+			$leggero = true;
+			break;
+		}
+	}
+	$pezzi = class_exists( 'SSFA_Sync' ) ? max( 1, SSFA_Sync::pezzi( (string) $titolo ) ) : 1;
+	return ( $leggero ? (float) $s['fba_invio_leggero'] : (float) $s['fba_invio'] ) * $pezzi;
+}
 
 /** Elenco di email separate da virgola, solo quelle valide: "a@b.it, c@d.it". */
 function ssfa_email_lista( $testo ) {
@@ -67,6 +85,8 @@ function ssfa_settings() {
 		'sped_pacco'     => 0,               // costo corriere per pacco spedito da te, senza IVA
 		'imb_pacco'      => 0,               // costo imballaggio per pacco spedito da te, senza IVA
 		'fba_invio'      => 0,
+		'fba_invio_leggero' => 0,            // invio FBA per pezzo dei prodotti leggeri
+		'fba_leggeri'    => '',              // parole (SKU o titolo) dei prodotti leggeri, separate da virgola
 		'ss_email'       => '',              // accesso a GLS Sell&Send (telefono del destinatario), facoltativo
 		'ss_password'    => '',              // cifrata
 		'so_email'       => '',              // accesso al portale spedireonline.net (SDA), facoltativo
