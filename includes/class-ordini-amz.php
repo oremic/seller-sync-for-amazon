@@ -67,7 +67,7 @@ class SSFA_Ordini_Amz {
 			$w[] = $wpdb->prepare( 'p.post_date >= %s', $f['dal'] . ' 00:00:00' );
 		}
 		if ( $f['al'] ) {
-			$w[] = $wpdb->prepare( 'p.post_date <= %s', $f['al'] . ' 23:59:59' );
+			$w[] = $wpdb->prepare( 'p.post_date <= %s', strlen( $f['al'] ) > 10 ? $f['al'] : $f['al'] . ' 23:59:59' ); // anche data e ora (confronto fino alla stessa ora)
 		}
 		if ( $f['q'] ) {
 			$like  = '%' . $wpdb->esc_like( $f['q'] ) . '%';
@@ -364,36 +364,51 @@ class SSFA_Ordini_Amz {
 			esc_url( admin_url( 'admin.php?page=' . self::SLUG . ( $f['log'] ? '&log=' . $f['log'] : '' ) ) )
 		);
 		// Confronti: periodo precedente e stesso periodo dell'anno prima.
-		$conf = array();
+		$conf  = array();
+		$testa = '';
 		if ( $f['dal'] && $f['al'] ) {
 			list( $pd, $pa, $pnome ) = self::precedente( $per, $f['dal'], $f['al'] );
-			// Periodo in corso (es. il mese attuale): si confronta con lo stesso numero di giorni del periodo prima.
-			$oggi     = current_time( 'Y-m-d' );
-			$in_corso = $f['dal'] <= $oggi && $f['al'] > $oggi;
-			$fino     = $in_corso ? $oggi : $f['al'];
+			$pnome = ucfirst( $pnome );
+			// Periodo in corso: si confronta fino allo stesso momento (giorno e ora) dell'ultimo ordine importato.
+			$adesso   = current_time( 'timestamp' );
+			$letti    = get_option( SSFA_Vendite::OPZ, array() )['cur_ordini'] ?? '';
+			$letti    = $letti ? strtotime( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $letti ) ) ) ) : $adesso;
+			$fino_ts  = min( $adesso, $letti );
+			$in_corso = strtotime( $f['dal'] ) <= $adesso && strtotime( $f['al'] . ' 23:59:59' ) > $adesso;
+			$fino     = $in_corso ? gmdate( 'Y-m-d H:i:s', $fino_ts ) : $f['al'];
 			if ( $in_corso ) {
-				$pa     = min( $pa, gmdate( 'Y-m-d', strtotime( $pd ) + ( strtotime( $oggi ) - strtotime( $f['dal'] ) ) ) );
-				$pnome .= ' (stessi giorni)';
+				$pa = min( $pa . ' 23:59:59', gmdate( 'Y-m-d H:i:s', strtotime( $pd ) + ( $fino_ts - strtotime( $f['dal'] ) ) ) );
 			}
-			$conf[] = array( $pnome, self::somme_n( array_merge( $f, array( 'dal' => $pd, 'al' => $pa ) ) ) );
-			if ( 0 !== strpos( $pnome, 'anno prima' ) ) {
-				$conf[] = array( 'anno prima', self::somme_n( array_merge( $f, array( 'dal' => self::anno_prima( $f['dal'] ), 'al' => self::anno_prima( $fino ) ) ) ) );
+			$conf[] = array( $pnome, self::somme_n( array_merge( $f, array( 'dal' => $pd, 'al' => $pa ) ) ), $pd, $pa );
+			if ( 'Anno prima' !== $pnome ) {
+				$conf[] = array( 'Anno prima', self::somme_n( array_merge( $f, array( 'dal' => self::anno_prima( $f['dal'] ), 'al' => self::anno_prima( $fino ) ) ) ), self::anno_prima( $f['dal'] ), self::anno_prima( $fino ) );
 			}
-			printf( '<p class="ssfa-sotto" style="margin:0 0 8px">Periodo: <strong>%s – %s</strong>%s</p>', esc_html( mysql2date( 'd/m/Y', $f['dal'] ) ), esc_html( mysql2date( 'd/m/Y', $fino ) ), $in_corso ? esc_html( sprintf( ' (in corso) · confronto con %s – %s', mysql2date( 'd/m/Y', $pd ), mysql2date( 'd/m/Y', $pa ) ) ) : '' );
+			$giorno = fn( $d ) => wp_date( 'j M Y', strtotime( substr( $d, 0, 10 ) ), new DateTimeZone( 'UTC' ) );
+			$testa  = '<div class="ssfa-testa"><strong>' . esc_html( $giorno( $f['dal'] ) . ' – ' . $giorno( $fino ) ) . '</strong>';
+			if ( $in_corso ) {
+				$testa .= ' <span class="ssfa-pill blu">in corso · dati fino al ' . esc_html( gmdate( 'd/m H:i', $fino_ts ) ) . '</span>';
+			}
+			$testa .= '<span class="conf">confrontato con: ';
+			foreach ( $conf as $c ) {
+				$testa .= '<span>' . esc_html( $c[0] ) . ' <b>' . esc_html( $giorno( $c[2] ) . ' – ' . $giorno( $c[3] ) ) . '</b>' . ( $in_corso ? ' (stessa ora)' : '' ) . '</span>';
+			}
+			$testa .= '</span></div>';
 		}
+		echo $testa; // phpcs:ignore
 		$attuale = array( 'n' => count( $ids ) ) + $sum;
+		$pc      = fn( $v ) => $sum['_order_total'] > 0 ? number_format_i18n( $v / $sum['_order_total'] * 100, 1 ) . '%' : '';
+		$iva     = ! empty( ssfa_settings()['iva_comm_detraibile'] ) ? 'IVA sulle commissioni ' . $eur( $sum['_ssfa_comm_iva'] ) . ': è a credito, non conta nell\'utile.' : '';
+		$parti   = $sum['_ssfa_comm_vendita'] + $sum['_ssfa_comm_logistica'] > 0
+			? '<div class="det" title="' . esc_attr( $iva ) . '">Vendita ' . esc_html( $eur( $sum['_ssfa_comm_vendita'] ) ) . ' · FBA ' . esc_html( $eur( $sum['_ssfa_comm_logistica'] ) ) . ' · altre ' . esc_html( $eur( $sum['_ssfa_comm_altre'] ) ) . '</div>'
+			: '';
+		$margine = $sum['netto_venduto'] > 0 && $sum['con_utile'] ? 'margine ' . number_format_i18n( $sum['utile'] / $sum['netto_venduto'] * 100, 1 ) . '%' : '';
+		$avviso  = array_filter( array( $sum['stimati'] ? number_format_i18n( $sum['stimati'] ) . ' ordini con commissioni stimate (non ancora pagati)' : '', $sum['senza_costo'] ? number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' ) );
 		echo '<div class="ssfa-kpi">';
 		echo self::box( 'Ordini', number_format_i18n( count( $ids ) ), '', self::confronti( $conf, 'n', $attuale ) ); // phpcs:ignore
-		echo self::box( 'Venduto (IVA incl.)', $eur( $sum['_order_total'] ), '', self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
-		$pc    = fn( $v ) => $sum['_order_total'] > 0 ? number_format_i18n( $v / $sum['_order_total'] * 100, 1 ) . '%' : '';
-		$parti = $sum['_ssfa_comm_vendita'] + $sum['_ssfa_comm_logistica'] > 0
-			? '<div class="cf">vendita <strong>' . esc_html( $eur( $sum['_ssfa_comm_vendita'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_vendita'] ) . ') · logistica FBA <strong>' . esc_html( $eur( $sum['_ssfa_comm_logistica'] ) ) . '</strong> (' . $pc( $sum['_ssfa_comm_logistica'] ) . ') · altre ' . esc_html( $eur( $sum['_ssfa_comm_altre'] ) ) . '</div><div class="cf">di cui IVA ' . esc_html( $eur( $sum['_ssfa_comm_iva'] ) ) . ( ! empty( ssfa_settings()['iva_comm_detraibile'] ) ? ' (a credito, non conta nell\'utile)' : '' ) . '</div>'
-			: '';
-		echo self::box( 'Commissioni Amazon (IVA incl.)', $eur( $sum['_ssfa_commissioni'] ), $sum['_order_total'] > 0 ? $pc( $sum['_ssfa_commissioni'] ) . ' del venduto' : '', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
-		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
-		$nota = $sum['netto_venduto'] > 0 && $sum['con_utile'] ? 'margine ' . number_format_i18n( $sum['utile'] / $sum['netto_venduto'] * 100, 1 ) . '% · ' : '';
-		$nota .= number_format_i18n( $sum['con_utile'] ) . ' ordini calcolati' . ( $sum['stimati'] ? ' (' . number_format_i18n( $sum['stimati'] ) . ' con commissioni stimate)' : '' ) . ( $sum['senza_costo'] ? ', ' . number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' );
-		echo self::box( 'Utile netto (senza IVA)', $eur( $sum['utile'] ), $nota, self::confronti( $conf, 'utile', $attuale ) ); // phpcs:ignore
+		echo self::box( 'Venduto', $eur( $sum['_order_total'] ), 'IVA inclusa', self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
+		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $pc( $sum['_ssfa_commissioni'] ) . ( $pc( $sum['_ssfa_commissioni'] ) ? ' del venduto · ' : '' ) . 'IVA inclusa', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
+		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', ( $sum['stimati'] ? '<div class="det avv">⏳ ' . esc_html( number_format_i18n( $sum['stimati'] ) ) . ' ordini non ancora pagati da Amazon</div>' : '' ) . self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
+		echo self::box( 'Utile netto', $eur( $sum['utile'] ), trim( 'senza IVA · ' . $margine, ' ·' ), ( $avviso ? '<div class="det avv">⚠ ' . esc_html( implode( ', ', $avviso ) ) . '</div>' : '' ) . self::confronti( $conf, 'utile', $attuale ), true ); // phpcs:ignore
 		echo '</div>';
 		$tot    = count( $ids );
 		$pagine = max( 1, (int) ceil( $tot / self::PAG ) );
@@ -794,8 +809,8 @@ class SSFA_Ordini_Amz {
 		return $h;
 	}
 
-	private static function box( $titolo, $valore, $nota, $extra = '' ) {
-		return sprintf( '<div class="ssfa-box"><div class="t">%s</div><div class="v">%s</div><div class="n">%s</div>%s</div>', esc_html( $titolo ), esc_html( $valore ), esc_html( $nota ), $extra );
+	private static function box( $titolo, $valore, $nota, $extra = '', $forte = false ) {
+		return sprintf( '<div class="ssfa-box%s"><div class="t">%s</div><div class="v">%s</div><div class="n">%s</div>%s</div>', $forte ? ' forte' : '', esc_html( $titolo ), esc_html( $valore ), esc_html( $nota ), $extra );
 	}
 
 	/** Date di inizio e fine di un periodo: 2026, 2026-S1, 2026-T3, 2026-07. */
@@ -836,20 +851,24 @@ class SSFA_Ordini_Amz {
 		return array( 'n' => count( $ids ) ) + self::somme( $ids );
 	}
 
-	/** Righe "vs periodo prima / anno prima" con variazione %. $costo = una crescita è negativa. */
+	/** Confronti in tabellina: periodo, valore di allora, variazione %. $costo = una crescita è negativa. */
 	private static function confronti( $conf, $k, $attuale, $costo = false ) {
-		$h = '';
+		if ( ! $conf ) {
+			return '';
+		}
+		$h = '<div class="cmp-box">';
 		foreach ( $conf as $c ) {
 			$prima = (float) $c[1][ $k ];
+			$val   = 'n' === $k ? number_format_i18n( $prima ) : number_format_i18n( $prima, 0 ) . ' €';
 			if ( $prima <= 0 ) {
-				$h .= '<div class="cf">vs ' . esc_html( $c[0] ) . ': <span class="nd">n.d.</span></div>';
+				$h .= '<div class="cmp"><span>' . esc_html( $c[0] ) . '</span><span class="p">—</span><span class="chip nd">n.d.</span></div>';
 				continue;
 			}
-			$var = ( (float) $attuale[ $k ] - $prima ) / $prima * 100;
+			$var   = ( (float) $attuale[ $k ] - $prima ) / $prima * 100;
 			$buono = $costo ? $var <= 0 : $var >= 0;
-			$h .= sprintf( '<div class="cf">vs %s: <span class="%s">%s%s%%</span> <small>(%s)</small></div>', esc_html( $c[0] ), $buono ? 'su' : 'giu', $var >= 0 ? '▲ +' : '▼ ', esc_html( number_format_i18n( $var, 1 ) ), esc_html( 'n' === $k ? number_format_i18n( $prima ) : number_format_i18n( $prima, 0 ) . ' €' ) );
+			$h    .= sprintf( '<div class="cmp"><span>%s</span><span class="p">%s</span><span class="chip %s">%s%s%%</span></div>', esc_html( $c[0] ), esc_html( $val ), $buono ? 'su' : 'giu', $var >= 0 ? '+' : '−', esc_html( number_format_i18n( abs( $var ), 1 ) ) );
 		}
-		return $h;
+		return $h . '</div>';
 	}
 
 	/** Stile condiviso dalle pagine del plugin (schede, riquadri numerici, etichette colorate). */
@@ -862,11 +881,20 @@ class SSFA_Ordini_Amz {
 .ssfa-schede a.attiva{background:#2271b1;border-color:#2271b1;color:#fff}.ssfa-schede a.attiva span{background:rgba(255,255,255,.25);color:#fff}
 .ssfa-barra{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #dcdcde;padding:10px 12px;margin:0 0 14px}
 .ssfa-barra input[type=search]{min-width:240px}
-.ssfa-kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin:0 0 14px}
-.ssfa-box{background:#fff;border:1px solid #dcdcde;border-radius:6px;padding:12px 14px}
-.ssfa-box .t{color:#646970;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
-.ssfa-box .v{font-size:22px;font-weight:600;margin-top:4px;color:#1d2327}
+.ssfa-kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:0 0 16px}
+.ssfa-box{background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:14px 16px;display:flex;flex-direction:column}
+.ssfa-box.forte{border-color:#2271b1;box-shadow:inset 0 3px 0 #2271b1}
+.ssfa-box .t{color:#50575e;font-size:13px;font-weight:600}
+.ssfa-box .v{font-size:26px;font-weight:700;margin:6px 0 2px;color:#1d2327;line-height:1.1;white-space:nowrap}
 .ssfa-box .n{color:#8c8f94;font-size:12px;min-height:16px}
+.ssfa-box .det{font-size:12px;color:#50575e;margin-top:6px}.ssfa-box .det.avv{color:#8a6d00}
+.ssfa-box .cmp-box{margin-top:auto;padding-top:8px;border-top:1px solid #f0f0f1}.ssfa-box .n+.cmp-box,.ssfa-box .det+.cmp-box{margin-top:auto}
+.ssfa-box .cmp{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;font-size:12px;color:#646970;padding:2px 0}
+.ssfa-box .cmp span:first-child{white-space:nowrap}.ssfa-box .cmp .p{text-align:right;color:#8c8f94;white-space:nowrap}
+.ssfa-box .chip{min-width:62px;text-align:center;border-radius:10px;padding:2px 7px;font-weight:600;white-space:nowrap}
+.ssfa-box .chip.su{background:#e7f5ea;color:#00692a}.ssfa-box .chip.giu{background:#fcf0f1;color:#b32d2e}.ssfa-box .chip.nd{background:#f0f0f1;color:#8c8f94}
+.ssfa-testa{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 10px;font-size:14px}
+.ssfa-testa .conf{color:#646970;font-size:13px;display:flex;gap:4px 14px;flex-wrap:wrap}.ssfa-testa .conf b{font-weight:500;color:#1d2327}
 .ssfa-tab td,.ssfa-tab th{vertical-align:middle}.ssfa-tab .num{text-align:right;white-space:nowrap}
 .ssfa-tab .dashicons{font-size:16px;text-decoration:none;color:#8c8f94}
 .ssfa-pill{display:inline-block;padding:2px 9px;border-radius:10px;font-size:12px;font-weight:500;white-space:nowrap;background:#f0f0f1;color:#50575e}
@@ -885,7 +913,6 @@ class SSFA_Ordini_Amz {
 .ssfa-periodi a.attiva{background:#2271b1;border-color:#2271b1;color:#fff}.ssfa-periodi a.scelto{border-color:#2271b1;color:#2271b1;font-weight:600}
 .ssfa-periodi a.tutto{border:0;background:none;color:#2271b1;text-decoration:underline}
 .ssfa-periodi .lab{color:#646970;font-size:12px;margin:0 4px 0 2px}.ssfa-periodi .sep{width:1px;height:20px;background:#dcdcde;margin:0 6px}
-.ssfa-box .cf{font-size:12px;color:#646970;margin-top:3px}.ssfa-box .su{color:#00692a;font-weight:600}.ssfa-box .giu{color:#b32d2e;font-weight:600}.ssfa-box .nd{color:#8c8f94}
 </style>';
 	}
 }
