@@ -651,9 +651,33 @@ class SSFA_Monitor {
 	}
 
 	/**
-	 * Costo senza IVA di uno SKU: array( costo|null, testo, codici mancanti ).
+	 * Costo senza IVA di un articolo singolo alla data di una vendita: dallo storico delle fatture di acquisto
+	 * (prezzo dell'ultima fattura fino a quella data). Dopo l'ultima fattura, o senza data, vale il costo in Costi.
 	 */
-	public static function costo_di( $sku ) {
+	public static function costo_articolo( $cod, $data = '' ) {
+		static $art = null, $sto = null;
+		$art = $art ?? self::articoli();
+		$sto = $sto ?? (array) get_option( 'ssfa_articoli_storico', array() );
+		$ora = isset( $art[ $cod ] ) && null !== $art[ $cod ]['costo'] ? (float) $art[ $cod ]['costo'] : null;
+		$h   = $sto[ $cod ] ?? array();
+		if ( '' === $data || ! $h || $data >= end( $h )[0] ) {
+			return $ora;
+		}
+		$c = $h[0][1]; // vendite prima della prima fattura: primo prezzo conosciuto
+		foreach ( $h as $x ) {
+			if ( $x[0] > $data ) {
+				break;
+			}
+			$c = $x[1];
+		}
+		return (float) $c;
+	}
+
+	/**
+	 * Costo senza IVA di uno SKU: array( costo|null, testo, codici mancanti ).
+	 * Con $data (Y-m-d) gli articoli singoli usano il costo valido in quel giorno.
+	 */
+	public static function costo_di( $sku, $data = '' ) {
 		$t = trim( (string) ( self::costi()[ $sku ] ?? '' ) );
 		if ( '' === $t ) {
 			return array( null, '', array() );
@@ -666,11 +690,12 @@ class SSFA_Monitor {
 		$tot      = 0.0;
 		$mancanti = array();
 		foreach ( self::composizione( $t ) as $cod => $q ) {
-			if ( ! isset( $art[ $cod ] ) || null === $art[ $cod ]['costo'] ) {
+			$c = isset( $art[ $cod ] ) ? self::costo_articolo( $cod, $data ) : null;
+			if ( null === $c ) {
 				$mancanti[] = $cod;
 				continue;
 			}
-			$tot += $q * (float) $art[ $cod ]['costo'];
+			$tot += $q * $c;
 		}
 		return array( $mancanti ? null : $tot, $t, $mancanti );
 	}

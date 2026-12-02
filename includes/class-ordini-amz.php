@@ -137,6 +137,8 @@ class SSFA_Ordini_Amz {
 			foreach ( $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ($in) AND meta_key IN ('_ssfa_incasso','_order_tax','_order_total','_ssfa_logistica','_ssfa_comm_iva')" ) as $r ) { // phpcs:ignore
 				$meta[ $r->post_id ][ $r->meta_key ] = $r->meta_value;
 			}
+			// Data dell'ordine: il costo degli articoli è quello valido in quel giorno (storico fatture).
+			$date = $wpdb->get_results( "SELECT ID, DATE(post_date) d FROM {$wpdb->posts} WHERE ID IN ($in)", OBJECT_K ); // phpcs:ignore
 			$righe = array();
 			foreach ( $wpdb->get_results( "SELECT oi.order_id, sku.meta_value sku, q.meta_value q, oi.order_item_name nome FROM {$wpdb->prefix}woocommerce_order_items oi JOIN {$wpdb->prefix}woocommerce_order_itemmeta sku ON sku.order_item_id = oi.order_item_id AND sku.meta_key = 'SKU Amazon' JOIN {$wpdb->prefix}woocommerce_order_itemmeta q ON q.order_item_id = oi.order_item_id AND q.meta_key = '_qty' WHERE oi.order_id IN ($in) AND oi.order_item_type = 'line_item'" ) as $r ) { // phpcs:ignore
 				$righe[ $r->order_id ][] = array( $r->sku, (int) $r->q, (string) $r->nome );
@@ -150,9 +152,11 @@ class SSFA_Ordini_Amz {
 				$pezzi       = 0;
 				$manca       = false;
 				$senza_stima = false;
+				$giorno = isset( $date[ $id ] ) ? $date[ $id ]->d : '';
 				foreach ( $righe[ $id ] ?? array() as $r ) {
-					if ( ! array_key_exists( $r[0], $costi ) ) {
-						$costi[ $r[0] ] = class_exists( 'SSFA_Monitor' ) ? SSFA_Monitor::costo_di( $r[0] )[0] : null;
+					$ck = $r[0] . '|' . $giorno;
+					if ( ! array_key_exists( $ck, $costi ) ) {
+						$costi[ $ck ] = class_exists( 'SSFA_Monitor' ) ? SSFA_Monitor::costo_di( $r[0], $giorno )[0] : null;
 					}
 					if ( $stimato ) {
 						if ( ! isset( $stime[ $r[0] ] ) ) {
@@ -160,11 +164,11 @@ class SSFA_Ordini_Amz {
 						}
 						$comm += (float) ( $stime[ $r[0] ] ?? 0 ) * $r[1];
 					}
-					if ( null === $costi[ $r[0] ] ) {
+					if ( null === $costi[ $ck ] ) {
 						$manca                         = true;
 						$out['mancanti'][ $id ][] = $r[0];
 					} else {
-						$costo += $costi[ $r[0] ] * $r[1];
+						$costo += $costi[ $ck ] * $r[1];
 					}
 					$pezzi += $r[1];
 				}

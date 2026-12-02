@@ -162,7 +162,8 @@ class SSFA_Fatture {
 		}
 		uasort( $tutte, fn( $a, $b ) => strcmp( $b['data'], $a['data'] ) );
 		update_option( self::OPZ, $tutte, false );
-		self::torna( sprintf( '%d fatture nuove, %d già presenti.', $nuove, $gia ) . ( $err ? ' Non lette: ' . implode( '; ', array_slice( $err, 0, 5 ) ) : '' ) );
+		$cambi = self::aggiorna_costi();
+		self::torna( sprintf( '%d fatture nuove, %d già presenti.', $nuove, $gia ) . ( $cambi ? ' Costi aggiornati: ' . implode( ', ', $cambi ) . '.' : '' ) . ( $err ? ' Non lette: ' . implode( '; ', array_slice( $err, 0, 5 ) ) : '' ) );
 	}
 
 	public static function elimina() {
@@ -170,6 +171,7 @@ class SSFA_Fatture {
 		$t = self::tutte();
 		unset( $t[ sanitize_key( $_GET['id'] ?? '' ) ] );
 		update_option( self::OPZ, $t, false );
+		self::aggiorna_costi();
 		self::torna( 'Fattura tolta.', 'fatture' );
 	}
 
@@ -214,7 +216,53 @@ class SSFA_Fatture {
 			}
 		}
 		update_option( self::MAPPA, $m, false );
-		self::torna( 'Abbinamenti salvati.' );
+		$cambi = self::aggiorna_costi();
+		self::torna( 'Abbinamenti salvati.' . ( $cambi ? ' Costi aggiornati: ' . implode( ', ', $cambi ) . '.' : '' ) );
+	}
+
+	/**
+	 * Storico dei costi degli articoli singoli dalle fatture: cod => [ [data, prezzo], … ] a ogni cambio di prezzo.
+	 * Le vendite usano il prezzo valido nel loro giorno; il costo attuale in Costi diventa quello dell'ultima fattura.
+	 * Restituisce i costi cambiati ("T40X30 4,80 → 5,00 €").
+	 */
+	public static function aggiorna_costi() {
+		$acq = array();
+		foreach ( self::tutte() as $f ) {
+			foreach ( $f['righe'] as $r ) {
+				$a = $r['q'] > 0 && ! self::spesa( $r ) ? self::articolo( $r ) : '';
+				if ( '' !== $a && '-' !== $a ) {
+					$acq[ $a ][ $f['data'] ] = $r['pz'];
+				}
+			}
+		}
+		$sto   = array();
+		$art   = SSFA_Monitor::articoli();
+		$cambi = array();
+		$aum   = (array) get_option( 'ssfa_fatture_aumenti', array() );
+		foreach ( $acq as $a => $date ) {
+			ksort( $date );
+			foreach ( $date as $d => $pz ) {
+				$pz = round( $pz, 2 );
+				if ( empty( $sto[ $a ] ) || end( $sto[ $a ] )[1] !== $pz ) {
+					$sto[ $a ][] = array( $d, $pz );
+				}
+			}
+			$h = $sto[ $a ];
+			if ( count( $h ) > 1 && $h[ count( $h ) - 1 ][1] > $h[ count( $h ) - 2 ][1] ) {
+				$aum[ $a ] = array( 'dal' => $h[ count( $h ) - 1 ][0], 'prima' => $h[ count( $h ) - 2 ][1], 'ora' => $h[ count( $h ) - 1 ][1] );
+			} else {
+				unset( $aum[ $a ] );
+			}
+			$ult = end( $h )[1];
+			if ( isset( $art[ $a ] ) && ( null === $art[ $a ]['costo'] || abs( (float) $art[ $a ]['costo'] - $ult ) >= 0.005 ) ) {
+				$cambi[]             = $a . ' ' . ( null === $art[ $a ]['costo'] ? '—' : number_format_i18n( $art[ $a ]['costo'], 2 ) ) . ' → ' . number_format_i18n( $ult, 2 ) . ' €';
+				$art[ $a ]['costo'] = $ult;
+			}
+		}
+		update_option( 'ssfa_articoli_storico', $sto, false );
+		update_option( 'ssfa_fatture_aumenti', $aum, false );
+		update_option( 'ssfa_articoli', $art, false );
+		return $cambi;
 	}
 
 	/** Usa il prezzo dell'ultima fattura come costo dell'articolo singolo. */
@@ -410,6 +458,7 @@ class SSFA_Fatture {
 			echo '</tbody></table><p><button class="button button-primary">Salva abbinamenti</button></p></form>';
 		}
 
+		self::box_aumenti();
 		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Articolo</th><th class="num">Ultimo prezzo<br><small>senza IVA</small></th><th class="num">Prezzo prima</th><th class="num">Prezzo medio<br><small>tutte le fatture</small></th><th class="num">Costo in Costi</th><th class="num">Acquistati<br><small>12 mesi</small></th><th class="num">Venduti<br><small>12 mesi</small></th><th class="num">Ultimo ordine</th><th class="num">Mesi coperti<br><small>dall\'ultimo ordine</small></th></tr></thead><tbody>';
 		uasort( $a['per'], fn( $x, $y ) => $y['q_per'] <=> $x['q_per'] );
 		foreach ( $a['per'] as $c => $x ) {
@@ -443,7 +492,7 @@ class SSFA_Fatture {
 			);
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">«Usa …» scrive il prezzo dell\'ultima fattura come costo dell\'articolo singolo in Costi: l\'utile di Ordini AMZ e dei Controlli si ricalcola da solo. Le spese di imballo e trasporto del fornitore non sono nel prezzo a pezzo (sono nel riquadro sopra). «Mesi coperti» = pezzi dell\'ultimo ordine ÷ vendite medie al mese degli ultimi 12 mesi.</p>';
+		echo '<p class="ssfa-sotto">I costi si aggiornano da soli quando carichi una fattura. «Usa …» (se hai cambiato un costo a mano) rimette il prezzo dell\'ultima fattura come costo dell\'articolo singolo in Costi: l\'utile di Ordini AMZ e dei Controlli si ricalcola da solo. Le spese di imballo e trasporto del fornitore non sono nel prezzo a pezzo (sono nel riquadro sopra). «Mesi coperti» = pezzi dell\'ultimo ordine ÷ vendite medie al mese degli ultimi 12 mesi.</p>';
 
 		if ( $a['mesi'] ) {
 			echo '<h2>Spesa per mese <small>(senza IVA)</small></h2><table class="widefat striped ssfa-tab" style="max-width:560px"><tbody>';
@@ -469,6 +518,38 @@ jQuery(function ($) {
 });
 </script>
 		<?php
+	}
+
+	/** Aumenti dell'ultima fattura e prodotti venduti che ora costano di più (per rivedere i prezzi di vendita). */
+	private static function box_aumenti() {
+		$aum = (array) get_option( 'ssfa_fatture_aumenti', array() );
+		if ( ! $aum ) {
+			return;
+		}
+		$prod = array();
+		foreach ( SSFA_Monitor::costi() as $sku => $t ) {
+			$comp = is_numeric( str_replace( ',', '.', $t ) ) ? array() : SSFA_Monitor::composizione( $t );
+			$tocc = array_intersect_key( $aum, $comp );
+			if ( ! $tocc ) {
+				continue;
+			}
+			$prima = SSFA_Monitor::costo_di( $sku, gmdate( 'Y-m-d', strtotime( min( array_column( $tocc, 'dal' ) ) ) - DAY_IN_SECONDS ) )[0];
+			$ora   = SSFA_Monitor::costo_di( $sku )[0];
+			if ( null !== $prima && null !== $ora && $ora > $prima ) {
+				$prod[ $sku ] = array( $prima, $ora, $t );
+			}
+		}
+		uasort( $prod, fn( $a, $b ) => ( $b[1] - $b[0] ) <=> ( $a[1] - $a[0] ) );
+		echo '<div style="background:#fcf0f1;border:1px solid #d63638;border-left-width:4px;padding:10px 14px;margin:0 0 16px"><strong>📈 Aumenti di prezzo del fornitore</strong> — già applicati ai costi: le vendite fino al giorno prima usano il prezzo vecchio, quelle dal giorno della fattura il prezzo nuovo.<br>';
+		echo esc_html( implode( ' · ', array_map( fn( $c, $x ) => sprintf( '%s %s → %s € (+%s%%, dal %s)', $c, number_format_i18n( $x['prima'], 2 ), number_format_i18n( $x['ora'], 2 ), number_format_i18n( ( $x['ora'] / $x['prima'] - 1 ) * 100, 1 ), self::dmy( $x['dal'] ) ), array_keys( $aum ), $aum ) ) );
+		if ( $prod ) {
+			echo '<details style="margin-top:6px"><summary><strong>' . esc_html( count( $prod ) ) . ' prodotti in vendita costano di più</strong> — controlla se alzare il prezzo</summary><table class="widefat striped" style="margin-top:6px;max-width:760px"><thead><tr><th>SKU</th><th>Composizione</th><th class="num">Costo prima</th><th class="num">Costo ora</th><th class="num">Differenza</th></tr></thead><tbody>';
+			foreach ( $prod as $sku => $x ) {
+				printf( '<tr><td><code>%s</code></td><td>%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td class="num" style="color:#b32d2e">+%s</td></tr>', esc_html( $sku ), esc_html( $x[2] ), esc_html( self::eur( $x[0] ) ), esc_html( self::eur( $x[1] ) ), esc_html( self::eur( $x[1] - $x[0] ) ) );
+			}
+			printf( '</tbody></table><p>Guadagno e prezzo consigliato per ogni prodotto: <a href="%s">Amazon Sync → Controlli → Guadagno</a>; il prezzo Amazon si cambia con la ✏️ in Ordini AMZ.</p></details>', esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli#ssfa-guadagno' ) ) );
+		}
+		echo '</div>';
 	}
 
 	private static function vista_fatture( $tutte ) {
