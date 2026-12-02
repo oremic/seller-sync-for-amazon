@@ -1113,15 +1113,103 @@ class SSFA_Monitor {
 		if ( ! $nuovi || empty( $s['alerts_on'] ) || ! ssfa_email_lista( $s['alert_email'] ) ) {
 			return 0;
 		}
-		$nomi   = array( 'esaurito' => 'ESAURITO', 'scorta' => 'Scorta bassa', 'perdita' => 'In perdita', 'bb' => 'Buy Box persa', 'venditori' => 'Altri venditori', 'err' => 'Errore scheda' );
-		$riga   = fn( $a ) => ( $nomi[ $a['tipo'] ] ?? '' ) . ': ' . $a['testo'];
-		$testo  = "Novità dai controlli Amazon di " . get_bloginfo( 'name' ) . ":\n\n• " . implode( "\n• ", array_map( $riga, $nuovi ) ) . "\n";
-		$altri  = array_diff_key( $avvisi, $nuovi );
-		if ( $altri ) {
-			$testo .= "\nGià segnalati e ancora aperti:\n• " . implode( "\n• ", array_map( $riga, $altri ) ) . "\n";
-		}
-		$testo .= "\nDettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli' ) . "\n";
-		wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), sprintf( '[%s] Amazon: %d novità', get_bloginfo( 'name' ), count( $nuovi ) ), $testo );
+		self::manda( $avvisi, $nuovi, sprintf( '[%s] Amazon: %d novità', get_bloginfo( 'name' ), count( $nuovi ) ) );
 		return count( $nuovi );
+	}
+
+	/** Rimanda adesso il riepilogo di tutti gli avvisi aperti dell'ultimo controllo. */
+	public static function invia_riepilogo() {
+		$avvisi = (array) ( self::stato()['avvisi'] ?? array() );
+		return $avvisi ? self::manda( $avvisi, array(), sprintf( '[%s] Amazon: riepilogo controlli (%d avvisi)', get_bloginfo( 'name' ), count( $avvisi ) ) ) : false;
+	}
+
+	private static function manda( $avvisi, $nuovi, $oggetto ) {
+		$s = ssfa_settings();
+		return wp_mail(
+			array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ),
+			$oggetto,
+			self::email_html( $avvisi, $nuovi ),
+			array( 'Content-Type: text/html; charset=UTF-8' )
+		);
+	}
+
+	/**
+	 * Email leggibile (anche da inoltrare): divisa tra prodotti spediti da te, dove la quantità
+	 * si cambia subito, e prodotti in logistica Amazon (FBA), che vanno riforniti con un invio.
+	 */
+	public static function email_html( $avvisi, $nuovi = array() ) {
+		$canale = array();
+		foreach ( get_option( 'ssfa_listings', array() ) as $sku => $l ) {
+			$canale[ $sku ] = 0 === stripos( (string) $l['channel'], 'AMAZON' );
+		}
+		$gruppi = array(
+			'esaurito'  => array( 'Esauriti', '#b42318' ),
+			'scorta'    => array( 'Scorta bassa', '#b54708' ),
+			'perdita'   => array( 'In perdita', '#b42318' ),
+			'bb'        => array( 'Buy Box persa', '#6941c6' ),
+			'venditori' => array( 'Altri venditori sulla tua offerta', '#475467' ),
+			'err'       => array( 'Schede con errori', '#b42318' ),
+		);
+		$sezioni = array(
+			'diretti' => array( 'Spedizione diretta (spedisci tu)', 'La quantità si può correggere subito da Seller Central o dal sito.', array() ),
+			'fba'     => array( 'Logistica Amazon (FBA)', 'Per esauriti e scorte basse serve preparare un invio ai magazzini Amazon.', array() ),
+		);
+		foreach ( $avvisi as $k => $a ) {
+			$fba = isset( $a['fba'] ) ? (bool) $a['fba'] : ! empty( $canale[ $a['sku'] ?? '' ] );
+			$sezioni[ $fba ? 'fba' : 'diretti' ][2][ $a['tipo'] ][ $k ] = $a;
+		}
+		$e    = fn( $t ) => esc_html( (string) $t );
+		$link = fn( $sku ) => 'https://sellercentral.amazon.it/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' . rawurlencode( (string) $sku );
+		$td   = 'padding:8px 10px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:14px;';
+
+		$h  = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:760px;margin:0 auto;">';
+		$h .= '<h2 style="margin:0 0 4px;font-size:20px;">Controlli Amazon · ' . $e( get_bloginfo( 'name' ) ) . '</h2>';
+		$h .= '<p style="margin:0 0 16px;color:#475467;font-size:14px;">' . $e( wp_date( 'l j F Y, H:i' ) ) . ' — ' . count( $avvisi ) . ' avvisi aperti' . ( $nuovi ? ', <b>' . count( $nuovi ) . ' nuovi</b>' : '' ) . '</p>';
+
+		// Riepilogo in cima: quanti per sezione e tipo.
+		$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin-bottom:20px;">';
+		foreach ( $sezioni as $sez ) {
+			$pezzi = array();
+			foreach ( $gruppi as $tipo => $g ) {
+				if ( ! empty( $sez[2][ $tipo ] ) ) {
+					$pezzi[] = '<span style="color:' . $g[1] . ';font-weight:600;">' . count( $sez[2][ $tipo ] ) . '</span> ' . $e( mb_strtolower( $g[0] ) );
+				}
+			}
+			$h .= '<tr><td style="' . $td . 'font-weight:600;width:40%;">' . $e( $sez[0] ) . '</td><td style="' . $td . '">' . ( $pezzi ? implode( ' · ', $pezzi ) : '<span style="color:#067647;">tutto ok</span>' ) . '</td></tr>';
+		}
+		$h .= '</table>';
+
+		foreach ( $sezioni as $sez ) {
+			if ( ! $sez[2] ) {
+				continue;
+			}
+			$h .= '<h3 style="margin:24px 0 2px;font-size:18px;border-bottom:2px solid #101828;padding-bottom:4px;">' . $e( $sez[0] ) . '</h3>';
+			$h .= '<p style="margin:0 0 10px;color:#475467;font-size:13px;">' . $e( $sez[1] ) . '</p>';
+			foreach ( $gruppi as $tipo => $g ) {
+				if ( empty( $sez[2][ $tipo ] ) ) {
+					continue;
+				}
+				$righe = $sez[2][ $tipo ];
+				if ( 'err' === $tipo ) { // stesso errore su più schede: il messaggio una volta sola
+					uasort( $righe, fn( $x, $y ) => strcmp( $x['dettaglio'], $y['dettaglio'] ) );
+				}
+				$h .= '<h4 style="margin:16px 0 6px;font-size:15px;color:' . $g[1] . ';">' . $e( $g[0] ) . ' (' . count( $righe ) . ')</h4>';
+				$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;">';
+				$ultimo = null;
+				foreach ( $righe as $k => $a ) {
+					if ( 'err' === $tipo && $a['dettaglio'] !== $ultimo ) {
+						$ultimo = $a['dettaglio'];
+						$h     .= '<tr><td colspan="2" style="' . $td . 'background:#fef3f2;color:#912018;">' . $e( $a['dettaglio'] ) . '</td></tr>';
+					}
+					$nuovo = isset( $nuovi[ $k ] ) ? ' <span style="background:#d92d20;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;">NUOVO</span>' : '';
+					$cod   = $a['sku'] ? '<a href="' . esc_url( $link( $a['sku'] ) ) . '" style="color:#175cd3;">' . $e( $a['sku'] ) . '</a>' : $e( $a['asin'] );
+					$h    .= '<tr><td' . ( 'err' === $tipo ? ' colspan="2"' : '' ) . ' style="' . $td . '">' . $e( mb_strimwidth( (string) $a['titolo'], 0, 95, '…' ) ) . $nuovo . '<br><span style="font-size:12px;color:#667085;">' . $cod . '</span></td>';
+					$h    .= 'err' === $tipo ? '</tr>' : '<td style="' . $td . 'width:38%;">' . $e( $a['dettaglio'] ) . '</td></tr>';
+				}
+				$h .= '</table>';
+			}
+		}
+		$h .= '<p style="margin:24px 0 0;font-size:13px;color:#667085;">Dettagli e correzioni: <a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=controlli' ) ) . '" style="color:#175cd3;">pagina Controlli del plugin</a>.</p></div>';
+		return $h;
 	}
 }
