@@ -867,35 +867,84 @@ class SSFA_Spedizioni {
 
 	/** Email già compilata per la sede del corriere con il riepilogo dei pacchi da sistemare. */
 	private static function bottone_email( $pacchi ) {
-		$s      = ssfa_settings();
-		$righe  = array();
-		$ieri = gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - DAY_IN_SECONDS );
-		foreach ( $pacchi as $p ) {
-			if ( ! $p['tracking'] || self::is_sda( $p['corriere'] ) ) {
-				continue; // solo GLS: la sede GLS non gestisce i pacchi SDA
-			}
-			// Alla sede vanno solo giacenze, problemi e pacchi non affidati (etichetta creata, mai ritirati da GLS da più di un giorno).
-			$stato = $p['stato'] ?? '';
-			$non_affidato = 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri;
-			if ( ! in_array( $stato, array( 'giacenza', 'problema', 'non trovato' ), true ) && ! $non_affidato ) {
-				continue;
-			}
-			$righe[] = '- ' . $p['tracking'] . ' (rif. ' . $p['ordine'] . ', spedito il ' . self::data( $p['spedito'] ) . ') per ' . ( $p['citta'] ?? '' ) . ': ' . ( $non_affidato ? 'NON AFFIDATO (etichetta creata, mai ritirato)' : ucfirst( $stato ) ) . ' — ' . ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) . ': ' . ( $p['evento'] ?? '' ) . ( ! empty( $p['point'] ) ? ' [GLS Point: ' . $p['point'] . ']' : '' ) . ( $p['entro'] ? ' (consegna promessa entro il ' . self::data( $p['entro'] ) . ')' : '' );
-		}
-		if ( ! $righe ) {
+		$m = self::email_gls( $pacchi );
+		if ( ! $m ) {
 			return '';
 		}
-		$ogg  = 'Segnalazione spedizioni' . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . get_bloginfo( 'name' );
-		$body = "Buongiorno,\nvi segnalo queste spedizioni in giacenza, con problemi di consegna o non ancora affidate a GLS. Vi chiedo di verificarle e di farmi sapere come procedere:\n\n" . implode( "\n", $righe ) . "\n\nGrazie,\n" . get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? ' (cliente ' . $s['gls_cliente'] . ', sede ' . $s['gls_sede'] . ')' : '' );
+		$s = ssfa_settings();
 		return sprintf(
 			'<a class="button button-primary" style="vertical-align:middle;margin-left:8px" href="mailto:%s?%ssubject=%s&body=%s" title="%s">✉️ Email alla sede GLS (%d pacchi)</a>%s',
 			esc_attr( str_replace( ' ', '', $s['gls_email'] ) ),
 			$s['gls_email_cc'] ? 'cc=' . esc_attr( str_replace( ' ', '', $s['gls_email_cc'] ) ) . '&' : '',
-			rawurlencode( $ogg ),
-			rawurlencode( $body ),
+			rawurlencode( $m['oggetto'] ),
+			rawurlencode( $m['testo'] ),
 			esc_attr( 'A: ' . ( $s['gls_email'] ? $s['gls_email'] : '—' ) . ( $s['gls_email_cc'] ? ' · Cc: ' . $s['gls_email_cc'] : '' ) ),
-			count( $righe ),
+			$m['n'],
 			$s['gls_email'] ? '' : ' <small style="font-weight:normal">(scrivi l\'email della sede in Impostazioni → GLS Italia)</small>'
+		);
+	}
+
+	/**
+	 * Testo della segnalazione alla sede GLS: solo giacenze, problemi e pacchi non affidati,
+	 * raggruppati per tipo, un blocco per spedizione (testo semplice: il mailto non supporta l'HTML).
+	 */
+	public static function email_gls( $pacchi ) {
+		$s      = ssfa_settings();
+		$ieri   = gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - DAY_IN_SECONDS );
+		$tipi   = array(
+			'giacenza'     => array( 'IN GIACENZA', 'Vi chiedo il motivo della giacenza e di riprogrammare la consegna.' ),
+			'problema'     => array( 'PROBLEMI DI CONSEGNA', 'Vi chiedo di verificare e di farmi sapere come procedere.' ),
+			'non trovato'  => array( 'SENZA INFORMAZIONI DI TRACKING', 'Il tracking non restituisce informazioni: vi chiedo di verificare.' ),
+			'non affidato' => array( 'NON ANCORA RITIRATI DA GLS', 'Etichetta creata ma il pacco risulta mai ritirato: vi chiedo di passare a ritirarlo.' ),
+		);
+		$gruppi = array();
+		foreach ( $pacchi as $p ) {
+			if ( ! $p['tracking'] || self::is_sda( $p['corriere'] ) ) {
+				continue; // solo GLS: la sede GLS non gestisce i pacchi SDA
+			}
+			$stato = $p['stato'] ?? '';
+			if ( 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri ) {
+				$stato = 'non affidato';
+			}
+			if ( ! isset( $tipi[ $stato ] ) ) {
+				continue;
+			}
+			$b = array(
+				'Spedizione:   ' . $p['tracking'],
+				'Rif. ordine:  ' . $p['ordine'],
+				'Spedita il:   ' . self::data( $p['spedito'] ),
+				'Destinazione: ' . ( $p['citta'] ?? '' ),
+			);
+			if ( 'non affidato' !== $stato && ! empty( $p['evento'] ) ) {
+				$b[] = 'Ultimo stato: ' . trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ' - ' . $p['evento'];
+			}
+			if ( ! empty( $p['point'] ) ) {
+				$b[] = 'GLS Point:    ' . $p['point'];
+			}
+			if ( ! empty( $p['entro'] ) ) {
+				$b[] = 'Consegna promessa entro il ' . self::data( $p['entro'] );
+			}
+			$gruppi[ $stato ][] = implode( "\n", $b );
+		}
+		if ( ! $gruppi ) {
+			return null;
+		}
+		$n    = 0;
+		$riep = array();
+		$corpo = '';
+		foreach ( $tipi as $k => $t ) {
+			if ( empty( $gruppi[ $k ] ) ) {
+				continue;
+			}
+			$n      += count( $gruppi[ $k ] );
+			$riep[]  = '- ' . count( $gruppi[ $k ] ) . ' ' . str_ireplace( 'gls', 'GLS', mb_strtolower( $t[0] ) );
+			$corpo  .= "\n\n" . str_repeat( '=', 40 ) . "\n" . $t[0] . ' (' . count( $gruppi[ $k ] ) . ")\n" . $t[1] . "\n" . str_repeat( '=', 40 ) . "\n\n" . implode( "\n\n", $gruppi[ $k ] );
+		}
+		$firma = get_bloginfo( 'name' ) . ( $s['gls_cliente'] ? "\nCodice cliente " . $s['gls_cliente'] . ( $s['gls_sede'] ? ' - sede ' . $s['gls_sede'] : '' ) : '' );
+		return array(
+			'n'       => $n,
+			'oggetto' => 'Segnalazione ' . $n . ( 1 === $n ? ' spedizione' : ' spedizioni' ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . get_bloginfo( 'name' ),
+			'testo'   => "Buongiorno,\nvi segnalo queste spedizioni da verificare:\n" . implode( "\n", $riep ) . $corpo . "\n\n\nGrazie e buon lavoro,\n" . $firma,
 		);
 	}
 }
