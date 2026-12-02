@@ -821,7 +821,8 @@ class SSFA_Ordini_Amz {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		$n      = in_array( (int) ( $_GET['mesi'] ?? 6 ), array( 3, 6, 12 ), true ) ? (int) $_GET['mesi'] : 6; // phpcs:ignore
+		$n      = (int) ( $_GET['mesi'] ?? 6 ); // phpcs:ignore
+		$n      = in_array( $n, array( 3, 6, 12 ), true ) ? $n : 6;
 		$canale = in_array( $_GET['canale'] ?? '', array( 'amazon', 'sito' ), true ) ? $_GET['canale'] : ''; // phpcs:ignore
 		$q      = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ); // phpcs:ignore
 		$d      = self::riordino( $n, $canale );
@@ -884,7 +885,8 @@ class SSFA_Ordini_Amz {
 		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_riordino' ) ) {
 			wp_die( 'Non autorizzato.' );
 		}
-		$n      = in_array( (int) ( $_GET['mesi'] ?? 6 ), array( 3, 6, 12 ), true ) ? (int) $_GET['mesi'] : 6;
+		$n      = (int) ( $_GET['mesi'] ?? 6 ); // phpcs:ignore
+		$n      = in_array( $n, array( 3, 6, 12 ), true ) ? $n : 6;
 		$canale = in_array( $_GET['canale'] ?? '', array( 'amazon', 'sito' ), true ) ? $_GET['canale'] : '';
 		$q      = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) );
 		$d      = self::riordino( $n, $canale );
