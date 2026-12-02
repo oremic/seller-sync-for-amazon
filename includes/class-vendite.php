@@ -370,15 +370,15 @@ class SSFA_Vendite {
 				continue;
 			}
 			// Un pagamento "differito" e il suo "rilascio" sono due transazioni collegate dello stesso importo: si conta una volta.
-			$chiave = self::chiave_tx( $t );
+			$chiavi = self::chiavi_tx( $t );
 			$fatte  = array_filter( (array) $w->get_meta( '_ssfa_tx' ) );
-			if ( in_array( $chiave, $fatte, true ) ) {
+			if ( array_intersect( $chiavi, $fatte ) ) {
 				continue;
 			}
 			list( $merce, $commissioni ) = self::scomponi( $t );
 			$w->update_meta_data( '_ssfa_incasso', round( (float) $w->get_meta( '_ssfa_incasso' ) + (float) ( $t['totalAmount']['currencyAmount'] ?? 0 ), 2 ) );
 			$w->update_meta_data( '_ssfa_commissioni', round( (float) $w->get_meta( '_ssfa_commissioni' ) + $commissioni, 2 ) );
-			$fatte[] = $chiave;
+			$fatte = array_values( array_unique( array_merge( $fatte, $chiavi ) ) );
 			$w->update_meta_data( '_ssfa_tx', $fatte );
 			$w->save();
 			if ( 'Refund' === ( $t['transactionType'] ?? '' ) && $merce < 0 ) {
@@ -412,14 +412,21 @@ class SSFA_Vendite {
 		return $d;
 	}
 
-	/** Chiave unica di una transazione: quella del pagamento differito originale, se c'è. */
-	private static function chiave_tx( $t ) {
+	/**
+	 * Chiavi che identificano un movimento: il suo codice, il pagamento differito collegato e,
+	 * per le spedizioni, tipo + numero di spedizione (i dati più vecchi non collegano differito e rilascio).
+	 */
+	private static function chiavi_tx( $t ) {
+		$k = array( $t['transactionId'] );
 		foreach ( (array) ( $t['relatedIdentifiers'] ?? array() ) as $ri ) {
-			if ( 'DEFERRED_TRANSACTION_ID' === ( $ri['relatedIdentifierName'] ?? '' ) ) {
-				return $ri['relatedIdentifierValue'];
+			$n = $ri['relatedIdentifierName'] ?? '';
+			if ( 'DEFERRED_TRANSACTION_ID' === $n || 'RELEASE_TRANSACTION_ID' === $n ) {
+				$k[] = $ri['relatedIdentifierValue'];
+			} elseif ( 'SHIPMENT_ID' === $n && 'Shipment' === ( $t['transactionType'] ?? '' ) ) {
+				$k[] = 'spedizione:' . $ri['relatedIdentifierValue'];
 			}
 		}
-		return $t['transactionId'];
+		return array_values( array_unique( $k ) );
 	}
 
 	public static function id_ordine( $t ) {
