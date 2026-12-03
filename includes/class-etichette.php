@@ -81,6 +81,85 @@ class SSFA_Etichette {
 		return $tutte;
 	}
 
+	const SIGLE = 'AG,AL,AN,AO,AP,AQ,AR,AT,AV,BA,BG,BI,BL,BN,BO,BR,BS,BT,BZ,CA,CB,CE,CH,CL,CN,CO,CR,CS,CT,CZ,EN,FC,FE,FG,FI,FM,FR,GE,GO,GR,IM,IS,KR,LC,LE,LI,LO,LT,LU,MB,MC,ME,MI,MN,MO,MS,MT,NA,NO,NU,OR,PA,PC,PD,PE,PG,PI,PN,PO,PR,PT,PU,PV,PZ,RA,RC,RE,RG,RI,RM,RN,RO,SA,SI,SO,SP,SR,SS,SU,SV,TA,TE,TN,TO,TP,TR,TS,TV,UD,VA,VB,VC,VE,VI,VR,VT,VV';
+
+	/** La provincia è una sigla italiana valida? */
+	public static function provincia_ok( $p ) {
+		return in_array( strtoupper( trim( (string) $p ) ), explode( ',', self::SIGLE ), true );
+	}
+
+	/**
+	 * Stato su Amazon degli ordini in attesa (per non spedire due volte quelli già partiti con un altro corriere):
+	 * riferimento => array( st, corr, trk ). Una lettura della lista ordini, tenuta 10 minuti.
+	 */
+	public static function stato_amazon( $att ) {
+		$rif = array();
+		$da  = time();
+		foreach ( (array) $att as $s ) {
+			if ( preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) ( $s['riferimento'] ?? '' ) ) ) {
+				$rif[ $s['riferimento'] ] = true;
+				$da                       = min( $da, strtotime( (string) ( $s['inserita'] ?? 'now' ) ) ?: time() );
+			}
+		}
+		if ( ! $rif || ! class_exists( 'SSFA_API' ) ) {
+			return array();
+		}
+		$k   = 'ssfa_et_amz_' . md5( implode( ',', array_keys( $rif ) ) );
+		$out = get_transient( $k );
+		if ( is_array( $out ) ) {
+			return $out;
+		}
+		$out   = array();
+		$token = null;
+		$giri  = 0;
+		do {
+			$q = array(
+				'marketplaceIds'    => ssfa_settings()['marketplace_id'],
+				'createdAfter'      => gmdate( 'Y-m-d\TH:i:s\Z', $da - 20 * DAY_IN_SECONDS ),
+				'includedData'      => 'PACKAGES,FULFILLMENT',
+				'maxResultsPerPage' => 100,
+			);
+			if ( $token ) {
+				$q['paginationToken'] = $token;
+			}
+			$r = SSFA_API::request( 'GET', '/orders/2026-01-01/orders', $q );
+			if ( is_wp_error( $r ) || 200 !== $r['code'] ) {
+				return array(); // senza dati Amazon la pagina funziona come prima
+			}
+			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
+				if ( isset( $rif[ $o['orderId'] ?? '' ] ) ) {
+					$pk                    = ( $o['packages'] ?? array() )[0] ?? array();
+					$out[ $o['orderId'] ] = array(
+						'st'   => (string) ( $o['fulfillment']['fulfillmentStatus'] ?? '' ),
+						'corr' => (string) ( $pk['carrier'] ?? '' ),
+						'trk'  => (string) ( $pk['trackingNumber'] ?? '' ),
+					);
+				}
+			}
+			$token = $r['body']['pagination']['nextToken'] ?? null;
+			if ( $token ) {
+				usleep( 600000 );
+			}
+		} while ( $token && ++$giri < 10 );
+		set_transient( $k, $out, 10 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
+	/** Già spedito (o annullato) su Amazon: motivo da mostrare, altrimenti ''. */
+	public static function gia_spedito( $s, $amz ) {
+		$a = $amz[ $s['riferimento'] ?? '' ] ?? null;
+		if ( ! $a ) {
+			return '';
+		}
+		if ( 'CANCELLED' === $a['st'] ) {
+			return 'ordine annullato su Amazon';
+		}
+		if ( in_array( $a['st'], array( 'SHIPPED', 'PARTIALLY_SHIPPED' ), true ) ) {
+			return 'già spedito' . ( $a['corr'] ? ' con ' . $a['corr'] : '' ) . ( $a['trk'] ? ' ' . $a['trk'] : '' );
+		}
+		return '';
+	}
+
 	/** Spedizioni con LDV generata da qui (ultimi 14 giorni): id => dati. */
 	public static function pronte() {
 		$p = (array) get_option( self::PRONTE, array() );
@@ -136,11 +215,23 @@ class SSFA_Etichette {
 		foreach ( is_wp_error( $att ) ? array() : $att as $s ) {
 			$info[ (int) $s['id'] ] = $s;
 		}
+		$amz  = self::stato_amazon( $info );
+		$tolti = array();
+		foreach ( $ids as $i => $id ) {
+			$g = isset( $info[ $id ] ) ? self::gia_spedito( $info[ $id ], $amz ) : '';
+			if ( '' !== $g ) {
+				$tolti[] = ( $info[ $id ]['riferimento'] ?? $id ) . ' (' . $g . ')';
+				unset( $ids[ $i ] );
+			}
+		}
+		if ( ! $ids ) {
+			wp_send_json_error( 'Nessuna generata: ' . implode( ' · ', $tolti ) );
+		}
 		$pronte = (array) get_option( self::PRONTE, array() );
 		$tel    = (array) get_option( self::TEL, array() );
 		$ok     = 0;
-		$err    = array();
-		foreach ( array_chunk( $ids, 100 ) as $pezzo ) {
+		$err    = $tolti ? array( 'saltate perché ' . implode( ' · ', $tolti ) ) : array();
+		foreach ( array_chunk( array_values( $ids ), 100 ) as $pezzo ) {
 			$b = self::api( 'POST', '/spedizioni/genera-ldv', array( 'ids' => $pezzo, 'includiPdf' => false ), 180 );
 			if ( is_wp_error( $b ) ) {
 				$err[] = $b->get_error_message();
@@ -272,6 +363,7 @@ class SSFA_Etichette {
 		$formato = 'zpl' === get_user_meta( get_current_user_id(), 'ssfa_formato_etichette', true ) ? 'zpl' : 'pdf';
 		$att     = self::in_attesa();
 		$pronte  = self::pronte();
+		$amz     = is_wp_error( $att ) ? array() : self::stato_amazon( $att );
 		echo '<p class="ssfa-sotto" style="font-size:14px">Le spedizioni in attesa nell\'area di preparazione di spedireonline (ordini dei negozi collegati e spedizioni inserite nel portale). Seleziona quelle da spedire, genera le lettere di vettura, stampa le etichette e prenota il ritiro. Colli, peso e indirizzo si correggono nel portale prima di generare.</p>';
 
 		echo '<h2>Da generare</h2>';
@@ -280,24 +372,35 @@ class SSFA_Etichette {
 			$att = array();
 		}
 		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button><button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		$gia = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) );
+		$pv  = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! self::provincia_ok( $s['destinatario']['provincia'] ?? '' ) );
+		if ( $gia ) {
+			printf( '<div class="notice notice-warning inline"><p><strong>%d spedizioni sono già partite (o annullate) su Amazon</strong>: sono in grigio e non si possono selezionare. Scartale dal portale spedireonline (Area di preparazione), così non ricompaiono.</p></div>', count( $gia ) );
+		}
+		if ( $pv ) {
+			printf( '<div class="notice notice-error inline"><p><strong>%d spedizioni con la provincia non valida</strong> (serve la sigla di 2 lettere, es. RM): correggila nel portale prima di generare, altrimenti SDA la rifiuta.</p></div>', count( $pv ) );
+		}
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>Telefono</th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Contrassegno</th><th>Servizio</th><th>Inserita</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $att as $s ) {
 			$d   = (array) ( $s['destinatario'] ?? array() );
 			$err = 'ERRORE' === ( $s['stato'] ?? '' );
+			$g   = self::gia_spedito( $s, $amz );
+			$pok = self::provincia_ok( $d['provincia'] ?? '' );
 			printf(
-				'<tr%s><th class="check-column"><input type="checkbox" value="%d"></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
-				$err ? ' style="background:#fcf0f1"' : '',
+				'<tr%s><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
+				'' !== $g ? ' style="opacity:.45"' : ( $err || ! $pok ? ' style="background:#fcf0f1"' : '' ),
 				(int) $s['id'],
+				'' !== $g ? ' disabled' : '',
 				esc_html( (string) ( $s['riferimento'] ?? $s['id'] ) ),
 				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ),
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ), // phpcs:ignore
 				esc_html( (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) ),
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( (int) ( $s['colli'] ?? 1 ) . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( (string) ( $s['servizio'] ?? '' ) ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
-				$err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : '<span class="ssfa-pill blu">da generare</span>' // phpcs:ignore
+				'' !== $g ? '<span class="ssfa-pill">' . esc_html( $g ) . '</span>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : '<span class="ssfa-pill blu">da generare</span>' ) // phpcs:ignore
 			);
 		}
 		if ( ! $att ) {
@@ -351,7 +454,7 @@ jQuery(function ($) {
 		$('#ssfa-et-ritiro').prop('disabled', !n).text('🚚 Prenota ritiro (' + n + ')');
 	}
 	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input', function () {
-		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input').prop('checked', this.checked); }
+		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input:not(:disabled)').prop('checked', this.checked); }
 		aggiorna();
 	});
 	aggiorna();
