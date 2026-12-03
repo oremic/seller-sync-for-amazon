@@ -957,6 +957,16 @@ class SSFA_Spedizioni {
 		return preg_match( '/(\d\d)\/(\d\d)\/(\d{4})\D+(\d\d):(\d\d)/', (string) $quando, $m ) ? gmmktime( (int) $m[4], (int) $m[5], 0, (int) $m[2], (int) $m[1], (int) $m[3] ) : null;
 	}
 
+	/** Ore lavorative in giorni e ore: 234 → "9 giorni e 18 ore". */
+	public static function giorni_ore( $ore ) {
+		$t = (int) round( $ore );
+		$g = intdiv( $t, 24 );
+		$h = $t % 24;
+		$gs = $g ? $g . ( 1 === $g ? ' giorno' : ' giorni' ) : '';
+		$hs = $h ? $h . ( 1 === $h ? ' ora' : ' ore' ) : '';
+		return $gs && $hs ? $gs . ' e ' . $hs : ( $gs . $hs ? $gs . $hs : '0 ore' );
+	}
+
 	/** Ore lavorative (lunedì–venerdì) tra due momenti. */
 	private static function ore_lavorative( $da, $a ) {
 		$ore = 0;
@@ -1105,13 +1115,13 @@ class SSFA_Spedizioni {
 		}
 		// Tempi di consegna.
 		$pct = fn( $x ) => $st['consegnati'] ? round( 100 * $x / $st['consegnati'] ) . '%' : '—';
-		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in ore lavorative lunedì–venerdì.</p>';
+		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in tempo lavorativo lunedì–venerdì (sabato e domenica non contano).</p>';
 		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><th style="' . $th . '">Consegnate</th><th style="' . $th . '">Oltre 24 ore</th><th style="' . $th . '">Oltre 48 ore</th><th style="' . $th . '">Oltre 72 ore</th><th style="' . $th . '">Media</th></tr><tr>';
 		$h  .= '<td style="' . $td . 'font-size:15px;font-weight:600;">' . $st['consegnati'] . '</td>';
 		foreach ( array( 24 => '#b54708', 48 => '#c4320a', 72 => '#b42318' ) as $soglia => $col ) {
 			$h .= '<td style="' . $td . 'font-size:15px;"><b style="color:' . $col . ';">' . $st['oltre'][ $soglia ] . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $st['oltre'][ $soglia ] ) . ')</span></td>';
 		}
-		$h .= '<td style="' . $td . 'font-size:15px;">' . $e( number_format_i18n( $st['media'], 0 ) ) . ' ore</td></tr></table>';
+		$h .= '<td style="' . $td . 'font-size:15px;">' . $e( self::giorni_ore( $st['media'] ) ) . '</td></tr></table>';
 		if ( $st['ritardi'] ) {
 			$h .= '<p style="margin:6px 0 0;font-size:13px;">' . $st['ritardi'] . ' consegne hanno avuto il passaggio «la spedizione non è arrivata presso la sede GLS destinataria».</p>';
 		}
@@ -1119,9 +1129,9 @@ class SSFA_Spedizioni {
 			if ( ! $elenco ) {
 				return '';
 			}
-			$o = '<h4 style="margin:16px 0 6px;font-size:14px;">' . $e( $titolo ) . ' (' . count( $elenco ) . ')</h4><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Partita</th><th style="' . $th . '">' . ( $aperti ? 'Stato' : 'Consegnata' ) . '</th><th style="' . $th . '">Ore lavorative</th></tr>';
+			$o = '<h4 style="margin:16px 0 6px;font-size:14px;">' . $e( $titolo ) . ' (' . count( $elenco ) . ')</h4><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Partita</th><th style="' . $th . '">' . ( $aperti ? 'Stato' : 'Consegnata' ) . '</th><th style="' . $th . '">Tempo (lun–ven)</th></tr>';
 			foreach ( array_slice( $elenco, 0, 40 ) as $r ) {
-				$o .= '<tr><td style="' . $td . '">' . $e( $r['tracking'] ) . '</td><td style="' . $td . '">' . $e( $r['ordine'] ) . '</td><td style="' . $td . '">' . $e( gmdate( 'd/m H:i', $r['partito'] ) ) . '</td><td style="' . $td . '">' . $e( $aperti ? $r['stato'] : gmdate( 'd/m H:i', $r['arrivo'] ) . ( $r['luogo'] ? ' · ' . $r['luogo'] : '' ) ) . '</td><td style="' . $td . 'font-weight:600;">' . $e( number_format_i18n( $r['ore'], 0 ) ) . '</td></tr>';
+				$o .= '<tr><td style="' . $td . '">' . $e( $r['tracking'] ) . '</td><td style="' . $td . '">' . $e( $r['ordine'] ) . '</td><td style="' . $td . '">' . $e( gmdate( 'd/m H:i', $r['partito'] ) ) . '</td><td style="' . $td . '">' . $e( $aperti ? $r['stato'] : gmdate( 'd/m H:i', $r['arrivo'] ) . ( $r['luogo'] ? ' · ' . $r['luogo'] : '' ) ) . '</td><td style="' . $td . 'font-weight:600;white-space:nowrap;">' . $e( self::giorni_ore( $r['ore'] ) ) . '</td></tr>';
 			}
 			return $o . '</table>';
 		};
