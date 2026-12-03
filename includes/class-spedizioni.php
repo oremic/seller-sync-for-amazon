@@ -838,9 +838,9 @@ class SSFA_Spedizioni {
 	/* ---------- Avvisi: cliente e sede del corriere ---------- */
 
 	/** Testo per il cliente, secondo lo stato del pacco. */
-	public static function testo_cliente( $p ) {
+	public static function testo_cliente( $p, $risposta = false ) {
 		$neg = get_bloginfo( 'name' );
-		$ciao = 'Buongiorno' . ( ! empty( $p['nome_cli'] ) ? ' ' . $p['nome_cli'] : '' ) . ', le scriviamo per il suo ordine ' . $p['ordine'] . ' (' . $p['prodotti'] . ').';
+		$ciao = 'Buongiorno' . ( ! empty( $p['nome_cli'] ) ? ' ' . $p['nome_cli'] : '' ) . ( $risposta ? ', grazie per averci contattato per il suo ordine ' : ', le scriviamo per il suo ordine ' ) . $p['ordine'] . ' (' . $p['prodotti'] . ').';
 		switch ( $p['stato'] ?? '' ) {
 			case 'da ritirare al point':
 				$t = ' Il pacco è disponibile per il ritiro presso il GLS Point' . ( ! empty( $p['point'] ) ? ': ' . $p['point'] : '' ) . '. Può ritirarlo con il codice ricevuto da GLS via email o SMS (tracking ' . $p['tracking'] . '). Se non viene ritirato nei prossimi giorni torna indietro: ci scriva se ha bisogno di aiuto.';
@@ -861,35 +861,53 @@ class SSFA_Spedizioni {
 		return '' === $n ? '' : ucfirst( strtolower( strtok( $n, ' ' ) ) );
 	}
 
-	/** WhatsApp per gli ordini del sito; per Amazon la messaggistica Amazon (le regole Amazon vietano altri canali). */
+	/** Numero per WhatsApp (39 + cellulare) e da leggere ("329 732 0046"). */
+	private static function numero( $tel ) {
+		$d = preg_replace( '/\D/', '', (string) $tel );
+		if ( 0 === strpos( $d, '0039' ) ) {
+			$d = substr( $d, 2 );
+		}
+		$naz = ( 12 === strlen( $d ) || 11 === strlen( $d ) ) && 0 === strpos( $d, '39' ) ? substr( $d, 2 ) : $d;
+		$wa  = '' === $naz ? '' : ( $naz === $d ? '39' . $d : $d );
+		$vis = preg_match( '/^3\d{9}$/', $naz ) ? substr( $naz, 0, 3 ) . ' ' . substr( $naz, 3, 3 ) . ' ' . substr( $naz, 6 ) : $naz;
+		return array( 'wa' => '3' === ( $naz[0] ?? '' ) ? $wa : '', 'vis' => $vis, 'tel' => '' === $naz ? '' : '+' . ( $naz === $d ? '39' . $d : $d ) );
+	}
+
+	/**
+	 * Pulsanti "Avvisa il cliente": chiama, WhatsApp, copia o condividi il messaggio.
+	 * Per Amazon WhatsApp è solo per rispondere a chi ti ha scritto lui (helpdesk): chiede conferma.
+	 */
 	public static function bottone_cliente( $p ) {
+		$amz   = 'amazon' === $p['canale'];
 		$testo = self::testo_cliente( $p );
-		$tel   = preg_replace( '/[^\d+]/', '', (string) ( $p['tel_cli'] ?? '' ) );
-		$out   = self::script_condividi();
-		// Telefono: chiama + copia (Amazon consente di telefonare per un problema di consegna).
-		if ( $tel ) {
+		$n     = self::numero( $p['tel_cli'] ?? '' );
+		$out   = self::script_condividi() . '<div class="ssfa-avvisa">';
+		if ( $n['tel'] ) {
 			$out .= sprintf(
-				'<span class="ssfa-azioni"><a class="button button-small" href="tel:%1$s" title="Chiama il cliente">📞 %2$s</a><button type="button" class="button button-small ssfa-cp" data-testo="%2$s" title="Copia il numero">📋</button></span>',
-				esc_attr( $tel ),
-				esc_html( $tel )
+				'<div class="ssfa-tel"><a href="tel:%1$s" title="Chiama il cliente">📞 %2$s</a><button type="button" class="ssfa-cp ssfa-ico" data-testo="%2$s" title="Copia il numero">⧉</button></div>',
+				esc_attr( $n['tel'] ),
+				esc_html( $n['vis'] )
+			);
+		} else {
+			$out .= '<div class="ssfa-tel" style="color:#8c8f94">nessun telefono</div>';
+		}
+		$out .= '<div class="ssfa-azioni">';
+		if ( $n['wa'] ) {
+			$out .= sprintf(
+				'<a class="button button-small ssfa-wa%s" href="https://wa.me/%s?text=%s" target="_blank" rel="noopener" title="%s">💬 %s</a>',
+				$amz ? ' ssfa-wa-amz' : '',
+				esc_attr( $n['wa'] ),
+				rawurlencode( $amz ? self::testo_cliente( $p, true ) : $testo ),
+				$amz ? 'Rispondi su WhatsApp al cliente che ti ha contattato' : 'Scrivi al cliente su WhatsApp',
+				$amz ? 'Rispondi' : 'WhatsApp'
 			);
 		}
-		// Messaggio: copia o condividi (da incollare nella messaggistica di Seller Central o in WhatsApp).
 		$out .= sprintf(
-			'<span class="ssfa-azioni"><button type="button" class="button button-small ssfa-cp" data-testo="%1$s" title="Copia il messaggio per il cliente">📋 Copia messaggio</button><button type="button" class="button button-small ssfa-condividi" data-testo="%1$s" data-titolo="%2$s" title="Condividi il messaggio (Note, Mail, Seller Central…)">📤 Condividi</button></span>',
+			'<button type="button" class="button button-small ssfa-cp" data-testo="%1$s" title="Copia il messaggio per il cliente">📋</button><button type="button" class="button button-small ssfa-condividi" data-testo="%1$s" data-titolo="%2$s" title="Condividi il messaggio (Seller Central, Mail, Note…)">📤</button>',
 			esc_attr( $testo ),
 			esc_attr( 'Ordine ' . $p['ordine'] )
 		);
-		if ( 'amazon' !== $p['canale'] ) {
-			$wa = preg_replace( '/\D/', '', $tel );
-			if ( 10 === strlen( $wa ) && '3' === $wa[0] ) {
-				$wa = '39' . $wa;
-			}
-			$out .= $wa ? sprintf( '<span class="ssfa-azioni"><a class="button button-small" style="background:#25d366;border-color:#1da851;color:#fff" href="https://wa.me/%s?text=%s" target="_blank">WhatsApp</a></span>', esc_attr( $wa ), rawurlencode( $testo ) ) : '';
-		} elseif ( ! $tel ) {
-			$out = '<small style="display:block;color:#8c8f94">nessun telefono</small>' . $out;
-		}
-		return $out;
+		return $out . '</div></div>';
 	}
 
 	/** Script (una volta per pagina) dei pulsanti Copia e Condividi. */
@@ -899,10 +917,11 @@ class SSFA_Spedizioni {
 			return '';
 		}
 		$fatto = true;
-		return '<style>.ssfa-azioni{display:flex;gap:4px;margin:2px 0;flex-wrap:wrap}.ssfa-azioni .button{white-space:nowrap}</style><script>jQuery(function($){'
+		return '<style>.ssfa-avvisa{min-width:190px}.ssfa-tel{display:flex;align-items:center;gap:6px;white-space:nowrap;margin-bottom:5px;font-weight:600}.ssfa-tel a{text-decoration:none}.ssfa-ico{border:0;background:none;cursor:pointer;color:#2271b1;font-size:14px;padding:0 2px}.ssfa-azioni{display:flex;gap:4px;flex-wrap:nowrap}.ssfa-azioni .button{white-space:nowrap;margin:0}.ssfa-wa{background:#25d366!important;border-color:#1da851!important;color:#fff!important}.ssfa-wa:hover{background:#1da851!important}</style><script>jQuery(function($){'
 			. 'function ok($b,t){var v=$b.html();$b.text(t);setTimeout(function(){$b.html(v);},1600);}'
 			. 'function copia(t,$b){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){ok($b,"✅ Copiato");});}else{var a=$("<textarea>").val(t).appendTo("body").select();document.execCommand("copy");a.remove();ok($b,"✅ Copiato");}}'
 			. '$(document).on("click",".ssfa-cp",function(e){e.preventDefault();copia(String($(this).data("testo")),$(this));});'
+			. '$(document).on("click",".ssfa-wa-amz",function(e){if(!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();}});'
 			. '$(document).on("click",".ssfa-condividi",function(e){e.preventDefault();var $b=$(this),t=String($b.data("testo"));if(navigator.share){navigator.share({title:String($b.data("titolo")),text:t}).catch(function(){});}else{copia(t,$b);}});'
 			. '});</script>';
 	}
