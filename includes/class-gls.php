@@ -16,6 +16,7 @@ class SSFA_Gls {
 	const NS   = 'https://labelservice.gls-italy.com/';
 	const OPZ  = 'ssfa_gls_sped';   // tracking => dati della spedizione creata da qui
 	const CONT = 'ssfa_gls_contatore';
+	const FIX  = 'ssfa_gls_fix';    // id spedireonline => etichetta rifiutata da GLS (indirizzo fuori stradario)
 
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_gls_ws', array( __CLASS__, 'ajax' ) );
@@ -154,6 +155,97 @@ class SSFA_Gls {
 		return '';
 	}
 
+	/**
+	 * Controllo dell'indirizzo sullo stradario GLS (CheckAddress), con cache di un giorno.
+	 * Restituisce array( esito: ok|comune|indirizzo, msg, sugg: indirizzi o località proposti da GLS ).
+	 */
+	public static function verifica( $d ) {
+		$c    = self::cred();
+		$dati = array(
+			'SedeGls'            => $c['sede'],
+			'CodiceClienteGls'   => $c['cliente'],
+			'PasswordClienteGls' => $c['pass'],
+			'SiglaProvincia'     => strtoupper( (string) ( $d['provincia'] ?? '' ) ),
+			'Cap'                => (string) ( $d['cap'] ?? '' ),
+			'Localita'           => (string) ( $d['localita'] ?? '' ),
+			'Indirizzo'          => (string) ( $d['indirizzo'] ?? '' ),
+		);
+		$k = 'ssfa_glsck2_' . md5( wp_json_encode( array_slice( $dati, 3 ) ) );
+		$v = get_transient( $k );
+		if ( is_array( $v ) ) {
+			return $v;
+		}
+		$r = wp_remote_post( 'https://checkaddress.gls-italy.com/wsCheckAddress.asmx/CheckAddress', array( 'timeout' => 30, 'body' => $dati ) );
+		$b = is_wp_error( $r ) ? '' : (string) wp_remote_retrieve_body( $r );
+		$x = new DOMDocument();
+		if ( '' === $b || ! @$x->loadXML( $b, LIBXML_NONET ) ) { // phpcs:ignore
+			return array( 'esito' => 'ok', 'msg' => '', 'sugg' => array() );
+		}
+		$msg  = self::testo( $x->documentElement, 'Esito' );
+		$sugg = array();
+		$esito = 'ok';
+		if ( preg_match( '/comune non identificat|localit. non/i', $msg ) ) {
+			$esito = 'comune';
+		} elseif ( preg_match( '/indirizzo non identificat/i', $msg ) ) {
+			$esito = 'indirizzo';
+		}
+		foreach ( $x->getElementsByTagName( 'Address' ) as $a ) {
+			if ( 'indirizzo' === $esito ) {
+				$i = self::testo( $a, 'Indirizzo' );
+			} else {
+				$i = trim( self::testo( $a, 'Comune' ) . ' ' . self::testo( $a, 'Frazione' ) ) . ' (' . self::testo( $a, 'SiglaProvincia' ) . ') ' . self::testo( $a, 'Cap' );
+				// Solo le località della stessa provincia: le altre non c'entrano.
+				if ( strtoupper( self::testo( $a, 'SiglaProvincia' ) ) !== $dati['SiglaProvincia'] ) {
+					continue;
+				}
+			}
+			if ( '' !== trim( $i ) ) {
+				$sugg[] = $i;
+			}
+		}
+		$sugg = array_values( array_unique( $sugg ) );
+		if ( 'indirizzo' === $esito ) {
+			// Prima le vie con più parole in comune con quella scritta dal cliente ("XV Traversa" → "Via Traversa Xv").
+			$parole = fn( $t ) => array_diff( preg_split( '/[^a-z0-9]+/', strtolower( remove_accents( $t ) ), -1, PREG_SPLIT_NO_EMPTY ), array( 'via', 'viale', 'piazza', 'n', 'nr', 'snc', 'v', 'p', 'za' ) );
+			$mie    = array_filter( $parole( $dati['Indirizzo'] ), fn( $w ) => ! ctype_digit( $w ) );
+			$punti  = array();
+			foreach ( $sugg as $g ) {
+				similar_text( strtolower( $g ), strtolower( $dati['Indirizzo'] ), $pc );
+				$punti[ $g ] = count( array_intersect( $parole( $g ), $mie ) ) * 100 + $pc;
+			}
+			usort( $sugg, fn( $a, $b ) => $punti[ $b ] <=> $punti[ $a ] );
+		}
+		$v = array( 'esito' => $esito, 'msg' => $msg, 'sugg' => array_slice( $sugg, 0, 10 ) );
+		set_transient( $k, $v, DAY_IN_SECONDS );
+		return $v;
+	}
+
+	/** Spedizioni rifiutate da GLS (etichetta "ERRORE"), da correggere o mandare con SDA. */
+	public static function da_sistemare() {
+		$f = (array) get_option( self::FIX, array() );
+		// Le vecchie etichette di errore salvate come buone (numero senza sigla sede) passano qui.
+		$tutte = (array) get_option( self::OPZ, array() );
+		$cambia = false;
+		foreach ( $tutte as $t => $x ) {
+			if ( preg_match( '/^\d+$/', (string) $t ) ) {
+				if ( ! empty( $x['so'] ) && ! isset( $f[ (int) $x['so'] ] ) ) {
+					$f[ (int) $x['so'] ] = array( 'rif' => $x['rif'], 'nome' => $x['nome'], 'loc' => $x['loc'], 'motivo' => 'indirizzo non trovato nello stradario GLS', 'data' => $x['data'] );
+				}
+				foreach ( (array) $x['pdf'] as $pf ) {
+					wp_delete_file( self::cartella() . '/' . basename( $pf ) );
+				}
+				unset( $tutte[ $t ] );
+				$cambia = true;
+			}
+		}
+		if ( $cambia ) {
+			update_option( self::OPZ, $tutte, false );
+			update_option( self::FIX, $f, false );
+		}
+		$limite = gmdate( 'Y-m-d', time() - 14 * DAY_IN_SECONDS );
+		return array_filter( $f, fn( $x ) => ( $x['data'] ?? '' ) >= $limite );
+	}
+
 	/* ---------- Spedizioni ---------- */
 
 	public static function elenco() {
@@ -251,7 +343,12 @@ class SSFA_Gls {
 			if ( '' === ltrim( $num, '0' ) ) {
 				return new WP_Error( 'ssfa_gls', '' !== $note ? $note : 'spedizione non creata' );
 			}
-			$trk = strtoupper( self::testo( $p, 'SiglaMittente' ) ) . $num;
+			$sigla = strtoupper( self::testo( $p, 'SiglaMittente' ) );
+			if ( '' === $sigla ) {
+				// Etichetta "ERRORE": GLS non trova l'indirizzo nello stradario, non è una spedizione valida.
+				return new WP_Error( 'ssfa_gls_stradario', '' !== $note ? $note : 'indirizzo non trovato nello stradario GLS' );
+			}
+			$trk = $sigla . $num;
 			if ( 'GLS CHECK' === strtoupper( self::testo( $p, 'DescrizioneSedeDestino' ) ) || false !== stripos( $note, 'non conforme' ) ) {
 				$avviso = 'indirizzo da verificare in sede (GLS Check)';
 			}
@@ -320,6 +417,13 @@ class SSFA_Gls {
 		if ( 'genera' === $op ) {
 			self::genera();
 		}
+		if ( 'sda' === $op ) {
+			// Tolta dal riquadro "Da sistemare": resta in "Da generare" per l'LDV SDA.
+			$fix = (array) get_option( self::FIX, array() );
+			unset( $fix[ (int) ( $_POST['id'] ?? 0 ) ] );
+			update_option( self::FIX, $fix, false );
+			wp_send_json_success( 'Lasciata per SDA: generala da "Da generare" con 🏷️ Genera LDV SDA.' );
+		}
 		if ( ! $trks ) {
 			wp_send_json_error( 'Seleziona almeno una spedizione GLS.' );
 		}
@@ -356,6 +460,15 @@ class SSFA_Gls {
 			update_option( self::OPZ, $tutte, false );
 			$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa).', $ok ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
 			$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
+		}
+		if ( 'stampate' === $op || 'dastampare' === $op ) {
+			foreach ( $trks as $t ) {
+				if ( isset( $tutte[ $t ] ) ) {
+					$tutte[ $t ]['stampata'] = 'stampate' === $op ? current_time( 'Y-m-d H:i:s' ) : '';
+				}
+			}
+			update_option( self::OPZ, $tutte, false );
+			wp_send_json_success( 'stampate' === $op ? 'Spostate in "Stampate".' : 'Rimesse in "Da stampare".' );
 		}
 		if ( 'elimina' === $op ) {
 			$c   = self::cred();
@@ -396,11 +509,22 @@ class SSFA_Gls {
 		}
 		$amz = SSFA_Etichette::stato_amazon( $att );
 		$gia = self::da_so();
+		$fix = (array) get_option( self::FIX, array() );
+		// Indirizzo corretto a mano dal riquadro "Da sistemare" (vale solo per l'etichetta GLS).
+		$nuovo = array();
+		foreach ( array( 'indirizzo', 'localita', 'cap', 'provincia' ) as $c ) {
+			if ( isset( $_POST['dest'][ $c ] ) ) { // phpcs:ignore
+				$nuovo[ $c ] = sanitize_text_field( wp_unslash( $_POST['dest'][ $c ] ) ); // phpcs:ignore
+			}
+		}
 		$ok  = array();
 		$err = array();
 		foreach ( $att as $s ) {
 			if ( ! in_array( (int) $s['id'], $ids, true ) ) {
 				continue;
+			}
+			if ( $nuovo && 1 === count( $ids ) ) {
+				$s['destinatario'] = array_merge( (array) ( $s['destinatario'] ?? array() ), array_filter( $nuovo, 'strlen' ) );
 			}
 			$rif = (string) ( $s['riferimento'] ?? $s['id'] );
 			if ( isset( $gia[ (int) $s['id'] ] ) || '' !== SSFA_Etichette::gia_spedito( $s, $amz ) ) {
@@ -417,6 +541,18 @@ class SSFA_Gls {
 				continue;
 			}
 			$r = self::crea( $s, $peso );
+			if ( is_wp_error( $r ) && 'ssfa_gls_stradario' === $r->get_error_code() ) {
+				$d                   = (array) ( $s['destinatario'] ?? array() );
+				$fix[ (int) $s['id'] ] = array(
+					'rif'    => $rif,
+					'nome'   => (string) ( $d['ragioneSociale'] ?? '' ),
+					'loc'    => trim( ( $d['localita'] ?? '' ) . ' (' . ( $d['provincia'] ?? '' ) . ')' ),
+					'motivo' => $r->get_error_message(),
+					'data'   => current_time( 'Y-m-d' ),
+				);
+				$err[] = $rif . ': indirizzo non trovato da GLS, vedi "Da sistemare"';
+				continue;
+			}
 			if ( is_wp_error( $r ) ) {
 				$err[] = $rif . ': ' . $r->get_error_message();
 				if ( preg_match( '/login|password|cliente gls non valido|contratto gls non valido|non abilitata|xml non/i', $r->get_error_message() ) ) {
@@ -425,7 +561,9 @@ class SSFA_Gls {
 				continue;
 			}
 			$ok[] = $r[0] . ( $r[1] ? ' (' . $r[1] . ')' : '' );
+			unset( $fix[ (int) $s['id'] ] );
 		}
+		update_option( self::FIX, $fix, false );
 		$msg = sprintf( '%d etichette GLS create.', count( $ok ) ) . ( $err ? ' Non create: ' . implode( ' · ', $err ) . '.' : '' ) . ( $ok ? ' Ricordati di chiudere la giornata prima del ritiro.' : '' );
 		$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
 	}
@@ -529,6 +667,13 @@ class SSFA_Gls {
 		}
 		$tutte = (array) get_option( self::OPZ, array() );
 		$trks  = array_slice( array_values( array_filter( array_map( fn( $t ) => strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', $t ) ), explode( ',', (string) ( $_GET['trk'] ?? '' ) ) ) ) ), 0, 100 );
+		// Aperte per la stampa: passano in "Stampate" (si possono ristampare da lì).
+		foreach ( $trks as $t ) {
+			if ( isset( $tutte[ $t ] ) && empty( $tutte[ $t ]['stampata'] ) ) {
+				$tutte[ $t ]['stampata'] = current_time( 'Y-m-d H:i:s' );
+			}
+		}
+		update_option( self::OPZ, $tutte, false );
 		if ( 'zpl' === ( $_GET['formato'] ?? '' ) ) {
 			$c   = self::cred();
 			$zpl = '';
@@ -602,19 +747,70 @@ class SSFA_Gls {
 
 	/* ---------- Sezione nella pagina Etichette ---------- */
 
-	public static function sezione() {
+	public static function sezione( $att = array() ) {
 		if ( ! self::attivo() ) {
 			echo '<p class="ssfa-sotto" style="font-size:14px;margin-top:24px">Per le etichette <strong>GLS</strong> inserisci nelle impostazioni (voce GLS Italia) codice cliente, password e codice contratto del web service che ti ha dato la sede.</p>';
 			return;
 		}
+		$fix = self::da_sistemare();
 		$el  = self::elenco();
 		$non = wp_create_nonce( 'ssfa_etichette' );
 		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
-		$ap  = count( array_filter( $el, fn( $x ) => 'aperta' === $x['stato'] ) );
-		printf( '<h2 style="margin-top:28px">🟡 Etichette GLS <span class="ssfa-pill giallo">%d da chiudere</span> <small>(ultimi 40 giorni)</small></h2>', (int) $ap );
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-chiudi" disabled>📤 Chiudi giornata</button><button type="button" class="button" id="ssfa-gls-pdf" disabled>🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" id="ssfa-gls-mm" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' ) ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button" id="ssfa-gls-zpl" disabled>ZPL selezionate</button><button type="button" class="button" id="ssfa-gls-elimina" disabled>↩️ Annulla etichetta</button><span class="ssfa-gls-esito" style="margin-left:auto"></span></div>';
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-tab"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
-		foreach ( $el as $t => $x ) {
+		$mm  = (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' );
+		$da  = array_filter( $el, fn( $x ) => empty( $x['stampata'] ) );
+		$st  = array_filter( $el, fn( $x ) => ! empty( $x['stampata'] ) );
+		$ap  = count( array_filter( $st, fn( $x ) => 'aperta' === $x['stato'] ) );
+		$dest = array();
+		foreach ( (array) $att as $s ) {
+			$dest[ (int) $s['id'] ] = (array) ( $s['destinatario'] ?? array() );
+		}
+
+		printf( '<h2 style="margin-top:28px">🟡 Etichette GLS</h2><div class="ssfa-gls-esito" style="font-weight:600;margin:4px 0 8px"></div>' );
+
+		// 1. Rifiutate da GLS: indirizzo fuori stradario.
+		if ( $fix ) {
+			printf( '<h3>⚠️ Da sistemare <span class="ssfa-pill rosso">%d</span></h3><p class="ssfa-sotto">GLS non ha trovato l\'indirizzo nel suo stradario e ha dato un\'etichetta <strong>ERRORE</strong> (non valida, non stamparla). Scegli l\'indirizzo proposto da GLS e premi <strong>Rifai GLS</strong>, oppure <strong>Usa SDA</strong>: la spedizione resta in "Da generare" per l\'LDV SDA.</p>', count( $fix ) );
+			echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-fix"><thead><tr><th>Ordine</th><th>Destinatario</th><th>Problema</th><th>Indirizzo per GLS</th><th></th></tr></thead><tbody>';
+			foreach ( $fix as $id => $f ) {
+				$d = $dest[ (int) $id ] ?? null;
+				if ( null === $d ) {
+					printf( '<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td colspan="2"><small>Non è più tra le spedizioni in attesa (già generata o tolta dal portale).</small></td><td><button type="button" class="button button-small ssfa-gls-sda" data-id="%d">Togli</button></td></tr>', esc_html( $f['rif'] ), esc_html( $f['nome'] ), esc_html( $f['loc'] ), (int) $id );
+					continue;
+				}
+				$v     = self::verifica( $d );
+				$lista = 'ssfa-gls-sg-' . (int) $id;
+				$opt   = '';
+				foreach ( $v['sugg'] as $g ) {
+					$opt .= '<option value="' . esc_attr( $g ) . '">';
+				}
+				$civ = preg_match( '/\b(\d+\s*[a-z]?)\s*$/i', (string) ( $d['indirizzo'] ?? '' ), $m ) ? $m[1] : '';
+				if ( 'comune' === $v['esito'] ) {
+					$prob = '<strong>Località non servita da GLS</strong> (non è nello stradario)' . ( $v['sugg'] ? '<br><small>Simili in provincia: ' . esc_html( implode( ', ', $v['sugg'] ) ) . '</small>' : '<br><small>Nessuna località simile in provincia: spediscila con SDA.</small>' );
+				} else {
+					$prob = '<strong>Via non trovata</strong>' . ( $v['sugg'] ? '<br><small>GLS propone: ' . esc_html( implode( ' · ', array_slice( $v['sugg'], 0, 5 ) ) ) . '</small>' : '' );
+				}
+				$ind = ( 'indirizzo' === $v['esito'] && $v['sugg'] ) ? $v['sugg'][0] . ( '' !== $civ ? ' ' . $civ : '' ) : (string) ( $d['indirizzo'] ?? '' );
+				printf(
+					'<tr data-id="%1$d"><td><strong>%2$s</strong></td><td>%3$s<br><small>%4$s, %5$s %6$s (%7$s)</small></td><td>%8$s</td><td><input type="text" class="ssfa-fx-ind" value="%9$s" list="%10$s" style="width:100%%" placeholder="via e civico"><datalist id="%10$s">%11$s</datalist><input type="text" class="ssfa-fx-loc" value="%6$s" style="width:58%%;margin-top:3px" placeholder="località"> <input type="text" class="ssfa-fx-cap" value="%5$s" style="width:18%%" placeholder="CAP"> <input type="text" class="ssfa-fx-prov" value="%7$s" style="width:14%%" placeholder="PR"></td><td style="white-space:nowrap">%12$s<button type="button" class="button button-small ssfa-gls-sda" data-id="%1$d">Usa SDA</button></td></tr>',
+					(int) $id,
+					esc_html( $f['rif'] ),
+					esc_html( $f['nome'] ),
+					esc_html( (string) ( $d['indirizzo'] ?? '' ) ),
+					esc_attr( (string) ( $d['cap'] ?? '' ) ),
+					esc_attr( (string) ( $d['localita'] ?? '' ) ),
+					esc_attr( (string) ( $d['provincia'] ?? '' ) ),
+					$prob, // phpcs:ignore
+					esc_attr( $ind ),
+					esc_attr( $lista ),
+					$opt, // phpcs:ignore
+					( 'comune' === $v['esito'] && ! $v['sugg'] ) ? '' : '<button type="button" class="button button-small ssfa-gls-rifai" style="background:#ffd100;border-color:#e0b800;color:#061ab1">🟡 Rifai GLS</button> '
+				);
+			}
+			echo '</tbody></table><p class="ssfa-sotto">Il nuovo indirizzo vale solo per l\'etichetta GLS (il portale spedireonline non si modifica da qui). Se GLS lo rifiuta ancora, la riga resta qui.</p>';
+		}
+
+		// 2 e 3. Da stampare / Stampate.
+		$riga = function ( $t, $x, $sel ) use ( $url ) {
 			$pdf = array();
 			foreach ( (array) $x['pdf'] as $k => $f ) {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
@@ -622,42 +818,85 @@ class SSFA_Gls {
 			printf(
 				'<tr><th class="check-column"><input type="checkbox" value="%1$s"%2$s></th><td><a href="%3$s" target="_blank"><strong>%1$s</strong></a></td><td>%4$s</td><td>%5$s <small>%6$s</small></td><td class="num">%7$s</td><td>%8$s</td><td>%9$s</td><td>%10$s</td></tr>',
 				esc_attr( $t ),
-				'aperta' === $x['stato'] ? ' checked' : '',
+				$sel ? ' checked' : '',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
 				esc_html( $x['rif'] ),
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
 				$pdf ? implode( ' ', $pdf ) : '—', // phpcs:ignore
-				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) ),
+				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) ) . ( empty( $x['stampata'] ) ? '' : '<br><small>stampata ' . esc_html( gmdate( 'd/m H:i', strtotime( $x['stampata'] ) ) ) . '</small>' ), // phpcs:ignore
 				( 'aperta' === $x['stato'] ? '<span class="ssfa-pill giallo">da chiudere</span>' : '<span class="ssfa-pill verde">affidata</span>' ) . ( $x['avviso'] ? '<br><small>' . esc_html( $x['avviso'] ) . '</small>' : '' ) // phpcs:ignore
 			);
+		};
+		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
+
+		printf( '<h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da ) );
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab">' . $testa; // phpcs:ignore
+		foreach ( $da as $t => $x ) {
+			$riga( $t, $x, true );
 		}
-		if ( ! $el ) {
-			echo '<tr><td colspan="8">Nessuna etichetta GLS creata da qui.</td></tr>';
+		if ( ! $da ) {
+			echo '<tr><td colspan="8">Nessuna etichetta da stampare.</td></tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" qui sopra (pulsante 🟡 Genera GLS). Restano "da chiudere" finché non premi <strong>Chiudi giornata</strong>: solo allora GLS le prende in carico, quindi chiudi prima del ritiro. Per spedire un pacco con SDA invece che GLS premi <strong>↩️ Annulla etichetta</strong>: la spedizione torna in "Da generare" (meglio prima di chiudere la giornata; dopo, avvisa anche la sede). <strong>PDF unico</strong>: tutte le etichette selezionate in un file, una per pagina 10×15 cm (stampante termica, es. Phomemo); c\'è anche il PDF del singolo pacco e lo ZPL per le stampanti Zebra.</p>';
+
+		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill giallo">%d da chiudere</span> <span class="ssfa-pill verde">%d affidate</span> <small>(ultimi 40 giorni)</small></h3>', $ap, count( $st ) - $ap );
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px"> mm</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
+		foreach ( $st as $t => $x ) {
+			$riga( $t, $x, 'aperta' === $x['stato'] );
+		}
+		if ( ! $st ) {
+			echo '<tr><td colspan="8">Nessuna etichetta stampata.</td></tr>';
+		}
+		echo '</tbody></table>';
+		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" (pulsante 🟡 Genera GLS) e finiscono in <strong>Da stampare</strong>. Quando apri il PDF unico (o lo ZPL) passano in <strong>Stampate</strong>; se la stampa non è venuta, ristampale da lì. Se le avevi già stampate prima, usa <strong>✔️ Segna come stampate</strong>. Poi premi <strong>📤 Chiudi giornata</strong> prima del ritiro: solo allora GLS le prende in carico. Per spedire un pacco con SDA invece che GLS usa <strong>↩️ Annulla etichetta</strong> (meglio prima di chiudere la giornata).</p>';
 		?>
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
-	function scelte() { return $('#ssfa-gls-tab tbody input:checked').map(function () { return this.value; }).get(); }
-	function agg() { var n = scelte().length; $('#ssfa-gls-chiudi').prop('disabled', !n).text('📤 Chiudi giornata (' + n + ')'); $('#ssfa-gls-pdf').prop('disabled', !n).text('🖨️ PDF unico (' + n + ')'); $('#ssfa-gls-zpl').prop('disabled', !n).text('ZPL (' + n + ')'); $('#ssfa-gls-elimina').prop('disabled', !n).text('↩️ Annulla etichetta (' + n + ')'); }
-	$(document).on('change', '#ssfa-gls-tab input', function () { if ($(this).hasClass('ssfa-gls-tutti')) { $('#ssfa-gls-tab tbody input').prop('checked', this.checked); } agg(); });
+	var nomi = { pdf: '🖨️ PDF unico', zpl: 'ZPL', stampate: '✔️ Segna come stampate', elimina: '↩️ Annulla etichetta', chiudi: '📤 Chiudi giornata', dastampare: '↺ Rimetti da stampare' };
+	function scelte(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
+	function agg() {
+		$('.ssfa-gls-b').each(function () {
+			var $b = $(this), n = scelte($b.closest('.ssfa-barra').data('tab')).length, op = $b.data('op');
+			var nome = (op === 'pdf' && $b.closest('.ssfa-barra').data('tab') === '#ssfa-gls-tab2') ? '🖨️ Ristampa PDF' : nomi[op];
+			$b.prop('disabled', !n).text(nome + ' (' + n + ')');
+		});
+	}
+	$(document).on('change', '.ssfa-gls-t input', function () { if ($(this).hasClass('ssfa-gls-tutti')) { $(this).closest('table').find('tbody input').prop('checked', this.checked); } agg(); });
 	agg();
 	function chiama(d, $b) {
 		var $es = $('.ssfa-gls-esito'); $b.prop('disabled', true); $es.text('Attendere…');
 		$('html,body').animate({ scrollTop: $es.offset().top - 120 }, 200);
 		$.ajax({ url: ajaxurl, method: 'POST', timeout: 300000, data: $.extend({ action: 'ssfa_gls_ws', _ajax_nonce: nonce }, d) }).done(function (r) {
 			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
-			if (r && r.success) { setTimeout(function () { location.reload(); }, 3000); } else { $b.prop('disabled', false); }
+			setTimeout(function () { location.reload(); }, r && r.success ? 2500 : 6000);
 		}).fail(function () { $es.text('❌ errore di rete: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
 	}
-	$('#ssfa-gls-chiudi').on('click', function () { var t = scelte(); if (confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro.')) { chiama({ op: 'chiudi', trk: t }, $(this)); } });
-	$('#ssfa-gls-elimina').on('click', function () { var t = scelte(); if (confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano in "Da generare", pronte per SDA. Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { chiama({ op: 'elimina', trk: t }, $(this)); } });
-	$('#ssfa-gls-zpl').on('click', function () { window.open(file + '&formato=zpl&trk=' + scelte().join(','), '_blank'); });
-	$('#ssfa-gls-pdf').on('click', function () { var mm = String($('#ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, ''); window.open(file + '&formato=unico&mm=' + mm + '&trk=' + scelte().join(','), '_blank'); });
+	$('.ssfa-gls-b').on('click', function () {
+		var $b = $(this), $br = $b.closest('.ssfa-barra'), t = scelte($br.data('tab')), op = $b.data('op');
+		if (!t.length) { return; }
+		if (op === 'pdf') {
+			var mm = String($br.find('.ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, '');
+			window.open(file + '&formato=unico&mm=' + mm + '&trk=' + t.join(','), '_blank');
+			if ($br.data('tab') === '#ssfa-gls-tab') { setTimeout(function () { location.reload(); }, 4000); }
+			return;
+		}
+		if (op === 'zpl') { window.open(file + '&formato=zpl&trk=' + t.join(','), '_blank'); setTimeout(function () { location.reload(); }, 4000); return; }
+		if (op === 'chiudi' && !confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro.')) { return; }
+		if (op === 'elimina' && !confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano in "Da generare", pronte per SDA. Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { return; }
+		chiama({ op: op, trk: t }, $b);
+	});
+	$('.ssfa-gls-rifai').on('click', function () {
+		var $r = $(this).closest('tr');
+		var dest = { indirizzo: $r.find('.ssfa-fx-ind').val(), localita: $r.find('.ssfa-fx-loc').val(), cap: $r.find('.ssfa-fx-cap').val(), provincia: $r.find('.ssfa-fx-prov').val() };
+		if (!confirm('Creare l\'etichetta GLS con questo indirizzo?\n' + dest.indirizzo + ', ' + dest.cap + ' ' + dest.localita + ' (' + dest.provincia + ')')) { return; }
+		chiama({ op: 'genera', ids: [$r.data('id')], peso: $('#ssfa-et-peso').val() || 2, dest: dest }, $(this));
+	});
+	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
 		if (!ids.length) { return; }

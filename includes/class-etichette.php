@@ -213,6 +213,16 @@ class SSFA_Etichette {
 		if ( 'ritiro' === $op ) {
 			self::ritiro( $ids );
 		}
+		if ( 'stampate' === $op || 'dastampare' === $op ) {
+			$pr = (array) get_option( self::PRONTE, array() );
+			foreach ( $ids as $id ) {
+				if ( isset( $pr[ $id ] ) ) {
+					$pr[ $id ]['stampata'] = 'stampate' === $op ? current_time( 'Y-m-d H:i:s' ) : '';
+				}
+			}
+			update_option( self::PRONTE, $pr, false );
+			wp_send_json_success( 'stampate' === $op ? 'Spostate in "Stampate".' : 'Rimesse in "Da stampare".' );
+		}
 		wp_send_json_error( 'Operazione sconosciuta.' );
 	}
 
@@ -330,6 +340,14 @@ class SSFA_Etichette {
 		if ( ! $ids ) {
 			wp_die( 'Nessuna spedizione scelta.' );
 		}
+		// Aperte per la stampa: passano in "Stampate" (si possono ristampare da lì).
+		$pr = (array) get_option( self::PRONTE, array() );
+		foreach ( $ids as $id ) {
+			if ( isset( $pr[ $id ] ) && empty( $pr[ $id ]['stampata'] ) ) {
+				$pr[ $id ]['stampata'] = current_time( 'Y-m-d H:i:s' );
+			}
+		}
+		update_option( self::PRONTE, $pr, false );
 		if ( 'pdf' === $formato ) {
 			$f = self::api( 'POST', '/etichette', array( 'ids' => $ids ), 90, true );
 			if ( is_wp_error( $f ) ) {
@@ -404,6 +422,7 @@ class SSFA_Etichette {
 		if ( $pv ) {
 			printf( '<div class="notice notice-error inline"><p><strong>%d spedizioni con la provincia non valida</strong> (serve la sigla di 2 lettere, es. RM): correggila nel portale prima di generare, altrimenti SDA la rifiuta.</p></div>', count( $pv ) );
 		}
+		$fixgls = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? SSFA_Gls::da_sistemare() : array();
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>Telefono</th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Contrassegno</th><th>Servizio</th><th>Inserita</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $att as $s ) {
 			$d   = (array) ( $s['destinatario'] ?? array() );
@@ -418,7 +437,7 @@ class SSFA_Etichette {
 				'' !== $g ? ' disabled' : '',
 				esc_html( (string) ( $s['riferimento'] ?? $s['id'] ) ),
 				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( isset( $nogls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $nogls[ (int) $s['id'] ] ) . ' → SDA</span>' : '' ), // phpcs:ignore
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( isset( $nogls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $nogls[ (int) $s['id'] ] ) . ' → SDA</span>' : '' ) . ( isset( $fixgls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill rosso">⚠️ GLS non trova l\'indirizzo: vedi Da sistemare</span>' : '' ), // phpcs:ignore
 				esc_html( (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) ),
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( (int) ( $s['colli'] ?? 1 ) . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
@@ -438,20 +457,20 @@ class SSFA_Etichette {
 		}
 		echo '</table>';
 
-		printf( '<h2 style="margin-top:28px">Pronte da stampare e far ritirare <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $pronte ) );
+		$da_st = array_filter( $pronte, fn( $p ) => empty( $p['stampata'] ) );
+		$st    = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) );
+		printf( '<h2 style="margin-top:28px">🔵 Etichette SDA</h2><h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da_st ) );
 		printf(
-			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 			selected( $formato, 'pdf', false ),
-			selected( $formato, 'zpl', false ),
-			esc_attr( current_time( 'Y-m-d' ) )
+			selected( $formato, 'zpl', false )
 		);
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-pronte"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
-		$oggi = current_time( 'Y-m-d' );
-		foreach ( $pronte as $id => $p ) {
+		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
+		$riga  = function ( $id, $p, $sel ) {
 			printf(
 				'<tr><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a> <small>%s</small></td><td class="num">%d</td><td>%s</td><td>%s</td></tr>',
 				(int) $id,
-				$p['data'] === $oggi && '' === $p['ritiro'] ? ' checked' : '',
+				$sel ? ' checked' : '',
 				esc_html( $p['rif'] ),
 				esc_html( $p['nome'] ),
 				esc_html( $p['loc'] ),
@@ -459,17 +478,35 @@ class SSFA_Etichette {
 				esc_html( $p['ldv'] ),
 				esc_html( $p['corriere'] ),
 				(int) $p['colli'],
-				esc_html( gmdate( 'd/m', strtotime( $p['data'] ) ) ),
+				esc_html( gmdate( 'd/m', strtotime( $p['data'] ) ) ) . ( empty( $p['stampata'] ) ? '' : '<br><small>stampata ' . esc_html( gmdate( 'd/m H:i', strtotime( $p['stampata'] ) ) ) . '</small>' ), // phpcs:ignore
 				'' === $p['ritiro'] ? '<span class="ssfa-pill giallo">da prenotare</span>' : '<span class="ssfa-pill verde">' . esc_html( preg_match( '/^\d{4}-/', $p['ritiro'] ) ? gmdate( 'd/m', strtotime( $p['ritiro'] ) ) : $p['ritiro'] ) . '</span>' // phpcs:ignore
 			);
+		};
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-pronte">' . $testa; // phpcs:ignore
+		foreach ( $da_st as $id => $p ) {
+			$riga( $id, $p, true );
 		}
-		if ( ! $pronte ) {
-			echo '<tr><td colspan="7">Nessuna etichetta generata da qui negli ultimi 14 giorni.</td></tr>';
+		if ( ! $da_st ) {
+			echo '<tr><td colspan="7">Nessuna etichetta SDA da stampare.</td></tr>';
+		}
+		echo '</tbody></table>';
+		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h3>', count( $st ) );
+		printf(
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
+			esc_attr( current_time( 'Y-m-d' ) )
+		);
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
+		$oggi = current_time( 'Y-m-d' );
+		foreach ( $st as $id => $p ) {
+			$riga( $id, $p, '' === $p['ritiro'] && $p['data'] === $oggi );
+		}
+		if ( ! $st ) {
+			echo '<tr><td colspan="7">Nessuna etichetta SDA stampata.</td></tr>';
 		}
 		echo '</tbody></table>';
 		echo '<p class="ssfa-sotto">Il PDF si apre in una nuova scheda pronto da stampare, con le etichette delle spedizioni scelte. Lo ZPL si scarica per le stampanti termiche, se il corriere lo fornisce. Il ritiro copre tutti i colli pronti a quell\'indirizzo: se ne prepari altri per lo stesso giorno non serve prenotarlo di nuovo. Telefono, indirizzo ed email del destinatario restano salvati con la lettera di vettura (13 mesi), per avvisare il cliente se il pacco ha un problema e per un eventuale reso.</p>';
 		if ( class_exists( 'SSFA_Gls' ) ) {
-			SSFA_Gls::sezione();
+			SSFA_Gls::sezione( $att );
 		}
 		SSFA_Resi::sezione( array_values( array_unique( array_filter( array_map( fn( $x ) => (string) ( $x['servizio'] ?? '' ), $att ) ) ) ) );
 		echo '</div>';
@@ -481,13 +518,15 @@ jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $nonce ); ?>, file = <?php echo wp_json_encode( $file ); ?>;
 	function scelti(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
 	function aggiorna() {
-		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length;
+		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length, m = scelti('#ssfa-et-stampate').length;
 		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV SDA (' + a + ')');
 		$('#ssfa-et-gls').prop('disabled', !a).text('🟡 Genera GLS (' + a + ')');
 		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
-		$('#ssfa-et-ritiro').prop('disabled', !n).text('🚚 Prenota ritiro (' + n + ')');
+		$('#ssfa-et-ristampa').prop('disabled', !m).text('🖨️ Ristampa (' + m + ')');
+		$('#ssfa-et-ritiro').prop('disabled', !m).text('🚚 Prenota ritiro (' + m + ')');
+		$('.ssfa-et-segna').each(function () { var k = scelti($(this).data('tab')).length; $(this).prop('disabled', !k).text(($(this).data('op') === 'stampate' ? '✔️ Segna come stampate' : '↺ Rimetti da stampare') + ' (' + k + ')'); });
 	}
-	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input', function () {
+	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input, #ssfa-et-stampate input', function () {
 		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input:not(:disabled)').prop('checked', this.checked); }
 		aggiorna();
 	});
@@ -507,9 +546,14 @@ jQuery(function ($) {
 	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this)); });
 	$('#ssfa-et-stampa').on('click', function () {
 		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-pronte').join(','), '_blank');
+		setTimeout(function () { location.reload(); }, 4000);
 	});
+	$('#ssfa-et-ristampa').on('click', function () {
+		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-stampate').join(','), '_blank');
+	});
+	$('.ssfa-et-segna').on('click', function () { chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
 	$('#ssfa-et-ritiro').on('click', function () {
-		var ids = scelti('#ssfa-et-pronte'), d = $('#ssfa-et-data').val();
+		var ids = scelti('#ssfa-et-stampate'), d = $('#ssfa-et-data').val();
 		if (!confirm('Prenotare il ritiro SDA di ' + ids.length + ' spedizioni ' + (d ? 'per il ' + d : 'alla prima data utile') + '?')) { return; }
 		chiama({ op: 'ritiro', ids: ids, data: d, note: $('#ssfa-et-note').val() }, $('.ssfa-et-esito2'), $(this));
 	});
