@@ -1,0 +1,374 @@
+<?php
+/**
+ * Etichette SDA dall'area di preparazione di spedireonline (API con il token BSSI-TokenKey):
+ * spedizioni in attesa da selezionare, generazione delle lettere di vettura, stampa delle etichette
+ * (PDF unico o ZPL per stampante termica) e prenotazione del ritiro. Tutto parte solo dai pulsanti.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class SSFA_Etichette {
+
+	const BASE   = 'https://web.spedireonline.cloud/globaltrs/api/v1/preparazione';
+	const SLUG   = 'ssfa-etichette';
+	const PRONTE = 'ssfa_so_pronte';
+	const TEL    = 'ssfa_so_tel';
+
+	public static function init() {
+		add_action( 'wp_ajax_ssfa_etichette', array( __CLASS__, 'ajax' ) );
+		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
+	}
+
+	public static function attivo() {
+		return class_exists( 'SSFA_Spedireonline' ) && SSFA_Spedireonline::api_attiva();
+	}
+
+	/* ---------- API area di preparazione ---------- */
+
+	/** Chiamata all'API: array decodificato, oppure array( raw, tipo, mancanti ) per i file; WP_Error se fallisce. */
+	private static function api( $metodo, $percorso, $corpo = null, $timeout = 30, $file = false ) {
+		$arg = array(
+			'method'  => $metodo,
+			'timeout' => $timeout,
+			'headers' => array(
+				'BSSI-TokenKey' => SSFA_Spedireonline::decifra( ssfa_settings()['so_token'] ),
+				'Accept'        => $file ? '*/*' : 'application/json',
+			),
+		);
+		if ( null !== $corpo ) {
+			$arg['headers']['Content-Type'] = 'application/json';
+			$arg['body']                    = wp_json_encode( $corpo );
+		}
+		$r = wp_remote_request( self::BASE . $percorso, $arg );
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $r );
+		$body = wp_remote_retrieve_body( $r );
+		$tipo = (string) wp_remote_retrieve_header( $r, 'content-type' );
+		if ( $file && 200 === $code && false === stripos( $tipo, 'json' ) ) {
+			return array(
+				'raw'      => $body,
+				'tipo'     => $tipo,
+				'mancanti' => (string) wp_remote_retrieve_header( $r, 'x-etichette-mancanti' ),
+			);
+		}
+		$b = json_decode( $body, true );
+		if ( ! is_array( $b ) ) {
+			return new WP_Error( 'ssfa_et', 'Risposta non valida da spedireonline (HTTP ' . $code . ').' );
+		}
+		if ( empty( $b['ok'] ) ) {
+			return new WP_Error( 'ssfa_et', ( $b['codice'] ?? 'ERRORE' ) . ': ' . ( $b['message'] ?? 'errore' ) );
+		}
+		return $b;
+	}
+
+	/** Spedizioni in attesa (IN_PREPARAZIONE o ERRORE). */
+	public static function in_attesa() {
+		$tutte = array();
+		for ( $p = 1; $p <= 5; $p++ ) {
+			$b = self::api( 'GET', '/spedizioni?perPagina=200&pagina=' . $p );
+			if ( is_wp_error( $b ) ) {
+				return $b;
+			}
+			$tutte = array_merge( $tutte, (array) ( $b['spedizioni'] ?? array() ) );
+			if ( count( $tutte ) >= (int) ( $b['totale'] ?? 0 ) || empty( $b['spedizioni'] ) ) {
+				break;
+			}
+		}
+		return $tutte;
+	}
+
+	/** Spedizioni con LDV generata da qui (ultimi 14 giorni): id => dati. */
+	public static function pronte() {
+		$p = (array) get_option( self::PRONTE, array() );
+		$p = array_filter( $p, fn( $x ) => ( $x['data'] ?? '' ) >= gmdate( 'Y-m-d', time() - 14 * DAY_IN_SECONDS ) );
+		uasort( $p, fn( $a, $b ) => strcmp( $b['data'], $a['data'] ) );
+		return $p;
+	}
+
+	/** Telefono e nome del destinatario di una lettera di vettura generata da qui (per avvisare il cliente). */
+	public static function telefono( $ldv ) {
+		return ( (array) get_option( self::TEL, array() ) )[ $ldv ] ?? null;
+	}
+
+	/* ---------- Azioni (solo dai pulsanti, con conferma) ---------- */
+
+	public static function ajax() {
+		check_ajax_referer( 'ssfa_etichette' );
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! self::attivo() ) {
+			wp_send_json_error( 'Permesso negato o token API mancante.' );
+		}
+		$op  = sanitize_key( $_POST['op'] ?? '' );
+		$ids = array_values( array_filter( array_map( 'intval', (array) ( $_POST['ids'] ?? array() ) ) ) );
+		if ( 'scarica' === $op ) {
+			$n = self::api( 'GET', '/negozi' );
+			if ( is_wp_error( $n ) ) {
+				wp_send_json_error( $n->get_error_message() );
+			}
+			$fatti = array();
+			foreach ( (array) ( $n['negozi'] ?? array() ) as $neg ) {
+				if ( ! empty( $neg['scaricabile'] ) ) {
+					$r       = self::api( 'POST', '/negozi/' . (int) $neg['id'] . '/scarica-ordini', new stdClass() );
+					$fatti[] = $neg['nome'] . ( is_wp_error( $r ) ? ' ❌ ' . $r->get_error_message() : ' ✅' );
+				}
+			}
+			wp_send_json_success( $fatti ? 'Scarico avviato: ' . implode( ', ', $fatti ) . '. Gli ordini compaiono tra qualche minuto: ricarica la pagina.' : 'Nessun negozio collegato da scaricare.' );
+		}
+		if ( ! $ids ) {
+			wp_send_json_error( 'Seleziona almeno una spedizione.' );
+		}
+		if ( 'genera' === $op ) {
+			self::genera( $ids );
+		}
+		if ( 'ritiro' === $op ) {
+			self::ritiro( $ids );
+		}
+		wp_send_json_error( 'Operazione sconosciuta.' );
+	}
+
+	private static function genera( $ids ) {
+		// Dati dell'elenco per ricordare destinatario e telefono delle spedizioni generate.
+		$info = array();
+		$att  = self::in_attesa();
+		foreach ( is_wp_error( $att ) ? array() : $att as $s ) {
+			$info[ (int) $s['id'] ] = $s;
+		}
+		$pronte = (array) get_option( self::PRONTE, array() );
+		$tel    = (array) get_option( self::TEL, array() );
+		$ok     = 0;
+		$err    = array();
+		foreach ( array_chunk( $ids, 100 ) as $pezzo ) {
+			$b = self::api( 'POST', '/spedizioni/genera-ldv', array( 'ids' => $pezzo, 'includiPdf' => false ), 180 );
+			if ( is_wp_error( $b ) ) {
+				$err[] = $b->get_error_message();
+				break;
+			}
+			foreach ( (array) ( $b['esiti'] ?? array() ) as $e ) {
+				$id = (int) $e['id'];
+				if ( ! in_array( $e['esito'] ?? '', array( 'OK', 'GIA_STAMPATA' ), true ) ) {
+					$err[] = ( $info[ $id ]['riferimento'] ?? $id ) . ': ' . ( $e['messaggio'] ?? $e['esito'] ?? 'errore' );
+					continue;
+				}
+				$s             = $info[ $id ] ?? array();
+				$d             = (array) ( $s['destinatario'] ?? array() );
+				$ldv           = (string) ( $e['numeroLdv'] ?? '' );
+				$pronte[ $id ] = array(
+					'ldv'      => $ldv,
+					'corriere' => (string) ( $e['corriere'] ?? '' ),
+					'rif'      => (string) ( $s['riferimento'] ?? $id ),
+					'nome'     => (string) ( $d['ragioneSociale'] ?? '' ),
+					'loc'      => trim( ( $d['localita'] ?? '' ) . ' ' . ( ! empty( $d['provincia'] ) ? '(' . $d['provincia'] . ')' : '' ) ),
+					'colli'    => (int) ( $s['colli'] ?? 1 ),
+					'data'     => current_time( 'Y-m-d' ),
+					'ritiro'   => $pronte[ $id ]['ritiro'] ?? '',
+				);
+				$t = preg_replace( '/[^\d+]/', '', (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) );
+				if ( '' !== $ldv && '' !== $t ) {
+					$tel[ $ldv ] = array(
+						'tel'  => $t,
+						'nome' => (string) ( $d['ragioneSociale'] ?? '' ),
+						'data' => current_time( 'Y-m-d' ),
+					);
+				}
+				++$ok;
+			}
+		}
+		// Telefoni tenuti 13 mesi, come l'archivio delle consegne.
+		$limite = gmdate( 'Y-m-d', strtotime( '-13 months' ) );
+		$tel    = array_filter( $tel, fn( $x ) => ( $x['data'] ?? '' ) >= $limite );
+		update_option( self::PRONTE, $pronte, false );
+		update_option( self::TEL, $tel, false );
+		if ( $err ) {
+			wp_send_json_error( sprintf( '%d etichette generate. Non generate: %s', $ok, implode( ' · ', $err ) ) );
+		}
+		wp_send_json_success( sprintf( '%d etichette generate.', $ok ) );
+	}
+
+	private static function ritiro( $ids ) {
+		$corpo = array( 'ids' => $ids );
+		$data  = sanitize_text_field( wp_unslash( $_POST['data'] ?? '' ) ); // phpcs:ignore
+		if ( preg_match( '/^\d{4}-\d\d-\d\d$/', $data ) ) {
+			$corpo['data'] = $data;
+		}
+		$note = sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) ); // phpcs:ignore
+		if ( '' !== $note ) {
+			$corpo['note'] = mb_substr( $note, 0, 200 );
+		}
+		$b = self::api( 'POST', '/ritiri', $corpo, 60 );
+		if ( is_wp_error( $b ) ) {
+			wp_send_json_error( $b->get_error_message() );
+		}
+		$quando = (string) ( $b['data'] ?? $b['ritiro']['data'] ?? $data );
+		$pronte = (array) get_option( self::PRONTE, array() );
+		foreach ( $ids as $id ) {
+			if ( isset( $pronte[ $id ] ) ) {
+				$pronte[ $id ]['ritiro'] = '' !== $quando ? $quando : 'prenotato';
+			}
+		}
+		update_option( self::PRONTE, $pronte, false );
+		$cod = $b['codice'] ?? $b['codiceRitiro'] ?? $b['ritiro']['codice'] ?? '';
+		wp_send_json_success( 'Ritiro prenotato' . ( '' !== $quando ? ' per il ' . $quando : '' ) . ( $cod ? ' (codice ' . $cod . ')' : '' ) . '.' );
+	}
+
+	/** Etichette delle spedizioni scelte: un PDF unico, oppure ZPL per stampante termica. */
+	public static function file() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) || ! self::attivo() ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$ids     = array_slice( array_values( array_filter( array_map( 'intval', explode( ',', (string) ( $_GET['ids'] ?? '' ) ) ) ) ), 0, 100 );
+		$formato = 'zpl' === ( $_GET['formato'] ?? '' ) ? 'zpl' : 'pdf';
+		update_user_meta( get_current_user_id(), 'ssfa_formato_etichette', $formato );
+		if ( ! $ids ) {
+			wp_die( 'Nessuna spedizione scelta.' );
+		}
+		if ( 'pdf' === $formato ) {
+			$f = self::api( 'POST', '/etichette', array( 'ids' => $ids ), 90, true );
+			if ( is_wp_error( $f ) ) {
+				wp_die( esc_html( $f->get_error_message() ) );
+			}
+			header( 'Content-Type: application/pdf' );
+			header( 'Content-Disposition: inline; filename="etichette-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
+			echo $f['raw']; // phpcs:ignore
+			exit;
+		}
+		$zpl = '';
+		foreach ( $ids as $id ) {
+			$f = self::api( 'GET', '/spedizioni/' . $id . '/etichetta?formato=zpl', null, 60, true );
+			if ( ! is_wp_error( $f ) && false === stripos( $f['tipo'], 'pdf' ) ) {
+				$zpl .= $f['raw'] . "\n";
+			}
+		}
+		if ( '' === $zpl ) {
+			wp_die( 'Il corriere non fornisce l\'etichetta in ZPL per queste spedizioni: usa il PDF.' );
+		}
+		header( 'Content-Type: application/octet-stream' );
+		header( 'Content-Disposition: attachment; filename="etichette-' . current_time( 'Y-m-d-His' ) . '.zpl"' );
+		echo $zpl; // phpcs:ignore
+		exit;
+	}
+
+	/* ---------- Pagina ---------- */
+
+	public static function pagina() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">🏷️ Etichette SDA</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) . '">Spedizioni</a>';
+		echo SSFA_Ordini_Amz::stile(); // phpcs:ignore
+		if ( ! self::attivo() ) {
+			echo '<p>Serve il <strong>token API</strong> di spedireonline: inseriscilo nelle impostazioni di Amazon Sync, alla voce spedireonline.net (SDA).</p></div>';
+			return;
+		}
+		$formato = 'zpl' === get_user_meta( get_current_user_id(), 'ssfa_formato_etichette', true ) ? 'zpl' : 'pdf';
+		$att     = self::in_attesa();
+		$pronte  = self::pronte();
+		echo '<p class="ssfa-sotto" style="font-size:14px">Le spedizioni in attesa nell\'area di preparazione di spedireonline (ordini dei negozi collegati e spedizioni inserite nel portale). Seleziona quelle da spedire, genera le lettere di vettura, stampa le etichette e prenota il ritiro. Colli, peso e indirizzo si correggono nel portale prima di generare.</p>';
+
+		echo '<h2>Da generare</h2>';
+		if ( is_wp_error( $att ) ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
+			$att = array();
+		}
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button><button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>Telefono</th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Contrassegno</th><th>Servizio</th><th>Inserita</th><th>Stato</th></tr></thead><tbody>';
+		foreach ( $att as $s ) {
+			$d   = (array) ( $s['destinatario'] ?? array() );
+			$err = 'ERRORE' === ( $s['stato'] ?? '' );
+			printf(
+				'<tr%s><th class="check-column"><input type="checkbox" value="%d"></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
+				$err ? ' style="background:#fcf0f1"' : '',
+				(int) $s['id'],
+				esc_html( (string) ( $s['riferimento'] ?? $s['id'] ) ),
+				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ),
+				esc_html( (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) ),
+				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
+				esc_html( (int) ( $s['colli'] ?? 1 ) . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
+				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
+				esc_html( (string) ( $s['servizio'] ?? '' ) ),
+				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
+				$err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : '<span class="ssfa-pill blu">da generare</span>' // phpcs:ignore
+			);
+		}
+		if ( ! $att ) {
+			echo '<tr><td colspan="10">Nessuna spedizione in attesa.</td></tr>';
+		}
+		echo '</tbody></table>';
+
+		echo '<h2 style="margin-top:28px">Pronte da stampare e far ritirare <small>(ultimi 14 giorni)</small></h2>';
+		printf(
+			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+			selected( $formato, 'pdf', false ),
+			selected( $formato, 'zpl', false ),
+			esc_attr( current_time( 'Y-m-d' ) )
+		);
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-pronte"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
+		$oggi = current_time( 'Y-m-d' );
+		foreach ( $pronte as $id => $p ) {
+			printf(
+				'<tr><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a> <small>%s</small></td><td class="num">%d</td><td>%s</td><td>%s</td></tr>',
+				(int) $id,
+				$p['data'] === $oggi && '' === $p['ritiro'] ? ' checked' : '',
+				esc_html( $p['rif'] ),
+				esc_html( $p['nome'] ),
+				esc_html( $p['loc'] ),
+				esc_url( SSFA_Spedizioni::link( $p['ldv'], 'SDA' ) ),
+				esc_html( $p['ldv'] ),
+				esc_html( $p['corriere'] ),
+				(int) $p['colli'],
+				esc_html( gmdate( 'd/m', strtotime( $p['data'] ) ) ),
+				'' === $p['ritiro'] ? '<span class="ssfa-pill giallo">da prenotare</span>' : '<span class="ssfa-pill verde">' . esc_html( preg_match( '/^\d{4}-/', $p['ritiro'] ) ? gmdate( 'd/m', strtotime( $p['ritiro'] ) ) : $p['ritiro'] ) . '</span>' // phpcs:ignore
+			);
+		}
+		if ( ! $pronte ) {
+			echo '<tr><td colspan="7">Nessuna etichetta generata da qui negli ultimi 14 giorni.</td></tr>';
+		}
+		echo '</tbody></table>';
+		echo '<p class="ssfa-sotto">Il PDF si apre in una nuova scheda pronto da stampare, con le etichette delle spedizioni scelte. Lo ZPL si scarica per le stampanti termiche, se il corriere lo fornisce. Il ritiro copre tutti i colli pronti a quell\'indirizzo: se ne prepari altri per lo stesso giorno non serve prenotarlo di nuovo. Il telefono del destinatario resta salvato con la lettera di vettura, per avvisare il cliente se il pacco ha un problema.</p></div>';
+		$nonce = wp_create_nonce( 'ssfa_etichette' );
+		$file  = admin_url( 'admin-post.php?action=ssfa_etichette_file&_wpnonce=' . $nonce );
+		?>
+<script>
+jQuery(function ($) {
+	var nonce = <?php echo wp_json_encode( $nonce ); ?>, file = <?php echo wp_json_encode( $file ); ?>;
+	function scelti(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
+	function aggiorna() {
+		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length;
+		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV (' + a + ')');
+		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
+		$('#ssfa-et-ritiro').prop('disabled', !n).text('🚚 Prenota ritiro (' + n + ')');
+	}
+	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input', function () {
+		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input').prop('checked', this.checked); }
+		aggiorna();
+	});
+	aggiorna();
+	function chiama(dati, $es, $b) {
+		$b.prop('disabled', true); $es.text('Attendere…');
+		$.ajax({ url: ajaxurl, method: 'POST', timeout: 200000, data: $.extend({ action: 'ssfa_etichette', _ajax_nonce: nonce }, dati) }).done(function (r) {
+			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+			if (r && r.success && dati.op !== 'scarica') { setTimeout(function () { location.reload(); }, 1800); } else { $b.prop('disabled', false); }
+		}).fail(function () { $es.text('❌ errore di rete o tempo scaduto: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
+	}
+	$('#ssfa-et-genera').on('click', function () {
+		var ids = scelti('#ssfa-et-att');
+		if (!confirm('Generare le lettere di vettura di ' + ids.length + ' spedizioni? Dopo non si possono più modificare né annullare via API.')) { return; }
+		chiama({ op: 'genera', ids: ids }, $('.ssfa-et-esito'), $(this));
+	});
+	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this)); });
+	$('#ssfa-et-stampa').on('click', function () {
+		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-pronte').join(','), '_blank');
+	});
+	$('#ssfa-et-ritiro').on('click', function () {
+		var ids = scelti('#ssfa-et-pronte'), d = $('#ssfa-et-data').val();
+		if (!confirm('Prenotare il ritiro SDA di ' + ids.length + ' spedizioni ' + (d ? 'per il ' + d : 'alla prima data utile') + '?')) { return; }
+		chiama({ op: 'ritiro', ids: ids, data: d, note: $('#ssfa-et-note').val() }, $('.ssfa-et-esito2'), $(this));
+	});
+});
+</script>
+		<?php
+	}
+}

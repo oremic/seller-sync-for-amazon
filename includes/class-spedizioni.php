@@ -489,6 +489,11 @@ class SSFA_Spedizioni {
 			if ( ! empty( $gls['prova']['Telefono'] ) ) {
 				$p['tel_cli']  = $gls['prova']['Telefono'];
 				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $gls['prova']['Destinatario'] ?? '' );
+			} elseif ( self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Etichette' ) && SSFA_Etichette::telefono( $p['tracking'] ) ) {
+				// Telefono salvato quando l'etichetta è stata generata dalla pagina Etichette SDA.
+				$t             = SSFA_Etichette::telefono( $p['tracking'] );
+				$p['tel_cli']  = $t['tel'];
+				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $t['nome'] );
 			} elseif ( self::is_sda( $p['corriere'] ) && SSFA_Spedireonline::attivo() && SSFA_Spedireonline::api_attiva() ) {
 				// Le API non danno il telefono: lo legge dal portale, solo per i pacchi con problemi.
 				$so = SSFA_Spedireonline::eventi( $p['tracking'] );
