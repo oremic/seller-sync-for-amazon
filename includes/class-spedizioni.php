@@ -941,7 +941,7 @@ class SSFA_Spedizioni {
 			esc_attr( $testo ),
 			esc_attr( 'Ordine ' . $p['ordine'] )
 		);
-		return $out . '</div></div>';
+		return $out . '</div>' . ( class_exists( 'SSFA_Gls' ) ? SSFA_Gls::bottone_svincolo( $p ) : '' ) . '</div>';
 	}
 
 	/** Script (una volta per pagina) dei pulsanti Copia e Condividi. */

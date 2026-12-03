@@ -105,6 +105,15 @@ jQuery(function ($) {
 		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
 	});
 
+	/* ---------- GLS web service etichette: salva e prova (legge solo l'elenco) ---------- */
+	$(document).on('click', '#ssfa-gls-prova', function () {
+		var $b = $(this).prop('disabled', true), $es = $('#ssfa-gls-esito').text('Provo…'), $p = $('input[name="gls_ws_pass"]');
+		$.post(SSFA.ajax, { action: 'ssfa_gls_prova', _ajax_nonce: SSFA.nonce, sede: $('input[name="gls_sede"]').val(), cliente: $('input[name="gls_ws_cliente"]').val(), contratto: $('input[name="gls_ws_contratto"]').val(), password: $p.val() }, function (r) {
+			if (r && r.success && $p.val()) { $p.val('').attr('placeholder', '•••••••• (salvata)'); }
+			$b.prop('disabled', false); $es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
+	});
+
 	/* ---------- spedireonline: utente e password API (resi e ritiri), prova senza creare nulla ---------- */
 	$(document).on('click', '#ssfa-so-api-prova', function () {
 		var $b = $(this).prop('disabled', true), $es = $('#ssfa-so-api-esito').text('Provo…'), $p = $('input[name="so_api_pass"]');

@@ -147,6 +147,13 @@ class SSFA_Etichette {
 
 	/** Già spedito (o annullato) su Amazon: motivo da mostrare, altrimenti ''. */
 	public static function gia_spedito( $s, $amz ) {
+		static $gls = null;
+		if ( null === $gls ) {
+			$gls = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::da_so() : array();
+		}
+		if ( isset( $gls[ (int) ( $s['id'] ?? 0 ) ] ) ) {
+			return 'etichetta GLS creata ' . $gls[ (int) $s['id'] ];
+		}
 		$a = $amz[ $s['riferimento'] ?? '' ] ?? null;
 		if ( ! $a ) {
 			return '';
@@ -374,7 +381,7 @@ class SSFA_Etichette {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
 			$att = array();
 		}
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button><button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>' . ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? '<button type="button" class="button" id="ssfa-et-gls" disabled style="background:#ffd100;border-color:#e0b800;color:#061ab1;font-weight:600">🟡 Genera GLS</button><label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 ) ) . '" style="width:44px"></label>' : '' ) . '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
 		$gia = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) );
 		$pv  = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! self::provincia_ok( $s['destinatario']['provincia'] ?? '' ) );
 		if ( $gia ) {
@@ -446,6 +453,9 @@ class SSFA_Etichette {
 		}
 		echo '</tbody></table>';
 		echo '<p class="ssfa-sotto">Il PDF si apre in una nuova scheda pronto da stampare, con le etichette delle spedizioni scelte. Lo ZPL si scarica per le stampanti termiche, se il corriere lo fornisce. Il ritiro copre tutti i colli pronti a quell\'indirizzo: se ne prepari altri per lo stesso giorno non serve prenotarlo di nuovo. Telefono, indirizzo ed email del destinatario restano salvati con la lettera di vettura (13 mesi), per avvisare il cliente se il pacco ha un problema e per un eventuale reso.</p>';
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			SSFA_Gls::sezione();
+		}
 		SSFA_Resi::sezione( array_values( array_unique( array_filter( array_map( fn( $x ) => (string) ( $x['servizio'] ?? '' ), $att ) ) ) ) );
 		echo '</div>';
 		$nonce = wp_create_nonce( 'ssfa_etichette' );
@@ -457,7 +467,8 @@ jQuery(function ($) {
 	function scelti(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
 	function aggiorna() {
 		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length;
-		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV (' + a + ')');
+		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV SDA (' + a + ')');
+		$('#ssfa-et-gls').prop('disabled', !a).text('🟡 Genera GLS (' + a + ')');
 		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
 		$('#ssfa-et-ritiro').prop('disabled', !n).text('🚚 Prenota ritiro (' + n + ')');
 	}

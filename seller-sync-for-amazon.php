@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.31.9
+ * Version: 1.32.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.31.9' );
+define( 'SSFA_VERSION', '1.32.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -38,6 +38,7 @@ require_once SSFA_DIR . 'includes/class-ordini-amz.php';
 require_once SSFA_DIR . 'includes/class-fatture.php';
 require_once SSFA_DIR . 'includes/class-etichette.php';
 require_once SSFA_DIR . 'includes/class-resi.php';
+require_once SSFA_DIR . 'includes/class-gls.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
 
 /**
@@ -100,6 +101,9 @@ function ssfa_settings() {
 		'so_token'       => '',              // token API spedireonline (BSSI-TokenKey), cifrato: tracking SDA senza login
 		'gls_sede'       => '',              // sigla della sede GLS (2 caratteri, es. FW)
 		'gls_cliente'    => '',
+		'gls_ws_cliente'   => '',            // web service etichette GLS (Label Service): codice cliente
+		'gls_ws_pass'      => '',            // password del web service, cifrata
+		'gls_ws_contratto' => '',            // codice contratto GLS
 		'gls_nome'       => '',              // nome sul contratto GLS (firma delle segnalazioni alla sede)
 		'gls_email'      => '',              // email della sede GLS (anche più, separate da virgola)
 		'gls_email_cc'   => '',              // in copia (anche più)              // email della sede GLS per le segnalazioni              // codice cliente GLS Italia per il tracking ufficiale
@@ -170,6 +174,7 @@ SSFA_Ordini_Amz::init();
 SSFA_Fatture::init();
 SSFA_Etichette::init();
 SSFA_Resi::init();
+SSFA_Gls::init();
 
 add_action(
 	'plugins_loaded',
