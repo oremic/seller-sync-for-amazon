@@ -135,25 +135,19 @@ class SSFA_Gls {
 
 	/* ---------- Isole (fuori contratto GLS: meglio SDA) ---------- */
 
-	const ISOLE = 'AG,CL,CT,EN,ME,PA,RG,SR,TP,CA,NU,OR,SS,SU';
-
 	/** CAP delle isole minori fuori da Sicilia e Sardegna (usati solo da comuni isolani). */
 	const CAP_ISOLE = '80071,80073,80074,80075,80076,80077,80079,57030,57031,57032,57033,57034,57036,57037,57038,57039,58012,04027,04031';
 
 	/** Nomi di località delle isole minori (per i CAP condivisi con la terraferma). */
-	const NOMI_ISOLE = 'capri|anacapri|ischia(?! di castro)|barano d.?ischia|casamicciola|forio|lacco ameno|serrara fontana|(?<!monte di )procida|portoferraio|campo nell.?elba|capoliveri|marciana|porto azzurro|rio marina|rio nell.?elba|capraia isola|giglio|ponza|ventotene|tremiti|san domino';
+	const NOMI_ISOLE = 'capri|anacapri|ischia(?! di castro)|barano d.?ischia|casamicciola|forio|lacco ameno|serrara fontana|(?<!monte di )procida|portoferraio|campo nell.?elba|capoliveri|marciana|porto azzurro|rio marina|rio nell.?elba|capraia isola|giglio|ponza|ventotene|tremiti|san domino|lipari|vulcano|stromboli|panarea|filicudi|alicudi|santa marina salina|malfa|leni|favignana|levanzo|marettimo|pantelleria|lampedusa|linosa|ustica|la maddalena|carloforte';
 
 	/**
-	 * Destinazione da non spedire con GLS: '' se va bene, altrimenti "isola".
-	 * Le località disagiate sono comprese nel contratto GLS, le isole no.
+	 * Destinazione da non spedire con GLS: '' se va bene, altrimenti "isola minore".
+	 * Sicilia, Sardegna, Calabria e località disagiate sono comprese nel contratto GLS; le isole minori no.
 	 */
 	public static function sconsigliata( $d ) {
-		$prov = strtoupper( trim( (string) ( $d['provincia'] ?? '' ) ) );
 		$cap  = preg_replace( '/\D/', '', (string) ( $d['cap'] ?? '' ) );
 		$loc  = strtolower( trim( (string) ( $d['localita'] ?? '' ) ) );
-		if ( in_array( $prov, explode( ',', self::ISOLE ), true ) ) {
-			return 'isola';
-		}
 		if ( in_array( $cap, explode( ',', self::CAP_ISOLE ), true ) || preg_match( '/\b(' . self::NOMI_ISOLE . ')\b/', $loc ) ) {
 			return 'isola minore';
 		}

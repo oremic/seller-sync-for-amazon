@@ -399,7 +399,7 @@ class SSFA_Etichette {
 			}
 		}
 		if ( $nogls ) {
-			printf( '<div class="notice notice-info inline"><p><strong>%d spedizioni vanno nelle isole</strong> 🏝️: fuori dal contratto GLS, spediscile con <strong>SDA</strong>. Il pulsante Genera GLS le salta.</p></div>', count( $nogls ) );
+			printf( '<div class="notice notice-info inline"><p><strong>%d spedizioni vanno nelle isole minori</strong> 🏝️: fuori dal contratto GLS, spediscile con <strong>SDA</strong>. Il pulsante Genera GLS le salta.</p></div>', count( $nogls ) );
 		}
 		if ( $pv ) {
 			printf( '<div class="notice notice-error inline"><p><strong>%d spedizioni con la provincia non valida</strong> (serve la sigla di 2 lettere, es. RM): correggila nel portale prima di generare, altrimenti SDA la rifiuta.</p></div>', count( $pv ) );
