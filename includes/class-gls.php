@@ -455,13 +455,16 @@ class SSFA_Gls {
 			}
 			$ok  = 0;
 			$err = array();
+			$amz = array();
 			foreach ( $r->getElementsByTagName( 'Parcel' ) as $p ) {
 				$num = self::testo( $p, 'NumeroDiSpedizioneGLSDaConfermare' );
 				$es  = self::testo( $p, 'esito' );
 				foreach ( $trks as $t ) {
 					if ( self::numero( $t ) === $num ) {
 						if ( 'OK' === strtoupper( $es ) ) {
-							$tutte[ $t ]['stato'] = 'chiusa';
+							$tutte[ $t ]['stato']  = 'chiusa';
+							$tutte[ $t ]['chiusa'] = current_time( 'mysql', true );
+							$amz[]                 = $t;
 							++$ok;
 						} else {
 							$err[] = $t . ': ' . $es;
@@ -469,9 +472,32 @@ class SSFA_Gls {
 					}
 				}
 			}
+			// Conferma su Amazon con il tracking GLS (solo ordini Amazon ancora da spedire).
+			$conf = 0;
+			$noamz = array();
+			foreach ( $amz as $t ) {
+				$e = self::conferma_amazon( $t, $tutte );
+				if ( 0 === strpos( $e, 'confermato' ) ) {
+					++$conf;
+				} elseif ( false !== strpos( $e, 'non riuscita' ) || false !== strpos( $e, 'non risponde' ) ) {
+					$noamz[] = $t . ': ' . $e;
+				}
+				usleep( 500000 );
+			}
 			update_option( self::OPZ, $tutte, false );
-			$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa).', $ok ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
+			$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
 			$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
+		}
+		if ( 'amazon' === $op ) {
+			$fat = array();
+			foreach ( $trks as $t ) {
+				if ( isset( $tutte[ $t ] ) && 'aperta' !== $tutte[ $t ]['stato'] ) {
+					$fat[] = $t . ': ' . self::conferma_amazon( $t, $tutte );
+					usleep( 500000 );
+				}
+			}
+			update_option( self::OPZ, $tutte, false );
+			$fat ? wp_send_json_success( implode( ' · ', $fat ) ) : wp_send_json_error( 'Scegli spedizioni già affidate a GLS.' );
 		}
 		if ( 'stampate' === $op || 'dastampare' === $op ) {
 			foreach ( $trks as $t ) {
@@ -1002,7 +1028,7 @@ jQuery(function ($) {
 			return;
 		}
 		if (op === 'zpl') { window.open(file + '&formato=zpl&trk=' + t.join(','), '_blank'); setTimeout(function () { location.reload(); }, 4000); return; }
-		if (op === 'chiudi' && !confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro.')) { return; }
+		if (op === 'chiudi' && !confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro e gli ordini Amazon vengono confermati come spediti, con il tracking GLS (Amazon avvisa il cliente).')) { return; }
 		if (op === 'elimina' && !confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano in "Da generare", pronte per SDA. Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { return; }
 		chiama({ op: op, trk: t }, $b);
 	});
@@ -1035,20 +1061,82 @@ jQuery(function ($) {
 		<?php
 	}
 
+	/**
+	 * Conferma su Amazon (spedito + tracking GLS) di una spedizione affidata. Restituisce il testo dell'esito
+	 * e lo salva nella spedizione ('amz'). Ordini non Amazon o già spediti: nessun invio.
+	 */
+	public static function conferma_amazon( $t, &$tutte ) {
+		$x   = $tutte[ $t ] ?? array();
+		$rif = (string) ( $x['rif'] ?? '' );
+		if ( ! preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) || ! class_exists( 'SSFA_API' ) ) {
+			return 'non è un ordine Amazon';
+		}
+		$g = SSFA_API::request( 'GET', '/orders/2026-01-01/orders/' . rawurlencode( $rif ), array( 'includedData' => 'FULFILLMENT' ) );
+		if ( is_wp_error( $g ) || 200 !== $g['code'] ) {
+			return 'Amazon non risponde: ' . SSFA_API::error_text( $g );
+		}
+		$o  = $g['body']['order'] ?? $g['body'];
+		$st = (string) ( $o['fulfillment']['fulfillmentStatus'] ?? '' );
+		if ( in_array( $st, array( 'SHIPPED', 'CANCELLED' ), true ) ) {
+			$tutte[ $t ]['amz'] = 'SHIPPED' === $st ? 'già spedito su Amazon' : 'ordine annullato';
+			return $tutte[ $t ]['amz'];
+		}
+		$art = array();
+		foreach ( (array) ( $o['orderItems'] ?? array() ) as $i ) {
+			$q = (int) ( $i['fulfillment']['quantityUnfulfilled'] ?? $i['quantityOrdered'] ?? 0 );
+			if ( $q > 0 ) {
+				$art[] = array( 'orderItemId' => (string) $i['orderItemId'], 'quantity' => $q );
+			}
+		}
+		if ( ! $art ) {
+			return 'nessun articolo da confermare';
+		}
+		$ora = strtotime( (string) ( $x['chiusa'] ?? '' ) ) ?: time();
+		$r   = SSFA_API::request(
+			'POST',
+			'/orders/v0/orders/' . rawurlencode( $rif ) . '/shipmentConfirmation',
+			array(),
+			array(
+				'marketplaceId' => ssfa_settings()['marketplace_id'],
+				'packageDetail' => array(
+					'packageReferenceId' => '1',
+					'carrierCode'        => 'GLS',
+					'carrierName'        => 'GLS',
+					'shippingMethod'     => 'Standard',
+					'trackingNumber'     => $t,
+					'shipDate'           => gmdate( 'Y-m-d\TH:i:s\Z', min( time(), $ora ) ),
+					'orderItems'         => $art,
+				),
+			)
+		);
+		if ( ! is_wp_error( $r ) && in_array( $r['code'], array( 200, 204 ), true ) ) {
+			$tutte[ $t ]['amz'] = 'confermato ' . current_time( 'd/m H:i' );
+			return $tutte[ $t ]['amz'];
+		}
+		$e = 'conferma non riuscita: ' . SSFA_API::error_text( $r );
+		$tutte[ $t ]['amz_err'] = $e;
+		return $e;
+	}
+
 	/** Spedizioni GLS affidate (giornata chiusa), per la pagina Affidate. */
 	public static function affidate() {
 		$el  = array_filter( self::elenco(), fn( $x ) => 'aperta' !== $x['stato'] );
 		$non = wp_create_nonce( 'ssfa_etichette' );
 		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
+		$nc = count( array_filter( $el, fn( $x ) => 0 !== strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) && false === strpos( (string) ( $x['amz'] ?? '' ), 'già' ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) ) );
 		printf( '<h2 style="margin-top:24px">🟡 GLS <span class="ssfa-pill verde">%d</span> <small>(ultimi 40 giorni)</small></h2>', count( $el ) );
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th></tr></thead><tbody>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-amz" disabled>📦 Conferma su Amazon</button><span class="ssfa-gls-esito" style="margin-left:8px"></span></div>';
+		if ( $nc ) {
+			printf( '<div class="notice notice-warning inline"><p><strong>%d ordini Amazon non ancora confermati</strong> come spediti: sono già selezionati, premi Conferma su Amazon.</p></div>', (int) $nc );
+		}
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-aff"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-aff-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Amazon</th></tr></thead><tbody>';
 		foreach ( $el as $t => $x ) {
 			$pdf = array();
 			foreach ( (array) $x['pdf'] as $k => $f ) {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
 			}
 			printf(
-				'<tr><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td></tr>',
+				'<tr><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%9$s</td></tr>',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
 				esc_html( $t ),
 				esc_html( $x['rif'] ),
@@ -1056,13 +1144,34 @@ jQuery(function ($) {
 				esc_html( $x['loc'] ),
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
 				$pdf ? implode( ' ', $pdf ) : '—', // phpcs:ignore
-				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) )
+				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) ),
+				! preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) ? '<small>—</small>' : ( 0 === strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) || false !== strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? '<span class="ssfa-pill verde">' . esc_html( $x['amz'] ) . '</span>' : '<span class="ssfa-pill rosso">da confermare</span>' . ( ! empty( $x['amz_err'] ) ? '<br><small>' . esc_html( $x['amz_err'] ) . '</small>' : '' ) ), // phpcs:ignore
+				preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) && 0 !== strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) && false === strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? ' checked' : ''
 			);
 		}
 		if ( ! $el ) {
-			echo '<tr><td colspan="6">Nessuna spedizione GLS affidata.</td></tr>';
+			echo '<tr><td colspan="8">Nessuna spedizione GLS affidata.</td></tr>';
 		}
 		echo '</tbody></table>';
+		?>
+<script>
+jQuery(function ($) {
+	var nonce = <?php echo wp_json_encode( $non ); ?>;
+	function sc() { return $('#ssfa-gls-aff tbody input:checked').map(function () { return this.value; }).get(); }
+	function agg() { var n = sc().length; $('#ssfa-gls-amz').prop('disabled', !n).text('📦 Conferma su Amazon (' + n + ')'); }
+	$(document).on('change', '#ssfa-gls-aff input', function () { if ($(this).hasClass('ssfa-aff-tutti')) { $('#ssfa-gls-aff tbody input').prop('checked', this.checked); } agg(); });
+	agg();
+	$('#ssfa-gls-amz').on('click', function () {
+		var t = sc(), $b = $(this), $es = $('.ssfa-gls-esito');
+		if (!confirm('Confermare su Amazon come spediti ' + t.length + ' ordini, con corriere GLS e il loro tracking? Amazon avvisa il cliente.')) { return; }
+		$b.prop('disabled', true); $es.text('Invio ad Amazon…');
+		$.ajax({ url: ajaxurl, method: 'POST', timeout: 300000, data: { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'amazon', trk: t } }).done(function (r) {
+			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore')); setTimeout(function () { location.reload(); }, 6000);
+		}).fail(function () { $es.text('❌ errore di rete: ricarica la pagina'); $b.prop('disabled', false); });
+	});
+});
+</script>
+		<?php
 	}
 
 	/** Pulsante "Svincola" per un pacco GLS in giacenza (pagina Spedizioni). */
