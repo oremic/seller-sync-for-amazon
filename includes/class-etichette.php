@@ -430,7 +430,7 @@ class SSFA_Etichette {
 
 		$n_att  = is_wp_error( $att ) ? 0 : count( $att );
 		$n_gia  = is_wp_error( $att ) ? 0 : count( array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) ) );
-		printf( '<h2>Da generare <span class="ssfa-pill blu">%d</span>%s</h2>', $n_att - $n_gia, $n_gia ? ' <small style="font-weight:400">(+ ' . (int) $n_gia . ' già partite con un altro corriere)</small>' : '' );
+		printf( '<h2>Da generare <span class="ssfa-pill blu">%d</span>%s</h2>', $n_att - $n_gia, $n_gia ? ' <small style="font-weight:400">(+ ' . (int) $n_gia . ' già lavorate, nascoste)</small>' : '' );
 		if ( is_wp_error( $att ) ) {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
 			$att = array();
@@ -439,7 +439,7 @@ class SSFA_Etichette {
 		$gia = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) );
 		$pv  = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! self::provincia_ok( $s['destinatario']['provincia'] ?? '' ) );
 		if ( $gia ) {
-			printf( '<div class="notice notice-warning inline"><p><strong>%d spedizioni sono già partite (o annullate) su Amazon</strong>: sono in grigio e non si possono selezionare. Scartale dal portale spedireonline (Area di preparazione), così non ricompaiono.</p></div>', count( $gia ) );
+			printf( '<p class="ssfa-sotto">%d spedizioni già lavorate (etichetta creata o già spedite su Amazon) sono nascoste.</p>', count( $gia ) );
 		}
 		$nogls = array();
 		if ( class_exists( 'SSFA_Gls' ) && ! is_wp_error( $att ) ) {
@@ -464,6 +464,9 @@ class SSFA_Etichette {
 			$d   = (array) ( $s['destinatario'] ?? array() );
 			$err = 'ERRORE' === ( $s['stato'] ?? '' );
 			$g   = self::gia_spedito( $s, $amz );
+			if ( '' !== $g ) {
+				continue; // già lavorata (etichetta creata o spedita su Amazon): non serve vederla qui
+			}
 			$pok = self::provincia_ok( $d['provincia'] ?? '' );
 			printf(
 				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
@@ -473,7 +476,7 @@ class SSFA_Etichette {
 				'' !== $g ? ' disabled' : '',
 				esc_html( (string) ( $s['riferimento'] ?? $s['id'] ) ),
 				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( isset( $nogls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $nogls[ (int) $s['id'] ] ) . ' → SDA</span>' : '' ) . ( isset( $fixgls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill rosso">⚠️ GLS non trova l\'indirizzo: vedi Da sistemare</span>' : '' ), // phpcs:ignore
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( isset( $nogls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $nogls[ (int) $s['id'] ] ) . ' → SDA</span>' : '' ) . ( isset( $fixgls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill rosso">⚠️ indirizzo in "Da sistemare"</span>' : ( $fixgls !== null && class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? ' <a href="#" class="ssfa-et-modifica" data-id="' . (int) $s['id'] . '" title="Correggi l\'indirizzo per l\'etichetta GLS" onclick="return false">✏️</a>' : '' ) ), // phpcs:ignore
 				esc_html( (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) ),
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( (int) ( $s['colli'] ?? 1 ) . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
@@ -483,13 +486,13 @@ class SSFA_Etichette {
 				'' !== $g ? '<span class="ssfa-pill">' . esc_html( $g ) . '</span>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : '<span class="ssfa-pill blu">da generare</span>' ) // phpcs:ignore
 			);
 		}
-		if ( ! $att ) {
-			echo '<tr><td colspan="10">Nessuna spedizione in attesa.</td></tr>';
+		if ( $n_att - $n_gia <= 0 ) {
+			echo '<tr><td colspan="10">Nessuna spedizione da generare.</td></tr>';
 		}
 		echo '</tbody>';
 		if ( $att ) {
 			$colli = array_sum( array_map( fn( $s ) => '' === self::gia_spedito( $s, $amz ) ? (int) ( $s['colli'] ?? 1 ) : 0, $att ) );
-			printf( '<tfoot><tr><td></td><td colspan="9"><strong>%d ordini da spedire</strong> · %d colli%s</td></tr></tfoot>', $n_att - $n_gia, $colli, $n_gia ? ' · ' . (int) $n_gia . ' già partiti con un altro corriere (in grigio)' : '' );
+			printf( '<tfoot><tr><td></td><td colspan="9"><strong>%d ordini da spedire</strong> · %d colli%s</td></tr></tfoot>', $n_att - $n_gia, $colli, $n_gia ? ' · ' . (int) $n_gia . ' già lavorati (nascosti)' : '' );
 		}
 		echo '</table>';
 

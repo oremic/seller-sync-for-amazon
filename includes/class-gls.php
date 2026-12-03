@@ -227,7 +227,7 @@ class SSFA_Gls {
 		$tutte = (array) get_option( self::OPZ, array() );
 		$cambia = false;
 		foreach ( $tutte as $t => $x ) {
-			if ( preg_match( '/^\d+$/', (string) $t ) ) {
+			if ( ! preg_match( '/^[A-Z]{2}\d+$/', (string) $t ) ) {
 				if ( ! empty( $x['so'] ) && ! isset( $f[ (int) $x['so'] ] ) ) {
 					$f[ (int) $x['so'] ] = array( 'rif' => $x['rif'], 'nome' => $x['nome'], 'loc' => $x['loc'], 'motivo' => 'indirizzo non trovato nello stradario GLS', 'data' => $x['data'] );
 				}
@@ -344,7 +344,7 @@ class SSFA_Gls {
 				return new WP_Error( 'ssfa_gls', '' !== $note ? $note : 'spedizione non creata' );
 			}
 			$sigla = strtoupper( self::testo( $p, 'SiglaMittente' ) );
-			if ( '' === $sigla ) {
+			if ( ! preg_match( '/^[A-Z]{2}$/', $sigla ) || ! ctype_digit( $num ) ) {
 				// Etichetta "ERRORE": GLS non trova l'indirizzo nello stradario, non è una spedizione valida.
 				return new WP_Error( 'ssfa_gls_stradario', '' !== $note ? $note : 'indirizzo non trovato nello stradario GLS' );
 			}
@@ -429,6 +429,27 @@ class SSFA_Gls {
 			$v['msg'] = 'ok' === $v['esito'] ? 'GLS riconosce l\'indirizzo: premi Rifai GLS.' : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
 			'ok' === $v['esito'] ? wp_send_json_success( $v ) : wp_send_json_error( $v );
 		}
+		if ( 'sistema' === $op ) {
+			// "Modifica indirizzo" da Da generare: la spedizione passa nel riquadro Da sistemare.
+			$id  = (int) ( $_POST['id'] ?? 0 );
+			$att = SSFA_Etichette::in_attesa();
+			foreach ( is_wp_error( $att ) ? array() : $att as $s ) {
+				if ( (int) $s['id'] === $id ) {
+					$d         = (array) ( $s['destinatario'] ?? array() );
+					$fix       = (array) get_option( self::FIX, array() );
+					$fix[ $id ] = array(
+						'rif'    => (string) ( $s['riferimento'] ?? $id ),
+						'nome'   => (string) ( $d['ragioneSociale'] ?? '' ),
+						'loc'    => trim( ( $d['localita'] ?? '' ) . ' (' . ( $d['provincia'] ?? '' ) . ')' ),
+						'motivo' => 'modifica manuale',
+						'data'   => current_time( 'Y-m-d' ),
+					);
+					update_option( self::FIX, $fix, false );
+					wp_send_json_success( 'Modificala nel riquadro "Da sistemare" (sezione GLS).' );
+				}
+			}
+			wp_send_json_error( 'Spedizione non trovata tra quelle in attesa.' );
+		}
 		if ( 'sda' === $op ) {
 			// Tolta dal riquadro "Da sistemare": resta in "Da generare" per l'LDV SDA.
 			$fix = (array) get_option( self::FIX, array() );
@@ -512,6 +533,15 @@ class SSFA_Gls {
 			$c   = self::cred();
 			$fat = array();
 			foreach ( $trks as $t ) {
+				if ( ! preg_match( '/^[A-Z]{2}\d+$/', $t ) ) {
+					// Etichetta di errore: non esiste su GLS, si toglie solo da qui.
+					foreach ( (array) ( $tutte[ $t ]['pdf'] ?? array() ) as $f ) {
+						wp_delete_file( self::cartella() . '/' . basename( $f ) );
+					}
+					unset( $tutte[ $t ] );
+					$fat[] = $t . ': tolta (non era una spedizione GLS valida)';
+					continue;
+				}
 				$r  = self::soap(
 					'DeleteSped',
 					array(
@@ -926,7 +956,9 @@ class SSFA_Gls {
 					$opt .= '<option value="' . esc_attr( $g ) . '">';
 				}
 				$civ = preg_match( '/\b(\d+\s*[a-z]?)\s*$/i', (string) ( $d['indirizzo'] ?? '' ), $m ) ? $m[1] : '';
-				if ( 'comune' === $v['esito'] ) {
+				if ( 'ok' === $v['esito'] ) {
+					$prob = '<strong>' . ( 'modifica manuale' === $f['motivo'] ? '✏️ Modifica indirizzo' : 'Indirizzo ora riconosciuto' ) . '</strong><br><small>GLS riconosce l\'indirizzo attuale: cambialo se serve, poi 🔎 Prova e 🟡 Crea GLS.</small>';
+				} elseif ( 'comune' === $v['esito'] ) {
 					$prob = '<strong>Località non servita da GLS</strong> (non è nello stradario)' . ( $v['sugg'] ? '<br><small>Simili in provincia: ' . esc_html( implode( ', ', $v['sugg'] ) ) . '</small>' : '<br><small>Nessuna località simile in provincia: spediscila con SDA.</small>' );
 				} else {
 					$prob = '<strong>Via non trovata</strong>' . ( $v['sugg'] ? '<br><small>GLS propone: ' . esc_html( implode( ' · ', array_slice( $v['sugg'], 0, 5 ) ) ) . '</small>' : '' );
@@ -945,7 +977,7 @@ class SSFA_Gls {
 					esc_attr( $ind ),
 					esc_attr( $lista ),
 					$opt, // phpcs:ignore
-					( 'comune' === $v['esito'] && ! $v['sugg'] ) ? '' : '<button type="button" class="button button-small ssfa-gls-rifai" style="background:#ffd100;border-color:#e0b800;color:#061ab1">🟡 Rifai GLS</button> '
+					( 'comune' === $v['esito'] && ! $v['sugg'] ) ? '' : '<button type="button" class="button button-small ssfa-gls-rifai" style="background:#ffd100;border-color:#e0b800;color:#061ab1">🟡 Crea GLS</button> '
 				);
 			}
 			echo '</tbody></table><p class="ssfa-sotto">Il nuovo indirizzo vale solo per l\'etichetta GLS (il portale spedireonline non si modifica da qui). Se GLS lo rifiuta ancora, la riga resta qui.</p>';
@@ -974,7 +1006,7 @@ class SSFA_Gls {
 		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
 
 		printf( '<h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da ) );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
 		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab">' . $testa; // phpcs:ignore
 		foreach ( $da as $t => $x ) {
 			$riga( $t, $x, true );
@@ -985,7 +1017,7 @@ class SSFA_Gls {
 		echo '</tbody></table>';
 
 		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill giallo">%d da chiudere</span></h3>', $ap );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
 		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
 		foreach ( $st as $t => $x ) {
 			$riga( $t, $x, 'aperta' === $x['stato'] );
@@ -1048,6 +1080,7 @@ jQuery(function ($) {
 			if (!x.success && x.data.sugg && x.data.sugg.length) { $es.append($('<div>').text('Proposte: ' + x.data.sugg.slice(0, 5).join(' · ') + ' (clicca nel campo via per sceglierle)')); }
 		}).fail(function () { $es.text('❌ errore di rete'); });
 	});
+	$(document).on('click', '.ssfa-et-modifica', function () { chiama({ op: 'sistema', id: $(this).data('id') }, $(this)); });
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
