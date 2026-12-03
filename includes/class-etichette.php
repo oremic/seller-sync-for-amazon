@@ -191,7 +191,8 @@ class SSFA_Etichette {
 			foreach ( (array) ( $n['negozi'] ?? array() ) as $neg ) {
 				if ( ! empty( $neg['scaricabile'] ) ) {
 					$r       = self::api( 'POST', '/negozi/' . (int) $neg['id'] . '/scarica-ordini', new stdClass() );
-					$fatti[] = $neg['nome'] . ( is_wp_error( $r ) ? ' ❌ ' . $r->get_error_message() : ' ✅' );
+					$msg     = is_wp_error( $r ) ? $r->get_error_message() : '';
+					$fatti[] = $neg['nome'] . ( '' === $msg ? ' ✅' : ( false !== strpos( $msg, 'DATI_NON_VALIDI' ) ? ' ❌ collegamento da sistemare nel portale (Ordini → negozio)' : ' ❌ ' . $msg ) );
 				}
 			}
 			wp_send_json_success( $fatti ? 'Scarico avviato: ' . implode( ', ', $fatti ) . '. Gli ordini compaiono tra qualche minuto: ricarica la pagina.' : 'Nessun negozio collegato da scaricare.' );
@@ -366,7 +367,9 @@ class SSFA_Etichette {
 		$amz     = is_wp_error( $att ) ? array() : self::stato_amazon( $att );
 		echo '<p class="ssfa-sotto" style="font-size:14px">Le spedizioni in attesa nell\'area di preparazione di spedireonline (ordini dei negozi collegati e spedizioni inserite nel portale). Seleziona quelle da spedire, genera le lettere di vettura, stampa le etichette e prenota il ritiro. Colli, peso e indirizzo si correggono nel portale prima di generare.</p>';
 
-		echo '<h2>Da generare</h2>';
+		$n_att  = is_wp_error( $att ) ? 0 : count( $att );
+		$n_gia  = is_wp_error( $att ) ? 0 : count( array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) ) );
+		printf( '<h2>Da generare <span class="ssfa-pill blu">%d</span>%s</h2>', $n_att - $n_gia, $n_gia ? ' <small style="font-weight:400">(+ ' . (int) $n_gia . ' già partite con un altro corriere)</small>' : '' );
 		if ( is_wp_error( $att ) ) {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
 			$att = array();
@@ -406,9 +409,14 @@ class SSFA_Etichette {
 		if ( ! $att ) {
 			echo '<tr><td colspan="10">Nessuna spedizione in attesa.</td></tr>';
 		}
-		echo '</tbody></table>';
+		echo '</tbody>';
+		if ( $att ) {
+			$colli = array_sum( array_map( fn( $s ) => '' === self::gia_spedito( $s, $amz ) ? (int) ( $s['colli'] ?? 1 ) : 0, $att ) );
+			printf( '<tfoot><tr><td></td><td colspan="9"><strong>%d ordini da spedire</strong> · %d colli%s</td></tr></tfoot>', $n_att - $n_gia, $colli, $n_gia ? ' · ' . (int) $n_gia . ' già partiti con un altro corriere (in grigio)' : '' );
+		}
+		echo '</table>';
 
-		echo '<h2 style="margin-top:28px">Pronte da stampare e far ritirare <small>(ultimi 14 giorni)</small></h2>';
+		printf( '<h2 style="margin-top:28px">Pronte da stampare e far ritirare <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $pronte ) );
 		printf(
 			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 			selected( $formato, 'pdf', false ),
