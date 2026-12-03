@@ -227,6 +227,7 @@ class SSFA_Resi {
 					'meta_key'   => '_ssfa_amazon_id', // phpcs:ignore
 					'meta_value' => $q, // phpcs:ignore
 					'status'     => 'any',
+					'type'       => 'shop_order',
 				)
 			);
 			$o   = $ids ? wc_get_order( $ids[0] ) : false;

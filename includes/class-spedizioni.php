@@ -107,11 +107,15 @@ class SSFA_Spedizioni {
 		$os  = wc_get_orders(
 			array(
 				'limit'        => -1,
+				'type'         => 'shop_order', // niente rimborsi: non hanno numero ordine né spedizione
 				'status'       => array( 'processing', 'completed', 'on-hold' ),
 				'date_created' => '>' . ( time() - self::GIORNI * DAY_IN_SECONDS ),
 			)
 		);
 		foreach ( $os as $o ) {
+			if ( ! $o instanceof WC_Order || $o instanceof WC_Order_Refund ) {
+				continue;
+			}
 			$tr = (array) $o->get_meta( '_wc_shipment_tracking_items' );
 			$tr = $tr ? end( $tr ) : array();
 			$tr = apply_filters( 'ssfa_tracking_ordine', is_array( $tr ) ? $tr : array(), $o );
@@ -739,6 +743,11 @@ class SSFA_Spedizioni {
 			esc_html( $d['fine'] ? 'Ultimo controllo: ' . mysql2date( 'd/m/Y H:i', $d['fine'] ) : $d['messaggio'] ),
 			esc_attr( $q )
 		);
+		// Controllo fermo (es. errore durante il giro delle 7): meglio dirlo che mostrare stati vecchi.
+		$ultimo = $d['fine'] ? $d['fine'] : $d['inizio'];
+		if ( $ultimo && strtotime( $ultimo ) < current_time( 'timestamp' ) - ( $d['fine'] ? 26 : 2 ) * HOUR_IN_SECONDS ) {
+			printf( '<div class="notice notice-error inline"><p><strong>Gli stati dei pacchi sono fermi al %s</strong>: il controllo automatico delle 7 non è andato a buon fine. Premi «Aggiorna ora»; se si ripete, dimmelo.</p></div>', esc_html( mysql2date( 'd/m H:i', $ultimo ) ) );
+		}
 		if ( $q ) {
 			$trovati = self::cerca( $q );
 			if ( ! $trovati ) {
