@@ -76,6 +76,15 @@ class SSFA_Etichette {
 		if ( ! $pagine ) {
 			wp_die( 'Dati degli ordini non trovati.' );
 		}
+		if ( ! empty( $_GET['amz'] ) ) {
+			// Distinta di imballaggio ufficiale di Seller Central (si apre già pronta per la stampa).
+			$rif = array_values( array_unique( array_filter( array_column( $pagine, 'rif' ), fn( $r ) => preg_match( '/^\d{3}-\d{7}-\d{7}$/', $r ) ) ) );
+			if ( ! $rif ) {
+				wp_die( 'Nessun ordine Amazon tra quelli selezionati: per gli ordini del sito usa "Conferma A4 (sito)".' );
+			}
+			wp_redirect( 'https://sellercentral.amazon.it/orders/packing-slip?orderId=' . implode( ',', array_slice( $rif, 0, 50 ) ) ); // phpcs:ignore
+			exit;
+		}
 		header( 'Content-Type: application/pdf' );
 		header( 'Content-Disposition: inline; filename="conferme-ordine-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
 		echo self::pdf_a4( $pagine ); // phpcs:ignore
@@ -601,7 +610,7 @@ class SSFA_Etichette {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
 			$att = array();
 		}
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>' . ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? '<button type="button" class="button" id="ssfa-et-gls" disabled style="background:#ffd100;border-color:#e0b800;color:#061ab1;font-weight:600">🟡 Genera GLS</button><label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 ) ) . '" style="width:44px"></label>' : '' ) . '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att" title="PDF A4 con la conferma d\'ordine delle spedizioni selezionate">🧾 Conferme ordine A4</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener" title="Nel portale: modifica indirizzo, colli e peso, elimina o archivia (prima di generare l\'LDV)">🌐 Modifica/elimina nel portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>' . ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? '<button type="button" class="button" id="ssfa-et-gls" disabled style="background:#ffd100;border-color:#e0b800;color:#061ab1;font-weight:600">🟡 Genera GLS</button><label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 ) ) . '" style="width:44px"></label>' : '' ) . '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-att" title="Distinta di imballaggio ufficiale Amazon (Seller Central) degli ordini selezionati">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att" title="PDF A4 per gli ordini del sito (non Amazon)">📄 Conferma A4 (sito)</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener" title="Nel portale: modifica indirizzo, colli e peso, elimina o archivia (prima di generare l\'LDV)">🌐 Modifica/elimina nel portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
 		$gia = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) );
 		$pv  = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! self::provincia_ok( $s['destinatario']['provincia'] ?? '' ) );
 		if ( $gia ) {
@@ -666,7 +675,7 @@ class SSFA_Etichette {
 		$st    = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf( '<h2 style="margin-top:28px">🔵 Etichette SDA</h2><h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da_st ) );
 		printf(
-			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">🧾 Conferme ordine A4</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener" title="Area riepilogo LDV del portale: cancella le LDV già generate, riepilogo di fine giornata, invio esito al marketplace">🌐 Annulla LDV nel portale</a><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-pronte" title="Distinta di imballaggio ufficiale Amazon (Seller Central) degli ordini selezionati">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte" title="PDF A4 per gli ordini del sito (non Amazon)">📄 Conferma A4 (sito)</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener" title="Area riepilogo LDV del portale: cancella le LDV già generate, riepilogo di fine giornata, invio esito al marketplace">🌐 Annulla LDV nel portale</a><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 			selected( $formato, 'pdf', false ),
 			selected( $formato, 'zpl', false )
 		);
@@ -697,7 +706,7 @@ class SSFA_Etichette {
 		echo '</tbody></table>';
 		printf( '<h3 style="margin-top:22px">✅ Stampate, ritiro da prenotare <span class="ssfa-pill verde">%d</span></h3>', count( $st ) );
 		printf(
-			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate">🧾 Conferme ordine A4</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-stampate" title="Distinta di imballaggio ufficiale Amazon (Seller Central) degli ordini selezionati">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate" title="PDF A4 per gli ordini del sito (non Amazon)">📄 Conferma A4 (sito)</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
 			esc_attr( current_time( 'Y-m-d' ) )
 		);
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
@@ -760,7 +769,7 @@ jQuery(function ($) {
 	$(document).on('click', '.ssfa-conf', function () {
 		var tab = $(this).data('tab'), v = scelti(tab);
 		if (!v.length) { alert('Seleziona almeno un ordine nella tabella.'); return; }
-		window.open(conf + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
+		window.open(conf + ($(this).data('amz') ? '&amz=1' : '') + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
 	});
 	$('.ssfa-et-segna').on('click', function () { chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
 	$('#ssfa-et-ritiro').on('click', function () {
