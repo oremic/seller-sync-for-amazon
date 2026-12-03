@@ -515,7 +515,52 @@ class SSFA_Gls {
 		return ( (array) get_option( 'ssfa_gls_svincoli', array() ) )[ strtoupper( (string) $trk ) ] ?? null;
 	}
 
-	/** Etichette: PDF di una spedizione (salvato alla creazione) o ZPL di più spedizioni insieme. */
+	/**
+	 * Unisce più PDF in uno, ogni pagina adattata a 100×150 mm, con Ghostscript del server.
+	 * Restituisce il contenuto del PDF o WP_Error.
+	 */
+	private static function unisci( $files, $w_mm = 100, $h_mm = 150 ) {
+		$gs = '';
+		if ( function_exists( 'exec' ) ) {
+			$trovato = array();
+			exec( 'command -v gs 2>/dev/null', $trovato ); // phpcs:ignore -- open_basedir può impedire is_executable
+			$gs = preg_match( '#^/[\w./-]+$#', (string) ( $trovato[0] ?? '' ) ) ? $trovato[0] : '';
+		}
+		if ( '' === $gs ) {
+			return 1 === count( $files ) ? (string) file_get_contents( $files[0] ) : new WP_Error( 'ssfa_gls', 'Sul server manca Ghostscript per unire i PDF: usa i PDF singoli o lo ZPL.' ); // phpcs:ignore
+		}
+		// Area stampata dell'etichetta (il PDF GLS è un A6 con spazio vuoto sotto): ritagliata e adattata
+		// alla misura dell'etichetta della stampante, in un solo passaggio.
+		$bb = array();
+		exec( escapeshellarg( $gs ) . ' -q -dBATCH -dNOPAUSE -dSAFER -sDEVICE=bbox ' . escapeshellarg( $files[0] ) . ' 2>&1', $bb ); // phpcs:ignore
+		$box = array( 0, 0, 298, 420 ); // A6 intero se il ritaglio non riesce
+		foreach ( $bb as $riga ) {
+			if ( preg_match( '/HiResBoundingBox:\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/', $riga, $m ) && $m[3] > $m[1] && $m[4] > $m[2] ) {
+				$box = array( max( 0, $m[1] - 3 ), max( 0, $m[2] - 3 ), $m[3] + 3, $m[4] + 3 );
+			}
+		}
+		// Scala e posizione: l'area stampata riempie la pagina della stampante, centrata.
+		$pw  = $w_mm / 25.4 * 72;
+		$ph  = $h_mm / 25.4 * 72;
+		$bw  = $box[2] - $box[0];
+		$bh  = $box[3] - $box[1];
+		$sc  = min( $pw / $bw, $ph / $bh );
+		$ox  = ( $pw - $sc * $bw ) / 2;
+		$oy  = ( $ph - $sc * $bh ) / 2;
+		$ps  = sprintf( '<</BeginPage {pop %.2F %.2F translate %.4F %.4F scale %.2F %.2F translate}>> setpagedevice', $ox, $oy, $sc, $sc, -$box[0], -$box[1] );
+		$out   = tempnam( get_temp_dir(), 'gls' );
+		$righe = array();
+		$esito = 1;
+		exec( escapeshellarg( $gs ) . ' -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dDEVICEWIDTHPOINTS=' . (int) round( $pw ) . ' -dDEVICEHEIGHTPOINTS=' . (int) round( $ph ) . ' -dFIXEDMEDIA -o ' . escapeshellarg( $out ) . ' -c ' . escapeshellarg( $ps ) . ' -f ' . implode( ' ', array_map( 'escapeshellarg', $files ) ) . ' 2>&1', $righe, $esito ); // phpcs:ignore
+		$pdf = file_exists( $out ) ? (string) file_get_contents( $out ) : ''; // phpcs:ignore
+		wp_delete_file( $out );
+		if ( 0 !== $esito || 0 !== strpos( $pdf, '%PDF' ) ) {
+			return new WP_Error( 'ssfa_gls', 'PDF unico non creato: ' . implode( ' ', array_slice( $righe, 0, 3 ) ) );
+		}
+		return $pdf;
+	}
+
+	/** Etichette: PDF di una spedizione (salvato alla creazione), PDF unico di più spedizioni o ZPL. */
 	public static function file() {
 		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) || ! self::attivo() ) {
 			wp_die( 'Non autorizzato.' );
@@ -553,6 +598,33 @@ class SSFA_Gls {
 			echo $zpl; // phpcs:ignore
 			exit;
 		}
+		if ( 'unico' === ( $_GET['formato'] ?? '' ) ) {
+			// Tutte le etichette scelte in un solo PDF, una per pagina 100×150 mm (stampante termica 10×15).
+			$files = array();
+			foreach ( $trks as $t ) {
+				foreach ( (array) ( $tutte[ $t ]['pdf'] ?? array() ) as $f ) {
+					$p = self::cartella() . '/' . basename( $f );
+					if ( file_exists( $p ) ) {
+						$files[] = $p;
+					}
+				}
+			}
+			if ( ! $files ) {
+				wp_die( 'Nessuna etichetta PDF trovata per le spedizioni scelte.' );
+			}
+			// Misura dell'etichetta della stampante (mm), ricordata per utente.
+			$mm = preg_match( '/^(\d{2,3})x(\d{2,3})$/', (string) ( $_GET['mm'] ?? '' ), $m ) ? array( (int) $m[1], (int) $m[2] ) : array( 100, 150 );
+			$mm = array( max( 50, min( 220, $mm[0] ) ), max( 50, min( 300, $mm[1] ) ) );
+			update_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', $mm[0] . 'x' . $mm[1] );
+			$pdf = self::unisci( $files, $mm[0], $mm[1] );
+			if ( is_wp_error( $pdf ) ) {
+				wp_die( esc_html( $pdf->get_error_message() ) );
+			}
+			header( 'Content-Type: application/pdf' );
+			header( 'Content-Disposition: inline; filename="gls-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
+			echo $pdf; // phpcs:ignore
+			exit;
+		}
 		$t = $trks[0] ?? '';
 		$k = max( 0, (int) ( $_GET['collo'] ?? 0 ) );
 		$f = $tutte[ $t ]['pdf'][ $k ] ?? '';
@@ -578,7 +650,7 @@ class SSFA_Gls {
 		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
 		$ap  = count( array_filter( $el, fn( $x ) => 'aperta' === $x['stato'] ) );
 		printf( '<h2 style="margin-top:28px">🟡 Etichette GLS <span class="ssfa-pill giallo">%d da chiudere</span> <small>(ultimi 40 giorni)</small></h2>', (int) $ap );
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-chiudi" disabled>📤 Chiudi giornata</button><button type="button" class="button" id="ssfa-gls-zpl" disabled>🖨️ ZPL selezionate</button><button type="button" class="button" id="ssfa-gls-elimina" disabled>🗑️ Cancella</button><span class="ssfa-gls-esito" style="margin-left:auto"></span></div>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-chiudi" disabled>📤 Chiudi giornata</button><button type="button" class="button" id="ssfa-gls-pdf" disabled>🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" id="ssfa-gls-mm" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' ) ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button" id="ssfa-gls-zpl" disabled>ZPL selezionate</button><button type="button" class="button" id="ssfa-gls-elimina" disabled>🗑️ Cancella</button><span class="ssfa-gls-esito" style="margin-left:auto"></span></div>';
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-tab"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $el as $t => $x ) {
 			$pdf = array();
@@ -603,13 +675,13 @@ class SSFA_Gls {
 			echo '<tr><td colspan="8">Nessuna etichetta GLS creata da qui.</td></tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" qui sopra (pulsante 🟡 Genera GLS). Restano "da chiudere" finché non premi <strong>Chiudi giornata</strong>: solo allora GLS le prende in carico, quindi chiudi prima del ritiro. Una spedizione creata per errore si cancella con 🗑️ (meglio prima della chiusura). Etichetta A6 (10×15): il PDF si apre per ogni pacco, lo ZPL raccoglie tutte quelle selezionate per la stampante termica.</p>';
+		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" qui sopra (pulsante 🟡 Genera GLS). Restano "da chiudere" finché non premi <strong>Chiudi giornata</strong>: solo allora GLS le prende in carico, quindi chiudi prima del ritiro. Una spedizione creata per errore si cancella con 🗑️ (meglio prima della chiusura). <strong>PDF unico</strong>: tutte le etichette selezionate in un file, una per pagina 10×15 cm (stampante termica, es. Phomemo); c\'è anche il PDF del singolo pacco e lo ZPL per le stampanti Zebra.</p>';
 		?>
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
 	function scelte() { return $('#ssfa-gls-tab tbody input:checked').map(function () { return this.value; }).get(); }
-	function agg() { var n = scelte().length; $('#ssfa-gls-chiudi').prop('disabled', !n).text('📤 Chiudi giornata (' + n + ')'); $('#ssfa-gls-zpl').prop('disabled', !n).text('🖨️ ZPL selezionate (' + n + ')'); $('#ssfa-gls-elimina').prop('disabled', !n).text('🗑️ Cancella (' + n + ')'); }
+	function agg() { var n = scelte().length; $('#ssfa-gls-chiudi').prop('disabled', !n).text('📤 Chiudi giornata (' + n + ')'); $('#ssfa-gls-pdf').prop('disabled', !n).text('🖨️ PDF unico (' + n + ')'); $('#ssfa-gls-zpl').prop('disabled', !n).text('ZPL (' + n + ')'); $('#ssfa-gls-elimina').prop('disabled', !n).text('🗑️ Cancella (' + n + ')'); }
 	$(document).on('change', '#ssfa-gls-tab input', function () { if ($(this).hasClass('ssfa-gls-tutti')) { $('#ssfa-gls-tab tbody input').prop('checked', this.checked); } agg(); });
 	agg();
 	function chiama(d, $b) {
@@ -623,6 +695,7 @@ jQuery(function ($) {
 	$('#ssfa-gls-chiudi').on('click', function () { var t = scelte(); if (confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro.')) { chiama({ op: 'chiudi', trk: t }, $(this)); } });
 	$('#ssfa-gls-elimina').on('click', function () { var t = scelte(); if (confirm('Cancellare su GLS ' + t.length + ' spedizioni (' + t.join(', ') + ')? Se sono già affidate la cancellazione non ferma il pacco: in quel caso avvisa la sede.')) { chiama({ op: 'elimina', trk: t }, $(this)); } });
 	$('#ssfa-gls-zpl').on('click', function () { window.open(file + '&formato=zpl&trk=' + scelte().join(','), '_blank'); });
+	$('#ssfa-gls-pdf').on('click', function () { var mm = String($('#ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, ''); window.open(file + '&formato=unico&mm=' + mm + '&trk=' + scelte().join(','), '_blank'); });
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
 		if (!ids.length) { return; }
