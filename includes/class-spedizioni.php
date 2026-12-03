@@ -16,18 +16,43 @@ class SSFA_Spedizioni {
 	const LOTTO  = 25;  // pacchi controllati per passo (circa 1 al secondo)
 
 	public static function init() {
-		add_action( 'ssfa_cron_spedizioni', array( __CLASS__, 'avvia' ) );
+		add_action( 'ssfa_cron_spedizioni', array( __CLASS__, 'giro' ) );
+		add_filter( 'cron_schedules', array( __CLASS__, 'intervalli' ) );
 		add_action( 'ssfa_cron_spedizioni_passo', array( __CLASS__, 'passo' ) );
 		add_action( 'ssfa_cron_recupero', array( __CLASS__, 'recupero_passo' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
-	/** Ogni mattina alle 7:00 (fuso del sito). */
+	public static function intervalli( $s ) {
+		$s['ssfa_4ore'] = array(
+			'interval' => 4 * HOUR_IN_SECONDS,
+			'display'  => 'Ogni 4 ore',
+		);
+		return $s;
+	}
+
+	/** Controllo ogni 4 ore (3, 7, 11, 15, 19, 23 nel fuso del sito); il riepilogo via email solo al giro delle 7. */
 	public static function pianifica() {
-		if ( ! wp_next_scheduled( 'ssfa_cron_spedizioni' ) ) {
-			$t = ( new DateTime( 'today 07:00', wp_timezone() ) )->getTimestamp();
-			wp_schedule_event( $t < time() ? $t + DAY_IN_SECONDS : $t, 'daily', 'ssfa_cron_spedizioni' );
+		$ev = wp_get_scheduled_event( 'ssfa_cron_spedizioni' );
+		if ( $ev && 'ssfa_4ore' === $ev->schedule ) {
+			return;
 		}
+		wp_clear_scheduled_hook( 'ssfa_cron_spedizioni' );
+		$t = ( new DateTime( 'today 03:00', wp_timezone() ) )->getTimestamp();
+		while ( $t < time() + 60 ) {
+			$t += 4 * HOUR_IN_SECONDS;
+		}
+		wp_schedule_event( $t, 'ssfa_4ore', 'ssfa_cron_spedizioni' );
+	}
+
+	/** Giro automatico: l'email solo la prima volta dopo le 7 di ogni giorno. */
+	public static function giro() {
+		$oggi  = current_time( 'Y-m-d' );
+		$email = (int) current_time( 'G' ) >= 7 && get_option( 'ssfa_sped_email_giorno' ) !== $oggi;
+		if ( $email ) {
+			update_option( 'ssfa_sped_email_giorno', $oggi, false );
+		}
+		return self::avvia( $email );
 	}
 
 	public static function dati() {
@@ -735,7 +760,7 @@ class SSFA_Spedizioni {
 		$tit  = self::titoli();
 		$vedi = sanitize_key( $_GET['gruppo'] ?? '' ); // phpcs:ignore
 		echo SSFA_Ordini_Amz::stile(); // phpcs:ignore
-		echo '<p class="ssfa-sotto" style="margin-top:14px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito), con lo stato letto da GLS e SDA. Ogni mattina alle 7 il controllo si ripete e arriva il riepilogo via email.</p>';
+		echo '<p class="ssfa-sotto" style="margin-top:14px">Ordini degli ultimi ' . (int) self::GIORNI . ' giorni spediti da te (Amazon e sito), con lo stato letto da GLS e SDA. Il controllo si ripete ogni 4 ore (3, 7, 11, 15, 19, 23); il riepilogo via email arriva al giro delle 7.</p>';
 		// Barra: aggiorna + ricerca nell'archivio dati di consegna.
 		$q = sanitize_text_field( wp_unslash( $_GET['cerca'] ?? '' ) ); // phpcs:ignore
 		printf(
@@ -743,10 +768,10 @@ class SSFA_Spedizioni {
 			esc_html( $d['fine'] ? 'Ultimo controllo: ' . mysql2date( 'd/m/Y H:i', $d['fine'] ) : $d['messaggio'] ),
 			esc_attr( $q )
 		);
-		// Controllo fermo (es. errore durante il giro delle 7): meglio dirlo che mostrare stati vecchi.
+		// Controllo fermo (es. un errore durante il giro automatico): meglio dirlo che mostrare stati vecchi.
 		$ultimo = $d['fine'] ? $d['fine'] : $d['inizio'];
-		if ( $ultimo && strtotime( $ultimo ) < current_time( 'timestamp' ) - ( $d['fine'] ? 26 : 2 ) * HOUR_IN_SECONDS ) {
-			printf( '<div class="notice notice-error inline"><p><strong>Gli stati dei pacchi sono fermi al %s</strong>: il controllo automatico delle 7 non è andato a buon fine. Premi «Aggiorna ora»; se si ripete, dimmelo.</p></div>', esc_html( mysql2date( 'd/m H:i', $ultimo ) ) );
+		if ( $ultimo && strtotime( $ultimo ) < current_time( 'timestamp' ) - ( $d['fine'] ? 9 : 2 ) * HOUR_IN_SECONDS ) {
+			printf( '<div class="notice notice-error inline"><p><strong>Gli stati dei pacchi sono fermi al %s</strong>: il controllo automatico (ogni 4 ore) non è andato a buon fine. Premi «Aggiorna ora»; se si ripete, dimmelo.</p></div>', esc_html( mysql2date( 'd/m H:i', $ultimo ) ) );
 		}
 		if ( $q ) {
 			$trovati = self::cerca( $q );
