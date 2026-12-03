@@ -519,7 +519,7 @@ class SSFA_Spedizioni {
 				$p['tel_cli']  = $gls['prova']['Telefono'];
 				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $gls['prova']['Destinatario'] ?? '' );
 			} elseif ( self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Etichette' ) && SSFA_Etichette::telefono( $p['tracking'] ) ) {
-				// Telefono salvato quando l'etichetta è stata generata dalla pagina Etichette SDA.
+				// Telefono salvato quando l'etichetta è stata generata dalla pagina Etichette.
 				$t             = SSFA_Etichette::telefono( $p['tracking'] );
 				$p['tel_cli']  = $t['tel'];
 				$p['nome_cli'] = $p['nome_cli'] ?? self::nome( $t['nome'] );

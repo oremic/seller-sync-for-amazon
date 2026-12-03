@@ -1,6 +1,6 @@
 <?php
 /**
- * Etichette SDA dall'area di preparazione di spedireonline (API con il token BSSI-TokenKey):
+ * Etichette (SDA e, con SSFA_Gls, GLS) dall'area di preparazione di spedireonline (API con il token BSSI-TokenKey):
  * spedizioni in attesa da selezionare, generazione delle lettere di vettura, stampa delle etichette
  * (PDF unico o ZPL per stampante termica) e prenotazione del ritiro. Tutto parte solo dai pulsanti.
  */
@@ -362,7 +362,7 @@ class SSFA_Etichette {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">🏷️ Etichette SDA</h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) . '">Spedizioni</a>';
+		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">🏷️ Etichette <small style="font-weight:400;font-size:14px">SDA · GLS</small></h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) . '">Spedizioni</a>';
 		echo SSFA_Ordini_Amz::stile(); // phpcs:ignore
 		if ( ! self::attivo() ) {
 			echo '<p>Serve il <strong>token API</strong> di spedireonline: inseriscilo nelle impostazioni di Amazon Sync, alla voce spedireonline.net (SDA).</p></div>';
@@ -372,7 +372,7 @@ class SSFA_Etichette {
 		$att     = self::in_attesa();
 		$pronte  = self::pronte();
 		$amz     = is_wp_error( $att ) ? array() : self::stato_amazon( $att );
-		echo '<p class="ssfa-sotto" style="font-size:14px">Le spedizioni in attesa nell\'area di preparazione di spedireonline (ordini dei negozi collegati e spedizioni inserite nel portale). Seleziona quelle da spedire, genera le lettere di vettura, stampa le etichette e prenota il ritiro. Colli, peso e indirizzo si correggono nel portale prima di generare.</p>';
+		echo '<p class="ssfa-sotto" style="font-size:14px">Le spedizioni in attesa nell\'area di preparazione di spedireonline (ordini dei negozi collegati e spedizioni inserite nel portale). Seleziona quelle da spedire e scegli il corriere: <strong>SDA</strong> (genera LDV, stampa e prenota il ritiro) oppure <strong>GLS</strong> (crea l\'etichetta e chiudi la giornata più sotto). Colli, peso e indirizzo si correggono nel portale prima di generare.</p>';
 
 		$n_att  = is_wp_error( $att ) ? 0 : count( $att );
 		$n_gia  = is_wp_error( $att ) ? 0 : count( array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) ) );

@@ -52,7 +52,7 @@ class SSFA_Ordini_Amz {
 		add_submenu_page( self::SLUG, 'Ordini Amazon', 'Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
 		add_submenu_page( self::SLUG, 'Riordino', '📦 Riordino', 'manage_woocommerce', 'ssfa-riordino', array( __CLASS__, 'pagina_riordino' ) );
-		add_submenu_page( self::SLUG, 'Etichette SDA', '🏷️ Etichette SDA', 'manage_woocommerce', 'ssfa-etichette', array( 'SSFA_Etichette', 'pagina' ) );
+		add_submenu_page( self::SLUG, 'Etichette', '🏷️ Etichette', 'manage_woocommerce', 'ssfa-etichette', array( 'SSFA_Etichette', 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Fatture acquisto', '🧾 Fatture acquisto', 'manage_woocommerce', 'ssfa-fatture', array( 'SSFA_Fatture', 'pagina' ) );
 	}
 

@@ -482,7 +482,7 @@ class SSFA_Resi {
 		exit;
 	}
 
-	/* ---------- Sezione nella pagina Etichette SDA ---------- */
+	/* ---------- Sezione nella pagina Etichette ---------- */
 
 	/** @param array $servizi codici servizio visti nelle spedizioni in attesa. */
 	public static function sezione( $servizi = array() ) {
