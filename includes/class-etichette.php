@@ -19,6 +19,172 @@ class SSFA_Etichette {
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_etichette', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
+		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
+	}
+
+	/* ---------- Conferme d'ordine A4 (stampante da ufficio) ---------- */
+
+	/** PDF A4 con una conferma d'ordine per pagina delle spedizioni scelte (id spedireonline o tracking GLS). */
+	public static function conferme() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$ids = array_values( array_filter( array_map( 'intval', explode( ',', (string) ( $_GET['ids'] ?? '' ) ) ) ) );
+		$gls = class_exists( 'SSFA_Gls' ) ? (array) get_option( SSFA_Gls::OPZ, array() ) : array();
+		$trk = array();
+		foreach ( explode( ',', (string) ( $_GET['trk'] ?? '' ) ) as $t ) {
+			$t = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', $t ) );
+			if ( isset( $gls[ $t ] ) ) {
+				$trk[ (int) $gls[ $t ]['so'] ] = $t;
+				$ids[]                         = (int) $gls[ $t ]['so'];
+			}
+		}
+		$ids = array_slice( array_values( array_unique( array_filter( $ids ) ) ), 0, 200 );
+		if ( ! $ids ) {
+			wp_die( 'Seleziona almeno un ordine.' );
+		}
+		// Tracking GLS anche per gli ordini scelti da "Da generare" o da SDA.
+		foreach ( $gls as $t => $x ) {
+			if ( ! isset( $trk[ (int) ( $x['so'] ?? 0 ) ] ) ) {
+				$trk[ (int) ( $x['so'] ?? 0 ) ] = $t;
+			}
+		}
+		$att    = self::in_attesa();
+		$att    = is_wp_error( $att ) ? array() : array_column( $att, null, 'id' );
+		$pronte = (array) get_option( self::PRONTE, array() );
+		$pagine = array();
+		foreach ( $ids as $id ) {
+			$s = $att[ $id ] ?? null;
+			$g = isset( $trk[ $id ] ) ? $gls[ $trk[ $id ] ] : array();
+			$p = $pronte[ $id ] ?? array();
+			if ( ! $s && ! $g && ! $p ) {
+				continue;
+			}
+			$d        = (array) ( $s['destinatario'] ?? array() );
+			$pagine[] = array(
+				'rif'   => (string) ( $s['riferimento'] ?? $g['rif'] ?? $p['rif'] ?? $id ),
+				'data'  => (string) ( $s['inserita'] ?? $g['ora'] ?? $p['data'] ?? '' ),
+				'nome'  => (string) ( $d['ragioneSociale'] ?? $g['nome'] ?? $p['nome'] ?? '' ),
+				'ind'   => (string) ( $d['indirizzo'] ?? $g['ind'] ?? '' ),
+				'loc'   => $d ? trim( ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ) ) : (string) ( $g['loc'] ?? $p['loc'] ?? '' ),
+				'prod'  => (string) ( $s['prodotto'] ?? $s['contenuto'] ?? $g['prod'] ?? '' ),
+				'colli' => (int) ( $s['colli'] ?? $g['colli'] ?? $p['colli'] ?? 1 ),
+				'cod'   => (float) ( $s['contrassegno'] ?? 0 ),
+				'sped'  => isset( $trk[ $id ] ) ? 'GLS ' . $trk[ $id ] : ( ! empty( $p['ldv'] ) ? trim( ( $p['corriere'] ?: 'SDA' ) . ' ' . $p['ldv'] ) : '' ),
+			);
+		}
+		if ( ! $pagine ) {
+			wp_die( 'Dati degli ordini non trovati.' );
+		}
+		header( 'Content-Type: application/pdf' );
+		header( 'Content-Disposition: inline; filename="conferme-ordine-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
+		echo self::pdf_a4( $pagine ); // phpcs:ignore
+		exit;
+	}
+
+	/** PDF A4 essenziale (Helvetica), una pagina per ordine. */
+	private static function pdf_a4( $pagine ) {
+		$enc  = fn( $t ) => str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), (string) mb_convert_encoding( (string) $t, 'Windows-1252', 'UTF-8' ) );
+		$neg  = get_bloginfo( 'name' );
+		$indn = trim( get_option( 'woocommerce_store_address', '' ) . ' ' . get_option( 'woocommerce_store_address_2', '' ) );
+		$locn = trim( get_option( 'woocommerce_store_postcode', '' ) . ' ' . get_option( 'woocommerce_store_city', '' ) );
+		$sito = preg_replace( '#^https?://#', '', home_url() );
+		$flussi = array();
+		foreach ( $pagine as $o ) {
+			$cs = '';
+			$y  = 800;
+			$tx = function ( $t, $x, $size, $bold = false ) use ( &$cs, &$y, $enc ) {
+				$cs .= sprintf( "BT /%s %.1F Tf %.1F %.1F Td (%s) Tj ET\n", $bold ? 'F2' : 'F1', $size, $x, $y, $enc( $t ) );
+			};
+			$tx( $neg, 50, 18, true );
+			$y -= 16;
+			$tx( trim( $indn . ( '' !== $locn ? ' - ' . $locn : '' ) . ' - ' . $sito, ' -' ), 50, 9 );
+			$y = 800;
+			$tx( 'CONFERMA D\'ORDINE', 380, 14, true );
+			$y -= 18;
+			$tx( 'Ordine ' . $o['rif'], 380, 10, true );
+			$y -= 14;
+			$tx( 'Data ' . ( '' !== $o['data'] ? wp_date( 'd/m/Y', strtotime( $o['data'] ) ) : wp_date( 'd/m/Y' ) ), 380, 10 );
+			if ( preg_match( '/^\d{3}-\d{7}-\d{7}$/', $o['rif'] ) ) {
+				$y -= 14;
+				$tx( 'Canale: Amazon', 380, 10 );
+			}
+			$y   = 720;
+			$cs .= "0.5 w 50 735 m 545 735 l S\n";
+			$tx( 'Spedire a', 50, 9, true );
+			$y -= 16;
+			$tx( $o['nome'], 50, 12, true );
+			foreach ( array( $o['ind'], $o['loc'] ) as $r ) {
+				if ( '' !== trim( $r ) ) {
+					$y -= 15;
+					$tx( $r, 50, 11 );
+				}
+			}
+			// Tabella articoli.
+			$y  -= 34;
+			$cs .= sprintf( "0.93 g 50 %.1F 495 20 re f 0 g\n", $y - 6 );
+			$tx( 'Q.ta', 58, 10, true );
+			$tx( 'Articolo', 110, 10, true );
+			$y -= 8;
+			$prodotti = array_filter( array_map( 'trim', explode( ';', $o['prod'] ) ) );
+			foreach ( $prodotti ?: array( '(articoli non disponibili)' ) as $pr ) {
+				$q = '1';
+				if ( preg_match( '/^(\d+)\s*pz\s*\|\s*(.*)$/i', $pr, $m ) ) {
+					$q  = $m[1];
+					$pr = $m[2];
+				}
+				$y -= 18;
+				$tx( $q, 62, 11, true );
+				foreach ( explode( "\n", wordwrap( $pr, 82, "\n", true ) ) as $k => $r ) {
+					if ( $k ) {
+						$y -= 14;
+					}
+					$tx( $r, 110, 10.5 );
+				}
+				$y  -= 8;
+				$cs .= sprintf( "0.3 w 50 %.1F m 545 %.1F l S\n", $y, $y );
+				if ( $y < 160 ) {
+					break;
+				}
+			}
+			$y -= 30;
+			$tx( 'Colli: ' . $o['colli'] . ( $o['cod'] > 0 ? '     Contrassegno: ' . number_format_i18n( $o['cod'], 2 ) . ' EUR' : '' ), 50, 10 );
+			if ( '' !== $o['sped'] ) {
+				$y -= 15;
+				$tx( 'Spedizione: ' . $o['sped'], 50, 10 );
+			}
+			$y = 70;
+			$cs .= "0.5 w 50 90 m 545 90 l S\n";
+			$tx( 'Grazie per il tuo ordine! Per qualsiasi necessità contattaci indicando il numero d\'ordine.', 50, 9 );
+			$flussi[] = $cs;
+		}
+		$n   = count( $flussi );
+		$obj = array(
+			1 => '<< /Type /Catalog /Pages 2 0 R >>',
+			3 => '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+			4 => '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+		);
+		$kids = array();
+		foreach ( $flussi as $i => $cs ) {
+			$pg         = 5 + $i * 2;
+			$kids[]     = $pg . ' 0 R';
+			$obj[ $pg ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ' . ( $pg + 1 ) . ' 0 R >>';
+			$obj[ $pg + 1 ] = '<< /Length ' . strlen( $cs ) . " >>\nstream\n" . $cs . 'endstream';
+		}
+		$obj[2] = '<< /Type /Pages /Kids [' . implode( ' ', $kids ) . '] /Count ' . $n . ' >>';
+		ksort( $obj );
+		$pdf = "%PDF-1.4\n";
+		$off = array();
+		foreach ( $obj as $k => $b ) {
+			$off[ $k ] = strlen( $pdf );
+			$pdf      .= $k . " 0 obj\n" . $b . "\nendobj\n";
+		}
+		$xref = strlen( $pdf );
+		$pdf .= "xref\n0 " . ( count( $obj ) + 1 ) . "\n0000000000 65535 f \n";
+		foreach ( $off as $o2 ) {
+			$pdf .= sprintf( "%010d 00000 n \n", $o2 );
+		}
+		return $pdf . "trailer\n<< /Size " . ( count( $obj ) + 1 ) . " /Root 1 0 R >>\nstartxref\n" . $xref . "\n%EOF\n";
 	}
 
 	public static function attivo() {
@@ -435,7 +601,7 @@ class SSFA_Etichette {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( $att->get_error_message() ) . '</p></div>';
 			$att = array();
 		}
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>' . ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? '<button type="button" class="button" id="ssfa-et-gls" disabled style="background:#ffd100;border-color:#e0b800;color:#061ab1;font-weight:600">🟡 Genera GLS</button><label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 ) ) . '" style="width:44px"></label>' : '' ) . '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener" title="Nel portale: modifica indirizzo, colli e peso, elimina o archivia (prima di generare l\'LDV)">🌐 Modifica/elimina nel portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>' . ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? '<button type="button" class="button" id="ssfa-et-gls" disabled style="background:#ffd100;border-color:#e0b800;color:#061ab1;font-weight:600">🟡 Genera GLS</button><label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 ) ) . '" style="width:44px"></label>' : '' ) . '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini dai negozi</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att" title="PDF A4 con la conferma d\'ordine delle spedizioni selezionate">🧾 Conferme ordine A4</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener" title="Nel portale: modifica indirizzo, colli e peso, elimina o archivia (prima di generare l\'LDV)">🌐 Modifica/elimina nel portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
 		$gia = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => '' !== self::gia_spedito( $s, $amz ) );
 		$pv  = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! self::provincia_ok( $s['destinatario']['provincia'] ?? '' ) );
 		if ( $gia ) {
@@ -500,7 +666,7 @@ class SSFA_Etichette {
 		$st    = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf( '<h2 style="margin-top:28px">🔵 Etichette SDA</h2><h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da_st ) );
 		printf(
-			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener" title="Area riepilogo LDV del portale: cancella le LDV già generate, riepilogo di fine giornata, invio esito al marketplace">🌐 Annulla LDV nel portale</a><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">🧾 Conferme ordine A4</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener" title="Area riepilogo LDV del portale: cancella le LDV già generate, riepilogo di fine giornata, invio esito al marketplace">🌐 Annulla LDV nel portale</a><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 			selected( $formato, 'pdf', false ),
 			selected( $formato, 'zpl', false )
 		);
@@ -531,7 +697,7 @@ class SSFA_Etichette {
 		echo '</tbody></table>';
 		printf( '<h3 style="margin-top:22px">✅ Stampate, ritiro da prenotare <span class="ssfa-pill verde">%d</span></h3>', count( $st ) );
 		printf(
-			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate">🧾 Conferme ordine A4</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
 			esc_attr( current_time( 'Y-m-d' ) )
 		);
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
@@ -589,6 +755,12 @@ jQuery(function ($) {
 	});
 	$('#ssfa-et-ristampa').on('click', function () {
 		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-stampate').join(','), '_blank');
+	});
+	var conf = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_conferme&_wpnonce=' . $nonce ) ); ?>;
+	$(document).on('click', '.ssfa-conf', function () {
+		var tab = $(this).data('tab'), v = scelti(tab);
+		if (!v.length) { alert('Seleziona almeno un ordine nella tabella.'); return; }
+		window.open(conf + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
 	});
 	$('.ssfa-et-segna').on('click', function () { chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
 	$('#ssfa-et-ritiro').on('click', function () {
