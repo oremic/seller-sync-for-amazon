@@ -42,7 +42,9 @@ class SSFA_Admin {
 	}
 
 	public static function menu() {
-		$hook = add_submenu_page( 'woocommerce', 'Amazon Sync', 'Amazon Sync', self::CAP, self::SLUG, array( __CLASS__, 'page' ) );
+		// Dentro il menu "Ordini AMZ" dello stesso plugin (se manca, sotto WooCommerce come prima).
+		$padre = class_exists( 'SSFA_Ordini_Amz' ) ? SSFA_Ordini_Amz::SLUG : 'woocommerce';
+		$hook  = add_submenu_page( $padre, 'Amazon Sync', '⚙️ Amazon Sync', self::CAP, self::SLUG, array( __CLASS__, 'page' ) );
 		add_action(
 			'admin_print_scripts-' . $hook,
 			function () {
