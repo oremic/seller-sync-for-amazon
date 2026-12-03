@@ -175,6 +175,34 @@ class SSFA_Etichette {
 		return $p;
 	}
 
+	/** Pagina "Affidate": SDA con ritiro prenotato e GLS con giornata chiusa, fuori dalla pagina di lavoro. */
+	private static function affidate() {
+		echo '<p class="ssfa-sotto" style="font-size:14px">Spedizioni consegnate al corriere: SDA con il ritiro prenotato, GLS con la giornata chiusa. Lo stato della consegna si segue nella pagina Spedizioni.</p>';
+		$p = array_filter( self::pronte(), fn( $x ) => '' !== $x['ritiro'] );
+		printf( '<h2 style="margin-top:24px">🔵 SDA <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $p ) );
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
+		foreach ( $p as $x ) {
+			printf(
+				'<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a></td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
+				esc_html( $x['rif'] ),
+				esc_html( $x['nome'] ),
+				esc_html( $x['loc'] ),
+				esc_url( SSFA_Spedizioni::link( $x['ldv'], 'SDA' ) ),
+				esc_html( $x['ldv'] ),
+				(int) $x['colli'],
+				esc_html( gmdate( 'd/m', strtotime( $x['data'] ) ) ),
+				esc_html( preg_match( '/^\d{4}-/', $x['ritiro'] ) ? gmdate( 'd/m', strtotime( $x['ritiro'] ) ) : $x['ritiro'] )
+			);
+		}
+		if ( ! $p ) {
+			echo '<tr><td colspan="6">Nessun ritiro SDA prenotato.</td></tr>';
+		}
+		echo '</tbody></table>';
+		if ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ) {
+			SSFA_Gls::affidate();
+		}
+	}
+
 	/** Telefono e nome del destinatario di una lettera di vettura generata da qui (per avvisare il cliente). */
 	public static function telefono( $ldv ) {
 		return ( (array) get_option( self::TEL, array() ) )[ $ldv ] ?? null;
@@ -381,7 +409,15 @@ class SSFA_Etichette {
 			return;
 		}
 		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">🏷️ Etichette <small style="font-weight:400;font-size:14px">SDA · GLS</small></h1> <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) . '">Spedizioni</a>';
+		$n_aff = count( array_filter( self::pronte(), fn( $p ) => '' !== $p['ritiro'] ) ) + ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? count( array_filter( SSFA_Gls::elenco(), fn( $x ) => 'aperta' !== $x['stato'] ) ) : 0 );
+		$vista = 'affidate' === ( $_GET['vista'] ?? '' ); // phpcs:ignore
+		echo ' <a class="page-title-action" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG . ( $vista ? '' : '&vista=affidate' ) ) ) . '">' . ( $vista ? '🏷️ Torna alle etichette' : '📦 Affidate (' . (int) $n_aff . ')' ) . '</a>';
 		echo SSFA_Ordini_Amz::stile(); // phpcs:ignore
+		if ( $vista ) {
+			self::affidate();
+			echo '</div>';
+			return;
+		}
 		if ( ! self::attivo() ) {
 			echo '<p>Serve il <strong>token API</strong> di spedireonline: inseriscilo nelle impostazioni di Amazon Sync, alla voce spedireonline.net (SDA).</p></div>';
 			return;
@@ -457,8 +493,8 @@ class SSFA_Etichette {
 		}
 		echo '</table>';
 
-		$da_st = array_filter( $pronte, fn( $p ) => empty( $p['stampata'] ) );
-		$st    = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) );
+		$da_st = array_filter( $pronte, fn( $p ) => empty( $p['stampata'] ) && '' === $p['ritiro'] );
+		$st    = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf( '<h2 style="margin-top:28px">🔵 Etichette SDA</h2><h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da_st ) );
 		printf(
 			'<div class="ssfa-barra"><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF – tutte in un file</option><option value="zpl"%s>ZPL – stampante termica</option></select></label><button type="button" class="button button-primary" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button><button type="button" class="button ssfa-et-segna" data-op="stampate" data-tab="#ssfa-et-pronte">✔️ Segna come stampate</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
@@ -490,7 +526,7 @@ class SSFA_Etichette {
 			echo '<tr><td colspan="7">Nessuna etichetta SDA da stampare.</td></tr>';
 		}
 		echo '</tbody></table>';
-		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h3>', count( $st ) );
+		printf( '<h3 style="margin-top:22px">✅ Stampate, ritiro da prenotare <span class="ssfa-pill verde">%d</span></h3>', count( $st ) );
 		printf(
 			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><span style="width:12px"></span><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button button-primary" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button></div>',
 			esc_attr( current_time( 'Y-m-d' ) )

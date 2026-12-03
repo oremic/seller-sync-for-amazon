@@ -375,6 +375,8 @@ class SSFA_Gls {
 			'stato'  => 'aperta',
 			'pdf'    => $pdf,
 			'avviso' => $avviso,
+			'prod'   => (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ),
+			'ind'    => (string) ( $d['indirizzo'] ?? '' ),
 		);
 		update_option( self::OPZ, $tutte, false );
 		// Telefono e indirizzo restano salvati con il numero di spedizione, come per SDA (avvisi e resi).
@@ -416,6 +418,16 @@ class SSFA_Gls {
 		$trks  = array_values( array_filter( array_map( fn( $t ) => strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $t ) ), (array) ( $_POST['trk'] ?? array() ) ) ) );
 		if ( 'genera' === $op ) {
 			self::genera();
+		}
+		if ( 'prova' === $op ) {
+			// Solo verifica sullo stradario GLS: non crea nulla.
+			$d = array();
+			foreach ( array( 'indirizzo', 'localita', 'cap', 'provincia' ) as $c ) {
+				$d[ $c ] = sanitize_text_field( wp_unslash( $_POST['dest'][ $c ] ?? '' ) ); // phpcs:ignore
+			}
+			$v = self::verifica( $d );
+			$v['msg'] = 'ok' === $v['esito'] ? 'GLS riconosce l\'indirizzo: premi Rifai GLS.' : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
+			'ok' === $v['esito'] ? wp_send_json_success( $v ) : wp_send_json_error( $v );
 		}
 		if ( 'sda' === $op ) {
 			// Tolta dal riquadro "Da sistemare": resta in "Da generare" per l'LDV SDA.
@@ -619,7 +631,7 @@ class SSFA_Gls {
 	 * Unisce più PDF in uno, ogni pagina adattata a 100×150 mm, con Ghostscript del server.
 	 * Restituisce il contenuto del PDF o WP_Error.
 	 */
-	private static function unisci( $files, $w_mm = 100, $h_mm = 150 ) {
+	private static function unisci( $files, $w_mm = 100, $h_mm = 150, $fogli = array() ) {
 		$gs = '';
 		if ( function_exists( 'exec' ) ) {
 			$trovato = array();
@@ -648,16 +660,101 @@ class SSFA_Gls {
 		$ox  = ( $pw - $sc * $bw ) / 2;
 		$oy  = ( $ph - $sc * $bh ) / 2;
 		$ps  = sprintf( '<</BeginPage {pop %.2F %.2F translate %.4F %.4F scale %.2F %.2F translate}>> setpagedevice', $ox, $oy, $sc, $sc, -$box[0], -$box[1] );
+		// Fogli d'ordine: disegnati nella stessa area dell'etichetta, così escono alla stessa misura.
+		$tmp = array();
+		if ( $fogli ) {
+			$lista = array();
+			foreach ( $files as $i => $f ) {
+				$lista[] = $f;
+				if ( isset( $fogli[ $i ] ) ) {
+					$t = tempnam( get_temp_dir(), 'fgl' );
+					file_put_contents( $t, self::foglio( $fogli[ $i ], $box ) ); // phpcs:ignore
+					$tmp[]   = $t;
+					$lista[] = $t;
+				}
+			}
+			$files = $lista;
+		}
 		$out   = tempnam( get_temp_dir(), 'gls' );
 		$righe = array();
 		$esito = 1;
 		exec( escapeshellarg( $gs ) . ' -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dDEVICEWIDTHPOINTS=' . (int) round( $pw ) . ' -dDEVICEHEIGHTPOINTS=' . (int) round( $ph ) . ' -dFIXEDMEDIA -o ' . escapeshellarg( $out ) . ' -c ' . escapeshellarg( $ps ) . ' -f ' . implode( ' ', array_map( 'escapeshellarg', $files ) ) . ' 2>&1', $righe, $esito ); // phpcs:ignore
 		$pdf = file_exists( $out ) ? (string) file_get_contents( $out ) : ''; // phpcs:ignore
 		wp_delete_file( $out );
+		foreach ( $tmp as $t ) {
+			wp_delete_file( $t );
+		}
 		if ( 0 !== $esito || 0 !== strpos( $pdf, '%PDF' ) ) {
 			return new WP_Error( 'ssfa_gls', 'PDF unico non creato: ' . implode( ' ', array_slice( $righe, 0, 3 ) ) );
 		}
 		return $pdf;
+	}
+
+	/**
+	 * Foglio d'ordine (packing slip) come PDF A6, con il testo dentro $box (l'area dell'etichetta GLS):
+	 * nel PDF unico viene adattato alla misura del rotolo come le etichette.
+	 */
+	private static function foglio( $o, $box ) {
+		$enc  = fn( $t ) => str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), (string) mb_convert_encoding( (string) $t, 'Windows-1252', 'UTF-8' ) );
+		$w    = $box[2] - $box[0] - 16;
+		$x    = $box[0] + 8;
+		$y    = $box[3] - 8;
+		$cs   = '';
+		$riga = function ( $t, $size, $bold = false, $gap = 1.25 ) use ( &$cs, &$y, $x, $w, $enc, $box ) {
+			// A capo a parole (larghezza media Helvetica ~0,52 della dimensione).
+			$max = max( 10, (int) floor( $w / ( $size * ( $bold ? 0.56 : 0.52 ) ) ) );
+			foreach ( explode( "\n", wordwrap( (string) $t, $max, "\n", true ) ) as $r ) {
+				$y -= $size * $gap;
+				if ( $y < $box[1] + 4 ) {
+					return;
+				}
+				$cs .= sprintf( "BT /%s %.1F Tf %.2F %.2F Td (%s) Tj ET\n", $bold ? 'F2' : 'F1', $size, $x, $y, $enc( $r ) );
+			}
+		};
+		$linea = function () use ( &$cs, &$y, $x, $w ) {
+			$y -= 5;
+			$cs .= sprintf( "0.6 w %.2F %.2F m %.2F %.2F l S\n", $x, $y, $x + $w, $y );
+		};
+		$riga( get_bloginfo( 'name' ) . ' - foglio d\'ordine', 9 );
+		$riga( 'Ordine ' . $o['rif'], 13, true, 1.4 );
+		$riga( 'Data ' . wp_date( 'd/m/Y', strtotime( $o['data'] ) ) . '   Colli ' . (int) $o['colli'], 9 );
+		$linea();
+		$riga( $o['nome'], 11, true, 1.5 );
+		if ( '' !== (string) ( $o['ind'] ?? '' ) ) {
+			$riga( $o['ind'], 9 );
+		}
+		$riga( $o['loc'], 9 );
+		$linea();
+		$riga( 'Contenuto', 9, true, 1.6 );
+		$prodotti = array_filter( array_map( 'trim', explode( ';', (string) ( $o['prod'] ?? '' ) ) ) );
+		foreach ( $prodotti ?: array( '(prodotti non disponibili)' ) as $pr ) {
+			$pr = preg_replace( '/^(\d+)\s*pz\s*\|\s*/i', '$1 x  ', $pr );
+			$riga( '[  ]  ' . $pr, 9, false, 1.3 );
+			$y -= 3;
+		}
+		$linea();
+		$riga( 'GLS ' . $o['trk'], 9 );
+		$mb   = sprintf( '[0 0 %.2F %.2F]', max( 298, $box[2] + 1 ), max( 420, $box[3] + 1 ) );
+		$obj  = array(
+			'<< /Type /Catalog /Pages 2 0 R >>',
+			'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+			'<< /Type /Page /Parent 2 0 R /MediaBox ' . $mb . ' /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>',
+			'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+			'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+			'<< /Length ' . strlen( $cs ) . " >>\nstream\n" . $cs . "endstream",
+		);
+		$pdf = "%PDF-1.4\n";
+		$off = array();
+		foreach ( $obj as $i => $b ) {
+			$off[] = strlen( $pdf );
+			$pdf  .= ( $i + 1 ) . " 0 obj\n" . $b . "\nendobj\n";
+		}
+		$xref = strlen( $pdf );
+		$pdf .= "xref\n0 " . ( count( $obj ) + 1 ) . "\n0000000000 65535 f \n";
+		foreach ( $off as $o2 ) {
+			$pdf .= sprintf( "%010d 00000 n \n", $o2 );
+		}
+		return $pdf . "trailer\n<< /Size " . ( count( $obj ) + 1 ) . " /Root 1 0 R >>\nstartxref\n" . $xref . "\n%EOF\n";
 	}
 
 	/** Etichette: PDF di una spedizione (salvato alla creazione), PDF unico di più spedizioni o ZPL. */
@@ -708,12 +805,31 @@ class SSFA_Gls {
 		if ( 'unico' === ( $_GET['formato'] ?? '' ) ) {
 			// Tutte le etichette scelte in un solo PDF, una per pagina 100×150 mm (stampante termica 10×15).
 			$files = array();
+			$fogli = array();
+			$con   = ! empty( $_GET['foglio'] );
+			update_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', $con ? 1 : 0 );
+			$att   = null;
 			foreach ( $trks as $t ) {
 				foreach ( (array) ( $tutte[ $t ]['pdf'] ?? array() ) as $f ) {
 					$p = self::cartella() . '/' . basename( $f );
 					if ( file_exists( $p ) ) {
 						$files[] = $p;
 					}
+				}
+				if ( $con && $files && isset( $tutte[ $t ] ) ) {
+					$o = $tutte[ $t ];
+					if ( ! isset( $o['prod'] ) ) {
+						// Etichette create prima del foglio d'ordine: prodotti dalle spedizioni in attesa.
+						if ( null === $att ) {
+							$att = SSFA_Etichette::in_attesa();
+							$att = is_wp_error( $att ) ? array() : array_column( $att, null, 'id' );
+						}
+						$s         = $att[ (int) ( $o['so'] ?? 0 ) ] ?? array();
+						$o['prod'] = (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' );
+						$o['ind']  = (string) ( $s['destinatario']['indirizzo'] ?? '' );
+					}
+					$o['trk']                       = $t;
+					$fogli[ count( $files ) - 1 ] = $o; // dopo l'ultima etichetta della spedizione
 				}
 			}
 			if ( ! $files ) {
@@ -723,7 +839,7 @@ class SSFA_Gls {
 			$mm = preg_match( '/^(\d{2,3})x(\d{2,3})$/', (string) ( $_GET['mm'] ?? '' ), $m ) ? array( (int) $m[1], (int) $m[2] ) : array( 100, 150 );
 			$mm = array( max( 50, min( 220, $mm[0] ) ), max( 50, min( 300, $mm[1] ) ) );
 			update_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', $mm[0] . 'x' . $mm[1] );
-			$pdf = self::unisci( $files, $mm[0], $mm[1] );
+			$pdf = self::unisci( $files, $mm[0], $mm[1], $fogli );
 			if ( is_wp_error( $pdf ) ) {
 				wp_die( esc_html( $pdf->get_error_message() ) );
 			}
@@ -757,9 +873,9 @@ class SSFA_Gls {
 		$non = wp_create_nonce( 'ssfa_etichette' );
 		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
 		$mm  = (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' );
-		$da  = array_filter( $el, fn( $x ) => empty( $x['stampata'] ) );
-		$st  = array_filter( $el, fn( $x ) => ! empty( $x['stampata'] ) );
-		$ap  = count( array_filter( $st, fn( $x ) => 'aperta' === $x['stato'] ) );
+		$da  = array_filter( $el, fn( $x ) => empty( $x['stampata'] ) && 'aperta' === $x['stato'] );
+		$st  = array_filter( $el, fn( $x ) => ! empty( $x['stampata'] ) && 'aperta' === $x['stato'] );
+		$ap  = count( $st );
 		$dest = array();
 		foreach ( (array) $att as $s ) {
 			$dest[ (int) $s['id'] ] = (array) ( $s['destinatario'] ?? array() );
@@ -791,7 +907,7 @@ class SSFA_Gls {
 				}
 				$ind = ( 'indirizzo' === $v['esito'] && $v['sugg'] ) ? $v['sugg'][0] . ( '' !== $civ ? ' ' . $civ : '' ) : (string) ( $d['indirizzo'] ?? '' );
 				printf(
-					'<tr data-id="%1$d"><td><strong>%2$s</strong></td><td>%3$s<br><small>%4$s, %5$s %6$s (%7$s)</small></td><td>%8$s</td><td><input type="text" class="ssfa-fx-ind" value="%9$s" list="%10$s" style="width:100%%" placeholder="via e civico"><datalist id="%10$s">%11$s</datalist><input type="text" class="ssfa-fx-loc" value="%6$s" style="width:58%%;margin-top:3px" placeholder="località"> <input type="text" class="ssfa-fx-cap" value="%5$s" style="width:18%%" placeholder="CAP"> <input type="text" class="ssfa-fx-prov" value="%7$s" style="width:14%%" placeholder="PR"></td><td style="white-space:nowrap">%12$s<button type="button" class="button button-small ssfa-gls-sda" data-id="%1$d">Usa SDA</button></td></tr>',
+					'<tr data-id="%1$d"><td><strong>%2$s</strong></td><td>%3$s<br><small>%4$s, %5$s %6$s (%7$s)</small></td><td>%8$s</td><td><input type="text" class="ssfa-fx-ind" value="%9$s" list="%10$s" style="width:100%%" placeholder="via e civico"><datalist id="%10$s">%11$s</datalist><input type="text" class="ssfa-fx-loc" value="%6$s" style="width:58%%;margin-top:3px" placeholder="località"> <input type="text" class="ssfa-fx-cap" value="%5$s" style="width:18%%" placeholder="CAP"> <input type="text" class="ssfa-fx-prov" value="%7$s" style="width:14%%" placeholder="PR"><div class="ssfa-fx-esito" style="margin-top:4px;font-size:12px"></div></td><td style="white-space:nowrap"><button type="button" class="button button-small ssfa-gls-prova">🔎 Prova</button> %12$s<button type="button" class="button button-small ssfa-gls-sda" data-id="%1$d">Usa SDA</button></td></tr>',
 					(int) $id,
 					esc_html( $f['rif'] ),
 					esc_html( $f['nome'] ),
@@ -832,7 +948,7 @@ class SSFA_Gls {
 		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
 
 		printf( '<h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da ) );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
 		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab">' . $testa; // phpcs:ignore
 		foreach ( $da as $t => $x ) {
 			$riga( $t, $x, true );
@@ -842,8 +958,8 @@ class SSFA_Gls {
 		}
 		echo '</tbody></table>';
 
-		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill giallo">%d da chiudere</span> <span class="ssfa-pill verde">%d affidate</span> <small>(ultimi 40 giorni)</small></h3>', $ap, count( $st ) - $ap );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px"> mm</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
+		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill giallo">%d da chiudere</span></h3>', $ap );
+		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:70px"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
 		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
 		foreach ( $st as $t => $x ) {
 			$riga( $t, $x, 'aperta' === $x['stato'] );
@@ -852,7 +968,7 @@ class SSFA_Gls {
 			echo '<tr><td colspan="8">Nessuna etichetta stampata.</td></tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" (pulsante 🟡 Genera GLS) e finiscono in <strong>Da stampare</strong>. Quando apri il PDF unico (o lo ZPL) passano in <strong>Stampate</strong>; se la stampa non è venuta, ristampale da lì. Se le avevi già stampate prima, usa <strong>✔️ Segna come stampate</strong>. Poi premi <strong>📤 Chiudi giornata</strong> prima del ritiro: solo allora GLS le prende in carico. Per spedire un pacco con SDA invece che GLS usa <strong>↩️ Annulla etichetta</strong> (meglio prima di chiudere la giornata).</p>';
+		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" (pulsante 🟡 Genera GLS) e finiscono in <strong>Da stampare</strong>. Dopo <strong>Chiudi giornata</strong> passano nella pagina <strong>📦 Affidate</strong> (link in alto). Quando apri il PDF unico (o lo ZPL) passano in <strong>Stampate</strong>; se la stampa non è venuta, ristampale da lì. Se le avevi già stampate prima, usa <strong>✔️ Segna come stampate</strong>. Poi premi <strong>📤 Chiudi giornata</strong> prima del ritiro: solo allora GLS le prende in carico. Per spedire un pacco con SDA invece che GLS usa <strong>↩️ Annulla etichetta</strong> (meglio prima di chiudere la giornata).</p>';
 		?>
 <script>
 jQuery(function ($) {
@@ -881,7 +997,7 @@ jQuery(function ($) {
 		if (!t.length) { return; }
 		if (op === 'pdf') {
 			var mm = String($br.find('.ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, '');
-			window.open(file + '&formato=unico&mm=' + mm + '&trk=' + t.join(','), '_blank');
+			window.open(file + '&formato=unico&mm=' + mm + ($br.find('.ssfa-gls-foglio').is(':checked') ? '&foglio=1' : '') + '&trk=' + t.join(','), '_blank');
 			if ($br.data('tab') === '#ssfa-gls-tab') { setTimeout(function () { location.reload(); }, 4000); }
 			return;
 		}
@@ -896,6 +1012,16 @@ jQuery(function ($) {
 		if (!confirm('Creare l\'etichetta GLS con questo indirizzo?\n' + dest.indirizzo + ', ' + dest.cap + ' ' + dest.localita + ' (' + dest.provincia + ')')) { return; }
 		chiama({ op: 'genera', ids: [$r.data('id')], peso: $('#ssfa-et-peso').val() || 2, dest: dest }, $(this));
 	});
+	$('.ssfa-gls-prova').on('click', function () {
+		var $r = $(this).closest('tr'), $es = $r.find('.ssfa-fx-esito').text('Controllo su GLS…');
+		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', dest: { indirizzo: $r.find('.ssfa-fx-ind').val(), localita: $r.find('.ssfa-fx-loc').val(), cap: $r.find('.ssfa-fx-cap').val(), provincia: $r.find('.ssfa-fx-prov').val() } }, function (x) {
+			if (!x || !x.data) { $es.text('❌ errore'); return; }
+			$es.html((x.success ? '✅ ' : '❌ ') + $('<span>').text(x.data.msg).html());
+			var $dl = $r.find('datalist').empty();
+			$.each(x.data.sugg || [], function (i, g) { $dl.append($('<option>').attr('value', g)); });
+			if (!x.success && x.data.sugg && x.data.sugg.length) { $es.append($('<div>').text('Proposte: ' + x.data.sugg.slice(0, 5).join(' · ') + ' (clicca nel campo via per sceglierle)')); }
+		}).fail(function () { $es.text('❌ errore di rete'); });
+	});
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
@@ -907,6 +1033,36 @@ jQuery(function ($) {
 });
 </script>
 		<?php
+	}
+
+	/** Spedizioni GLS affidate (giornata chiusa), per la pagina Affidate. */
+	public static function affidate() {
+		$el  = array_filter( self::elenco(), fn( $x ) => 'aperta' !== $x['stato'] );
+		$non = wp_create_nonce( 'ssfa_etichette' );
+		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
+		printf( '<h2 style="margin-top:24px">🟡 GLS <span class="ssfa-pill verde">%d</span> <small>(ultimi 40 giorni)</small></h2>', count( $el ) );
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th></tr></thead><tbody>';
+		foreach ( $el as $t => $x ) {
+			$pdf = array();
+			foreach ( (array) $x['pdf'] as $k => $f ) {
+				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
+			}
+			printf(
+				'<tr><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td></tr>',
+				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
+				esc_html( $t ),
+				esc_html( $x['rif'] ),
+				esc_html( $x['nome'] ),
+				esc_html( $x['loc'] ),
+				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
+				$pdf ? implode( ' ', $pdf ) : '—', // phpcs:ignore
+				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) )
+			);
+		}
+		if ( ! $el ) {
+			echo '<tr><td colspan="6">Nessuna spedizione GLS affidata.</td></tr>';
+		}
+		echo '</tbody></table>';
 	}
 
 	/** Pulsante "Svincola" per un pacco GLS in giacenza (pagina Spedizioni). */
