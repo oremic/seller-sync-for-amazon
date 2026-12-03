@@ -20,6 +20,36 @@ class SSFA_Resi {
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_resi', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_reso_pdf', array( __CLASS__, 'pdf' ) );
+		add_action( 'wp_ajax_ssfa_so_api_prova', array( __CLASS__, 'prova' ) );
+	}
+
+	/**
+	 * Salva utente e password API scritti nelle impostazioni e li prova con richieste vuote:
+	 * SDA risponde "credenziali non valide" oppure "dati mancanti". Non crea nulla.
+	 */
+	public static function prova() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( 'Permesso negato.' );
+		}
+		$o           = get_option( 'ssfa_settings', array() );
+		$u           = sanitize_text_field( wp_unslash( $_POST['utente'] ?? '' ) );
+		$p           = (string) wp_unslash( $_POST['password'] ?? '' ); // phpcs:ignore
+		$o['so_api_user'] = $u;
+		$o['so_api_pass'] = '' === $u ? '' : ( '' === $p ? ( $o['so_api_pass'] ?? '' ) : SSFA_Spedireonline::cifra( $p ) );
+		update_option( 'ssfa_settings', $o, false );
+		if ( '' === $u || '' === $o['so_api_pass'] ) {
+			wp_send_json_error( 'Scrivi utente e password API.' );
+		}
+		$out = array();
+		$a   = self::api( self::SPED, new stdClass() );
+		if ( is_wp_error( $a ) ) {
+			wp_send_json_error( 'Spedizioni: ' . $a->get_error_message() );
+		}
+		$out[] = 'Spedizioni ✅ (risposta: ' . trim( ( $a['messages']['messages'][0]['code'] ?? '' ) . ' ' . ( $a['outcome'] ?? '' ) ) . ')';
+		$b     = self::api( self::RITIRO, new stdClass() );
+		$out[] = is_wp_error( $b ) ? 'Ritiri ❌ ' . $b->get_error_message() : 'Ritiri ✅ (risposta: ' . trim( ( $b['response']['code'] ?? '' ) . ' ' . ( $b['response']['result'] ?? '' ) ) . ')';
+		wp_send_json_success( 'Credenziali API valide, nessuna spedizione creata. ' . implode( ' · ', $out ) );
 	}
 
 	public static function attivo() {

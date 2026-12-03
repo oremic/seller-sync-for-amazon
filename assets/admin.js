@@ -105,6 +105,15 @@ jQuery(function ($) {
 		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
 	});
 
+	/* ---------- spedireonline: utente e password API (resi e ritiri), prova senza creare nulla ---------- */
+	$(document).on('click', '#ssfa-so-api-prova', function () {
+		var $b = $(this).prop('disabled', true), $es = $('#ssfa-so-api-esito').text('Provo…'), $p = $('input[name="so_api_pass"]');
+		$.post(SSFA.ajax, { action: 'ssfa_so_api_prova', _ajax_nonce: SSFA.nonce, utente: $('input[name="so_api_user"]').val(), password: $p.val() }, function (r) {
+			if (r && r.success && $p.val()) { $p.val('').attr('placeholder', '•••••••• (salvata)'); }
+			$b.prop('disabled', false); $es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
+	});
+
 	/* ---------- Messaggio Amazon: copia il testo pronto prima di aprire la chat ---------- */
 	$(document).on('click', '.ssfa-copia', function () {
 		var t = $(this).data('testo'), $b = $(this);
