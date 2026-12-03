@@ -387,6 +387,20 @@ class SSFA_Etichette {
 		if ( $gia ) {
 			printf( '<div class="notice notice-warning inline"><p><strong>%d spedizioni sono già partite (o annullate) su Amazon</strong>: sono in grigio e non si possono selezionare. Scartale dal portale spedireonline (Area di preparazione), così non ricompaiono.</p></div>', count( $gia ) );
 		}
+		$nogls = array();
+		if ( class_exists( 'SSFA_Gls' ) && ! is_wp_error( $att ) ) {
+			foreach ( $att as $s ) {
+				if ( '' === self::gia_spedito( $s, $amz ) ) {
+					$sc = SSFA_Gls::sconsigliata( (array) ( $s['destinatario'] ?? array() ) );
+					if ( '' !== $sc ) {
+						$nogls[ (int) $s['id'] ] = $sc;
+					}
+				}
+			}
+		}
+		if ( $nogls ) {
+			printf( '<div class="notice notice-info inline"><p><strong>%d spedizioni vanno in isole o località disagiate</strong> 🏝️: con GLS costano di più, spediscile con <strong>SDA</strong>. Il pulsante Genera GLS le salta.</p></div>', count( $nogls ) );
+		}
 		if ( $pv ) {
 			printf( '<div class="notice notice-error inline"><p><strong>%d spedizioni con la provincia non valida</strong> (serve la sigla di 2 lettere, es. RM): correggila nel portale prima di generare, altrimenti SDA la rifiuta.</p></div>', count( $pv ) );
 		}
@@ -397,13 +411,14 @@ class SSFA_Etichette {
 			$g   = self::gia_spedito( $s, $amz );
 			$pok = self::provincia_ok( $d['provincia'] ?? '' );
 			printf(
-				'<tr%s><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
-				'' !== $g ? ' style="opacity:.45"' : ( $err || ! $pok ? ' style="background:#fcf0f1"' : '' ),
+				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s<br><small>%s</small></td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td></tr>',
+				'' !== $g ? ' style="opacity:.45"' : ( $err || ! $pok ? ' style="background:#fcf0f1"' : ( isset( $nogls[ (int) $s['id'] ] ) ? ' style="background:#eef6fc"' : '' ) ),
+				isset( $nogls[ (int) $s['id'] ] ) ? '1' : '',
 				(int) $s['id'],
 				'' !== $g ? ' disabled' : '',
 				esc_html( (string) ( $s['riferimento'] ?? $s['id'] ) ),
 				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ), // phpcs:ignore
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( isset( $nogls[ (int) $s['id'] ] ) ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $nogls[ (int) $s['id'] ] ) . ' → SDA</span>' : '' ), // phpcs:ignore
 				esc_html( (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) ),
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( (int) ( $s['colli'] ?? 1 ) . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),

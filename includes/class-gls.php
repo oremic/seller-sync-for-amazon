@@ -133,6 +133,65 @@ class SSFA_Gls {
 		return '' !== $e ? new WP_Error( 'ssfa_gls', $e ) : $r->getElementsByTagName( 'Parcel' )->length;
 	}
 
+	/* ---------- Isole e località disagiate (GLS costa di più: meglio SDA) ---------- */
+
+	const ISOLE = 'AG,CL,CT,EN,ME,PA,RG,SR,TP,CA,NU,OR,SS,SU';
+
+	/**
+	 * Destinazione sconsigliata per GLS: '' se va bene, altrimenti il motivo ("isola", "località disagiata").
+	 * Le isole dalla provincia; le località disagiate dal servizio GLS Check Address (tenute 30 giorni).
+	 */
+	public static function sconsigliata( $d ) {
+		$prov = strtoupper( trim( (string) ( $d['provincia'] ?? '' ) ) );
+		if ( in_array( $prov, explode( ',', self::ISOLE ), true ) ) {
+			return 'isola';
+		}
+		if ( ! self::attivo() ) {
+			return '';
+		}
+		$cap  = preg_replace( '/\D/', '', (string) ( $d['cap'] ?? '' ) );
+		$loc  = trim( (string) ( $d['localita'] ?? '' ) );
+		$k    = md5( strtolower( $prov . '|' . $cap . '|' . $loc ) );
+		$mem  = (array) get_option( 'ssfa_gls_zone', array() );
+		if ( isset( $mem[ $k ] ) && $mem[ $k ]['t'] > time() - 30 * DAY_IN_SECONDS ) {
+			return $mem[ $k ]['dis'] ? 'località disagiata' : '';
+		}
+		static $chiamate = 0;
+		if ( ++$chiamate > 40 ) {
+			return ''; // al massimo 40 verifiche per pagina: le altre alla prossima apertura
+		}
+		$c = self::cred();
+		$r = wp_remote_post(
+			'https://checkaddress.gls-italy.com/wsCheckAddress.asmx/CheckAddress',
+			array(
+				'timeout' => 12,
+				'body'    => array(
+					'SedeGls'            => $c['sede'],
+					'CodiceClienteGls'   => $c['cliente'],
+					'PasswordClienteGls' => $c['pass'],
+					'SiglaProvincia'     => $prov,
+					'Cap'                => $cap,
+					'Localita'           => $loc,
+					'Indirizzo'          => (string) ( $d['indirizzo'] ?? '' ),
+				),
+			)
+		);
+		$body = is_wp_error( $r ) ? '' : wp_remote_retrieve_body( $r );
+		if ( ! preg_match_all( '/<LocalitaDisagiata>\s*(SI|NO)\s*<\/LocalitaDisagiata>/i', $body, $m ) ) {
+			return ''; // GLS non risponde o indirizzo non trovato: nessun avviso, si riprova la prossima volta
+		}
+		$dis        = in_array( 'SI', array_map( 'strtoupper', $m[1] ), true );
+		$mem[ $k ]  = array(
+			'dis' => $dis,
+			't'   => time(),
+		);
+		if ( count( $mem ) > 3000 ) {
+			$mem = array_slice( $mem, -2000, null, true );
+		}
+		update_option( 'ssfa_gls_zone', $mem, false );
+		return $dis ? 'località disagiata' : '';
+	}
+
 	/* ---------- Spedizioni ---------- */
 
 	public static function elenco() {
@@ -390,6 +449,11 @@ class SSFA_Gls {
 				$err[] = $rif . ': provincia non valida';
 				continue;
 			}
+			$sc = self::sconsigliata( (array) ( $s['destinatario'] ?? array() ) );
+			if ( '' !== $sc ) {
+				$err[] = $rif . ': ' . $sc . ', lasciata per SDA';
+				continue;
+			}
 			$r = self::crea( $s, $peso );
 			if ( is_wp_error( $r ) ) {
 				$err[] = $rif . ': ' . $r->get_error_message();
@@ -562,7 +626,8 @@ jQuery(function ($) {
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
 		if (!ids.length) { return; }
-		if (!confirm('Creare ' + ids.length + ' etichette GLS? Le spedizioni senza peso useranno ' + $('#ssfa-et-peso').val() + ' kg per collo.')) { return; }
+		var no = $('#ssfa-et-att tbody input:checked').filter(function () { return $(this).closest('tr').data('nogls'); }).length;
+		if (!confirm('Creare ' + (ids.length - no) + ' etichette GLS?' + (no ? ' ' + no + ' sono isole o località disagiate: restano per SDA.' : '') + ' Le spedizioni senza peso useranno ' + $('#ssfa-et-peso').val() + ' kg per collo.')) { return; }
 		chiama({ op: 'genera', ids: ids, peso: $('#ssfa-et-peso').val() }, $(this));
 	});
 });
