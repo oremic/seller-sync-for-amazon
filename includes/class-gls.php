@@ -650,7 +650,7 @@ class SSFA_Gls {
 		$url = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
 		$ap  = count( array_filter( $el, fn( $x ) => 'aperta' === $x['stato'] ) );
 		printf( '<h2 style="margin-top:28px">🟡 Etichette GLS <span class="ssfa-pill giallo">%d da chiudere</span> <small>(ultimi 40 giorni)</small></h2>', (int) $ap );
-		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-chiudi" disabled>📤 Chiudi giornata</button><button type="button" class="button" id="ssfa-gls-pdf" disabled>🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" id="ssfa-gls-mm" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' ) ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button" id="ssfa-gls-zpl" disabled>ZPL selezionate</button><button type="button" class="button" id="ssfa-gls-elimina" disabled>🗑️ Cancella</button><span class="ssfa-gls-esito" style="margin-left:auto"></span></div>';
+		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-gls-chiudi" disabled>📤 Chiudi giornata</button><button type="button" class="button" id="ssfa-gls-pdf" disabled>🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" id="ssfa-gls-mm" value="' . esc_attr( (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' ) ) . '" style="width:70px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><button type="button" class="button" id="ssfa-gls-zpl" disabled>ZPL selezionate</button><button type="button" class="button" id="ssfa-gls-elimina" disabled>↩️ Annulla etichetta</button><span class="ssfa-gls-esito" style="margin-left:auto"></span></div>';
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-tab"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $el as $t => $x ) {
 			$pdf = array();
@@ -675,13 +675,13 @@ class SSFA_Gls {
 			echo '<tr><td colspan="8">Nessuna etichetta GLS creata da qui.</td></tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" qui sopra (pulsante 🟡 Genera GLS). Restano "da chiudere" finché non premi <strong>Chiudi giornata</strong>: solo allora GLS le prende in carico, quindi chiudi prima del ritiro. Una spedizione creata per errore si cancella con 🗑️ (meglio prima della chiusura). <strong>PDF unico</strong>: tutte le etichette selezionate in un file, una per pagina 10×15 cm (stampante termica, es. Phomemo); c\'è anche il PDF del singolo pacco e lo ZPL per le stampanti Zebra.</p>';
+		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" qui sopra (pulsante 🟡 Genera GLS). Restano "da chiudere" finché non premi <strong>Chiudi giornata</strong>: solo allora GLS le prende in carico, quindi chiudi prima del ritiro. Per spedire un pacco con SDA invece che GLS premi <strong>↩️ Annulla etichetta</strong>: la spedizione torna in "Da generare" (meglio prima di chiudere la giornata; dopo, avvisa anche la sede). <strong>PDF unico</strong>: tutte le etichette selezionate in un file, una per pagina 10×15 cm (stampante termica, es. Phomemo); c\'è anche il PDF del singolo pacco e lo ZPL per le stampanti Zebra.</p>';
 		?>
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
 	function scelte() { return $('#ssfa-gls-tab tbody input:checked').map(function () { return this.value; }).get(); }
-	function agg() { var n = scelte().length; $('#ssfa-gls-chiudi').prop('disabled', !n).text('📤 Chiudi giornata (' + n + ')'); $('#ssfa-gls-pdf').prop('disabled', !n).text('🖨️ PDF unico (' + n + ')'); $('#ssfa-gls-zpl').prop('disabled', !n).text('ZPL (' + n + ')'); $('#ssfa-gls-elimina').prop('disabled', !n).text('🗑️ Cancella (' + n + ')'); }
+	function agg() { var n = scelte().length; $('#ssfa-gls-chiudi').prop('disabled', !n).text('📤 Chiudi giornata (' + n + ')'); $('#ssfa-gls-pdf').prop('disabled', !n).text('🖨️ PDF unico (' + n + ')'); $('#ssfa-gls-zpl').prop('disabled', !n).text('ZPL (' + n + ')'); $('#ssfa-gls-elimina').prop('disabled', !n).text('↩️ Annulla etichetta (' + n + ')'); }
 	$(document).on('change', '#ssfa-gls-tab input', function () { if ($(this).hasClass('ssfa-gls-tutti')) { $('#ssfa-gls-tab tbody input').prop('checked', this.checked); } agg(); });
 	agg();
 	function chiama(d, $b) {
@@ -693,7 +693,7 @@ jQuery(function ($) {
 		}).fail(function () { $es.text('❌ errore di rete: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
 	}
 	$('#ssfa-gls-chiudi').on('click', function () { var t = scelte(); if (confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro.')) { chiama({ op: 'chiudi', trk: t }, $(this)); } });
-	$('#ssfa-gls-elimina').on('click', function () { var t = scelte(); if (confirm('Cancellare su GLS ' + t.length + ' spedizioni (' + t.join(', ') + ')? Se sono già affidate la cancellazione non ferma il pacco: in quel caso avvisa la sede.')) { chiama({ op: 'elimina', trk: t }, $(this)); } });
+	$('#ssfa-gls-elimina').on('click', function () { var t = scelte(); if (confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano in "Da generare", pronte per SDA. Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { chiama({ op: 'elimina', trk: t }, $(this)); } });
 	$('#ssfa-gls-zpl').on('click', function () { window.open(file + '&formato=zpl&trk=' + scelte().join(','), '_blank'); });
 	$('#ssfa-gls-pdf').on('click', function () { var mm = String($('#ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, ''); window.open(file + '&formato=unico&mm=' + mm + '&trk=' + scelte().join(','), '_blank'); });
 	$('#ssfa-et-gls').on('click', function () {
