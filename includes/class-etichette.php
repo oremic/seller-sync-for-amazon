@@ -167,10 +167,17 @@ class SSFA_Etichette {
 				);
 				$t = preg_replace( '/[^\d+]/', '', (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) );
 				if ( '' !== $ldv && '' !== $t ) {
+					// Indirizzo completo ed email (per Amazon la mail ponte): servono per resi e ritiri dal cliente.
 					$tel[ $ldv ] = array(
-						'tel'  => $t,
-						'nome' => (string) ( $d['ragioneSociale'] ?? '' ),
-						'data' => current_time( 'Y-m-d' ),
+						'tel'   => $t,
+						'nome'  => (string) ( $d['ragioneSociale'] ?? '' ),
+						'data'  => current_time( 'Y-m-d' ),
+						'rif'   => (string) ( $s['riferimento'] ?? '' ),
+						'ind'   => (string) ( $d['indirizzo'] ?? '' ),
+						'cap'   => (string) ( $d['cap'] ?? '' ),
+						'loc'   => (string) ( $d['localita'] ?? '' ),
+						'prov'  => (string) ( $d['provincia'] ?? '' ),
+						'email' => (string) ( $d['email'] ?? '' ),
 					);
 				}
 				++$ok;
@@ -327,7 +334,9 @@ class SSFA_Etichette {
 			echo '<tr><td colspan="7">Nessuna etichetta generata da qui negli ultimi 14 giorni.</td></tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Il PDF si apre in una nuova scheda pronto da stampare, con le etichette delle spedizioni scelte. Lo ZPL si scarica per le stampanti termiche, se il corriere lo fornisce. Il ritiro copre tutti i colli pronti a quell\'indirizzo: se ne prepari altri per lo stesso giorno non serve prenotarlo di nuovo. Il telefono del destinatario resta salvato con la lettera di vettura, per avvisare il cliente se il pacco ha un problema.</p></div>';
+		echo '<p class="ssfa-sotto">Il PDF si apre in una nuova scheda pronto da stampare, con le etichette delle spedizioni scelte. Lo ZPL si scarica per le stampanti termiche, se il corriere lo fornisce. Il ritiro copre tutti i colli pronti a quell\'indirizzo: se ne prepari altri per lo stesso giorno non serve prenotarlo di nuovo. Telefono, indirizzo ed email del destinatario restano salvati con la lettera di vettura (13 mesi), per avvisare il cliente se il pacco ha un problema e per un eventuale reso.</p>';
+		SSFA_Resi::sezione( array_values( array_unique( array_filter( array_map( fn( $x ) => (string) ( $x['servizio'] ?? '' ), $att ) ) ) ) );
+		echo '</div>';
 		$nonce = wp_create_nonce( 'ssfa_etichette' );
 		$file  = admin_url( 'admin-post.php?action=ssfa_etichette_file&_wpnonce=' . $nonce );
 		?>

@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.30.0
+ * Version: 1.31.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.30.0' );
+define( 'SSFA_VERSION', '1.31.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -37,6 +37,7 @@ require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-ordini-amz.php';
 require_once SSFA_DIR . 'includes/class-fatture.php';
 require_once SSFA_DIR . 'includes/class-etichette.php';
+require_once SSFA_DIR . 'includes/class-resi.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
 
 /**
@@ -94,6 +95,8 @@ function ssfa_settings() {
 		'ss_password'    => '',              // cifrata
 		'so_email'       => '',              // accesso al portale spedireonline.net (SDA), facoltativo
 		'so_password'    => '',              // cifrata
+		'so_api_user'    => '',              // utente API spedireonline (Gestione Spedizioni/Ritiri, Basic Auth): resi e ritiri fuori sede
+		'so_api_pass'    => '',              // password API, cifrata
 		'so_token'       => '',              // token API spedireonline (BSSI-TokenKey), cifrato: tracking SDA senza login
 		'gls_sede'       => '',              // sigla della sede GLS (2 caratteri, es. FW)
 		'gls_cliente'    => '',
@@ -166,6 +169,7 @@ SSFA_Vendite::init();
 SSFA_Ordini_Amz::init();
 SSFA_Fatture::init();
 SSFA_Etichette::init();
+SSFA_Resi::init();
 
 add_action(
 	'plugins_loaded',
