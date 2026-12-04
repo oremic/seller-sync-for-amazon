@@ -162,7 +162,22 @@ class SSFA_Gls {
 	 * Controllo dell'indirizzo sullo stradario GLS (CheckAddress), con cache di un giorno.
 	 * Restituisce array( esito: ok|comune|indirizzo, msg, sugg: indirizzi o località proposti da GLS ).
 	 */
+	/**
+	 * Divide "via e civico" dal resto (scala, interno, piano, c/o…): a GLS va solo via e civico,
+	 * il resto nelle note per il corriere. Es. "Via Sestio Calvino 55, Scala A interno 13".
+	 */
+	public static function dividi( $ind ) {
+		$ind = trim( preg_replace( '/\s+/', ' ', (string) $ind ) );
+		$civ = '\d+\s*[a-z]?(?:\s*\/\s*[a-z0-9]+)?';
+		if ( preg_match( '/^(.*?' . $civ . ')\s*[,;]\s*(.*\pL.*)$/iu', $ind, $m )
+			|| preg_match( '/^(.*' . $civ . ')\s*[,;\-]?\s+((?:scala|sc\.|int\.|interno|piano|p\.|pal\.|palazzina|edificio|ed\.|lotto|isolato|torre|blocco|c\/o|presso|citofono|cit\.|campanello)(?:\b|\s).*)$/iu', $ind, $m ) ) {
+			return array( trim( $m[1], ' ,;-' ), trim( $m[2], ' ,;-' ) );
+		}
+		return array( $ind, '' );
+	}
+
 	public static function verifica( $d ) {
+		$d['indirizzo'] = self::dividi( $d['indirizzo'] ?? '' )[0];
 		$c    = self::cred();
 		$dati = array(
 			'SedeGls'            => $c['sede'],
@@ -548,6 +563,7 @@ class SSFA_Gls {
 		$tel   = preg_replace( '/\D/', '', (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) );
 		$tel   = ( 12 === strlen( $tel ) && 0 === strpos( $tel, '39' ) ) ? substr( $tel, 2 ) : $tel;
 		$rif   = (string) ( $s['riferimento'] ?? $s['id'] );
+		list( $via, $extra ) = self::dividi( $d['indirizzo'] ?? '' );
 		// Bda (n° documento, max 11) unico: id spedireonline, con suffisso se si rifà dopo una cancellazione.
 		$n = (int) get_option( 'ssfa_gls_bda_' . (int) $s['id'], 0 );
 		update_option( 'ssfa_gls_bda_' . (int) $s['id'], $n + 1, false );
@@ -557,7 +573,7 @@ class SSFA_Gls {
 			$xml .= '<Parcel>'
 				. '<CodiceContrattoGls>' . self::x( $c['contratto'] ) . '</CodiceContrattoGls>'
 				. '<RagioneSociale>' . self::x( $d['ragioneSociale'] ?? '', 35 ) . '</RagioneSociale>'
-				. '<Indirizzo>' . self::x( $d['indirizzo'] ?? '', 35 ) . '</Indirizzo>'
+				. '<Indirizzo>' . self::x( $via, 35 ) . '</Indirizzo>'
 				. '<Localita>' . self::x( $d['localita'] ?? '', 30 ) . '</Localita>'
 				. '<Zipcode>' . self::x( $d['cap'] ?? '', 5 ) . '</Zipcode>'
 				. '<Provincia>' . self::x( strtoupper( (string) ( $d['provincia'] ?? '' ) ), 2 ) . '</Provincia>'
@@ -565,7 +581,7 @@ class SSFA_Gls {
 				. '<Colli>1</Colli>'
 				. '<PesoReale>' . number_format( $per, 1, ',', '' ) . '</PesoReale>'
 				. ( ! empty( $s['contrassegno'] ) && 0 === $i ? '<ImportoContrassegno>' . number_format( (float) $s['contrassegno'], 2, ',', '' ) . '</ImportoContrassegno><ModalitaIncasso>CONT</ModalitaIncasso>' : '' )
-				. '<NoteSpedizione>' . self::x( 'Ord. ' . $rif, 40 ) . '</NoteSpedizione>'
+				. '<NoteSpedizione>' . self::x( ( '' !== $extra ? $extra . ' - ' : '' ) . 'Ord. ' . $rif, 40 ) . '</NoteSpedizione>'
 				. '<TipoPorto>F</TipoPorto>'
 				. '<RiferimentoCliente>' . self::x( $rif, 60 ) . '</RiferimentoCliente>'
 				. '<TipoCollo>0</TipoCollo>'

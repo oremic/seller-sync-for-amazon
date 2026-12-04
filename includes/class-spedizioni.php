@@ -1168,7 +1168,12 @@ jQuery(function ($) {
 	public static function bottone_cliente( $p ) {
 		$amz   = 'amazon' === $p['canale'];
 		$testo = self::testo_cliente( $p );
-		$n     = self::numero( $p['tel_cli'] ?? '' );
+		$tc    = (string) ( $p['tel_cli'] ?? '' );
+		if ( '' === $tc && ! empty( $p['tracking'] ) ) {
+			// Ordini Amazon: il telefono non è nell'ordine del sito, ma è salvato quando si crea l'etichetta.
+			$tc = (string) ( ( (array) get_option( 'ssfa_so_tel', array() ) )[ $p['tracking'] ]['tel'] ?? '' );
+		}
+		$n     = self::numero( $tc );
 		$out   = self::script_condividi() . '<div class="ssfa-avvisa">';
 		if ( $n['tel'] ) {
 			$out .= sprintf(
