@@ -1514,15 +1514,25 @@ jQuery(function ($) {
 		// Tempi di consegna.
 		$pct = fn( $x ) => $st['consegnati'] ? round( 100 * $x / $st['consegnati'] ) . '%' : '—';
 		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in tempo lavorativo lunedì–venerdì (sabato e domenica non contano).</p>';
-		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><th style="' . $th . '">Consegnate</th><th style="' . $th . '">Puntuali entro 24 ore</th><th style="' . $th . '">Entro 48 ore</th><th style="' . $th . '">Oltre 24 ore</th><th style="' . $th . '">Oltre 48 ore</th><th style="' . $th . '">Oltre 72 ore</th><th style="' . $th . '">Media</th></tr><tr>';
-		$h  .= '<td style="' . $td . 'font-size:15px;font-weight:600;">' . $st['consegnati'] . '</td>';
-		foreach ( array( 24, 48 ) as $soglia ) { // puntuali: consegnate entro la soglia (entro 48 comprende quelle entro 24)
-			$ok  = $st['consegnati'] - $st['oltre'][ $soglia ];
-			$h  .= '<td style="' . $td . 'font-size:15px;"><b style="color:#067647;">' . $ok . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $ok ) . ')</span></td>';
+		// Fasce separate: la loro somma è il totale delle consegnate.
+		$o24   = $st['oltre'][24];
+		$o48   = $st['oltre'][48];
+		$o72   = $st['oltre'][72];
+		$fasce = array(
+			array( 'Entro 24 ore (puntuali)', $st['consegnati'] - $o24, '#067647' ),
+			array( 'Da 24 a 48 ore', $o24 - $o48, '#b54708' ),
+			array( 'Da 48 a 72 ore', $o48 - $o72, '#c4320a' ),
+			array( 'Oltre 72 ore', $o72, '#b42318' ),
+		);
+		$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>';
+		foreach ( $fasce as $f ) {
+			$h .= '<th style="' . $th . '">' . $e( $f[0] ) . '</th>';
 		}
-		foreach ( array( 24 => '#b54708', 48 => '#c4320a', 72 => '#b42318' ) as $soglia => $col ) {
-			$h .= '<td style="' . $td . 'font-size:15px;"><b style="color:' . $col . ';">' . $st['oltre'][ $soglia ] . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $st['oltre'][ $soglia ] ) . ')</span></td>';
+		$h .= '<th style="' . $th . '">Totale consegnate</th><th style="' . $th . '">Media</th></tr><tr>';
+		foreach ( $fasce as $f ) {
+			$h .= '<td style="' . $td . 'font-size:15px;"><b style="color:' . $f[2] . ';">' . $f[1] . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $f[1] ) . ')</span></td>';
 		}
+		$h .= '<td style="' . $td . 'font-size:15px;font-weight:600;">' . $st['consegnati'] . '</td>';
 		$h .= '<td style="' . $td . 'font-size:15px;">' . $e( self::giorni_ore( $st['media'] ) ) . '</td></tr></table>';
 		if ( $st['ritardi'] ) {
 			$h .= '<p style="margin:6px 0 0;font-size:13px;">' . $st['ritardi'] . ' consegne hanno avuto il passaggio «la spedizione non è arrivata presso la sede GLS destinataria».</p>';
