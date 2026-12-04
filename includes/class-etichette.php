@@ -789,7 +789,7 @@ class SSFA_Etichette {
 .ssfa-grande.gls{background:#ffd100!important;border-color:#e0b800!important;color:#061ab1!important}.ssfa-grande.sda{background:#0b5fa5!important;border-color:#0b5fa5!important;color:#fff!important}
 .ssfa-grande:disabled{opacity:.45}
 .ssfa-pan .ssfa-barra{border-left:0;border-right:0;margin:0 0 10px}.ssfa-pan table.ssfa-tab{margin:0 12px;width:calc(100% - 24px)}.ssfa-pan .ssfa-sotto,.ssfa-pan h3{margin-left:14px;margin-right:14px}
-.ssfa-dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-left:5px;vertical-align:-1px;cursor:help}.ssfa-dot.dis{background:#d63638}.ssfa-dot.ztl{background:#f59e0b}
+.ssfa-dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 5px 0 0;vertical-align:-1px;cursor:help}.ssfa-dot.dis{background:#d63638}.ssfa-dot.ztl{background:#f59e0b}
 .ssfa-chip{padding:4px 10px;border-radius:14px;border:1px solid #c3c4c7;background:#f6f7f7;text-decoration:none;color:#1d2327;font-size:12px}.ssfa-chip.on{background:#061ab1;border-color:#061ab1;color:#fff}
 </style>';
 	}
@@ -960,8 +960,8 @@ class SSFA_Etichette {
 				$id,
 				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
 				esc_html( (string) ( $s['riferimento'] ?? $id ) ),
-				esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ),
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . $dots . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
+				$dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ), // phpcs:ignore
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( $colli . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
 				null === $costo ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €', // phpcs:ignore
