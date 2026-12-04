@@ -868,20 +868,21 @@ class SSFA_Spedizioni {
 		$riga_f = function ( $k ) use ( $filtri, $f, $base ) {
 			printf( '<a href="%s" style="display:flex;gap:8px;align-items:center;padding:4px 12px;text-decoration:none;color:#1d2327;%s"><span style="min-width:28px;text-align:center;border-radius:3px;font-size:11px;padding:1px 4px;color:#fff;background:%s">%d</span>%s</a>', esc_url( $base . '&f=' . $k ), $k === $f ? 'background:#c9def0;font-weight:600' : '', count( $filtri[ $k ][2] ) ? esc_attr( $filtri[ $k ][1] ) : '#9db3c8', count( $filtri[ $k ][2] ), esc_html( $filtri[ $k ][0] ) );
 		};
-		echo '<div style="display:grid;grid-template-columns:200px minmax(0,1fr) 380px;gap:14px;padding:14px">';
-		echo '<div style="background:#dbeaf6;border-radius:4px;padding:6px 0;align-self:start"><h4 style="margin:6px 12px">Filtri rapidi</h4>';
+		echo '<style>#ssfa-trk{display:grid;grid-template-columns:200px minmax(0,1fr) 380px;gap:12px;padding:14px}#ssfa-trk>div{position:relative;min-width:0}.ssfa-pchiudi{position:absolute;top:4px;right:4px;z-index:5;border:1px solid #c3c4c7;background:#fff;border-radius:3px;cursor:pointer;font-size:13px;line-height:18px;padding:0 6px;color:#50575e}.ssfa-pchiuso{display:none;cursor:pointer;background:#dbeaf6;border-radius:4px;height:100%;min-height:300px;writing-mode:vertical-rl;text-align:center;font-weight:600;color:#061ab1;padding:10px 0}.ssfa-pchiuso span:before{content:"» "}#ssfa-trk .chiuso>.ssfa-pchiuso{display:block}#ssfa-trk .chiuso>:not(.ssfa-pchiuso){display:none}#ssfa-trk-cx{overflow-x:auto}</style>';
+		echo '<div id="ssfa-trk">';
+		echo '<div id="ssfa-trk-sx"><div class="ssfa-pchiuso" data-p="sx" title="Riapri"><span>Filtri</span></div><div style="background:#dbeaf6;border-radius:4px;padding:6px 0;align-self:start"><button type="button" class="ssfa-pchiudi" data-p="sx" title="Nascondi questo pannello">«</button><h4 style="margin:6px 12px">Filtri rapidi</h4>';
 		array_map( $riga_f, array( 'attenzione', 'ritardo' ) );
 		echo '<h4 style="margin:10px 12px 6px">Corriere</h4>';
 		array_map( $riga_f, array( 'gls', 'sda' ) );
 		echo '<h4 style="margin:10px 12px 6px">Stati</h4>';
 		array_map( $riga_f, array( 'spedire', 'viaggio', 'problemi', 'consegnati' ) );
-		echo '</div>';
+		echo '</div></div>';
 
 		// Elenco.
 		$lista = $filtri[ $f ][2];
 		uasort( $lista, fn( $a, $b ) => strcmp( (string) ( $a['spedito'] ?? $a['data'] ), (string) ( $b['spedito'] ?? $b['data'] ) ) );
 		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
-		printf( '<div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0"><strong>%s (%d)</strong><button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
+		printf( '<div id="ssfa-trk-cx"><div class="ssfa-pchiuso" data-p="cx" title="Riapri"><span>Elenco spedizioni</span></div><div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0;padding-right:40px"><button type="button" class="ssfa-pchiudi" data-p="cx" title="Nascondi questo pannello">«</button><strong>%s (%d)</strong><button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
 		echo '<style>.ssfa-info{position:relative;max-width:190px}.ssfa-info .b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-size:12px;color:#50575e}.ssfa-info .pop{display:none;position:absolute;z-index:30;left:0;top:100%;width:320px;background:#fff;border:1px solid #c3c4c7;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;font-size:12px;line-height:1.45;white-space:normal}.ssfa-info:hover .pop{display:block}.ssfa-trk-riga td{vertical-align:middle}</style>';
 		echo '<table class="widefat striped ssfa-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th>Spedito</th><th class="num">giorni</th><th>Destinazione</th><th>Info</th><th>Stato</th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
 		foreach ( $lista as $kp => $p ) {
@@ -905,11 +906,11 @@ class SSFA_Spedizioni {
 		if ( ! $lista ) {
 			echo '<tr><td colspan="8">Nessuna spedizione.</td></tr>';
 		}
-		echo '</tbody></table></div>';
+		echo '</tbody></table></div></div>';
 
 		// Riepilogo e grafico (ultimi giorni controllati).
 		$in_corso = count( $g['viaggio'] ) + count( $g['ritardo'] ) + count( $g['problemi'] );
-		echo '<div style="align-self:start;position:sticky;top:40px"><div id="ssfa-trk-det" style="display:none"></div><div id="ssfa-trk-kpi">';
+		echo '<div id="ssfa-trk-dx"><div class="ssfa-pchiuso" data-p="dx" title="Riapri"><span>Dettagli e riepilogo</span></div><div style="position:sticky;top:40px"><button type="button" class="ssfa-pchiudi" data-p="dx" title="Nascondi questo pannello">»</button><div id="ssfa-trk-det" style="display:none"></div><div id="ssfa-trk-kpi">';
 		printf( '<div class="ssfa-box"><strong>Spedizioni in corso</strong><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><div>In corso<b style="display:block;font-size:22px;color:#00a32a">%d</b></div><div>Con problemi<b style="display:block;font-size:22px;color:#d63638">%d</b></div><div>In ritardo<b style="display:block;font-size:22px;color:#dba617">%d</b></div><div>Consegnati<b style="display:block;font-size:22px">%d</b></div></div>', $in_corso, count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['consegnati'] ) );
 		$sped = array();
 		$cons = array();
@@ -932,7 +933,7 @@ class SSFA_Spedizioni {
 			printf( '<div title="%s: %d spediti, %d consegnati" style="flex:1;display:flex;gap:1px;align-items:flex-end;height:100%%"><i style="flex:1;background:#061ab1;height:%d%%"></i><i style="flex:1;background:#3cb371;height:%d%%"></i></div>', esc_attr( self::data( $k ) ), $n, $cons[ $k ], (int) round( $n / $max * 100 ), (int) round( $cons[ $k ] / $max * 100 ) );
 		}
 		printf( '</div><div class="ssfa-sotto" style="margin:4px 0 0"><span style="color:#061ab1">■</span> Spediti <span style="color:#3cb371">■</span> Consegnati · ultimi %d giorni</div></div>', (int) self::GIORNI );
-		printf( '<div class="ssfa-box" style="margin-top:12px"><strong>Monitor</strong><div class="ssfa-sotto" style="margin:4px 0 0">Controllo automatico ogni 4 ore (3, 7, 11, 15, 19, 23)%s.<br>Riepilogo via email al giro delle 7.<br>Clicca una riga per vedere qui i dettagli della spedizione.</div></div></div></div>', esc_html( $d['fine'] ? '; ultimo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ) );
+		printf( '<div class="ssfa-box" style="margin-top:12px"><strong>Monitor</strong><div class="ssfa-sotto" style="margin:4px 0 0">Controllo automatico ogni 4 ore (3, 7, 11, 15, 19, 23)%s.<br>Riepilogo via email al giro delle 7.<br>Clicca una riga per vedere qui i dettagli della spedizione.</div></div></div></div></div>', esc_html( $d['fine'] ? '; ultimo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ) );
 		echo '</div>';
 		self::script_aggiorna();
 	}
@@ -1007,7 +1008,21 @@ class SSFA_Spedizioni {
 <script>
 jQuery(function ($) {
 	var n = <?php echo wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ); ?>;
+	// Pannelli richiudibili (sinistra filtri, centro elenco, destra dettagli): scelta ricordata in questo browser.
+	var vis = { sx: 1, cx: 1, dx: 1 };
+	try { $.extend(vis, JSON.parse(localStorage.getItem('ssfaTrkPannelli') || '{}')); } catch (e) {}
+	function applica() {
+		if (!vis.cx && !vis.dx) { vis.dx = 1; }
+		var c = [vis.sx ? '200px' : '34px', vis.cx ? 'minmax(0,1fr)' : '34px', vis.dx ? (vis.cx ? '380px' : 'minmax(0,1fr)') : '34px'];
+		$('#ssfa-trk').css('grid-template-columns', c.join(' '));
+		$.each(vis, function (k, v) { $('#ssfa-trk-' + k).toggleClass('chiuso', !v); });
+		try { localStorage.setItem('ssfaTrkPannelli', JSON.stringify(vis)); } catch (e) {}
+	}
+	applica();
+	$(document).on('click', '.ssfa-pchiudi', function () { vis[$(this).data('p')] = 0; applica(); });
+	$(document).on('click', '.ssfa-pchiuso', function () { vis[$(this).data('p')] = 1; applica(); });
 	$(document).on('click', '.ssfa-trk-riga', function (e) {
+		if (!vis.dx) { vis.dx = 1; applica(); }
 		if ($(e.target).closest('a,button,input,.ssfa-avvisa').length) { return; }
 		var $r = $(this);
 		$('.ssfa-trk-riga').css('background', ''); $r.css('background', '#fdf6b2');
