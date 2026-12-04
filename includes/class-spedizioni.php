@@ -839,6 +839,122 @@ class SSFA_Spedizioni {
 		}
 	}
 
+	/**
+	 * Scheda Tracking nella pagina Etichette, come in Sell&Send: filtri con i conteggi a sinistra,
+	 * elenco al centro, riepilogo e grafico spedite/consegnate a destra.
+	 */
+	public static function tracking() {
+		$d    = self::dati();
+		$g    = self::gruppi();
+		$tutti = $d['pacchi'];
+		$oggi = current_time( 'Y-m-d' );
+		$f    = sanitize_key( $_GET['f'] ?? '' ); // phpcs:ignore
+		$base = admin_url( 'admin.php?page=ssfa-etichette&vista=tracking' );
+		$corr = fn( $p ) => false !== stripos( (string) ( $p['corriere'] ?? '' ), 'gls' ) ? 'GLS' : ( false !== stripos( (string) ( $p['corriere'] ?? '' ), 'sda' ) ? 'SDA' : 'altro' );
+		$filtri = array(
+			'attenzione' => array( 'Attenzione', '#c62828', $g['problemi'] ),
+			'ritardo'    => array( 'In ritardo', '#e2b007', $g['ritardo'] ),
+			'gls'        => array( 'GLS', '#061ab1', array_filter( $tutti, fn( $p ) => $p['tracking'] && 'GLS' === $corr( $p ) && 'consegnato' !== ( $p['stato'] ?? '' ) ) ),
+			'sda'        => array( 'SDA', '#0b5fa5', array_filter( $tutti, fn( $p ) => $p['tracking'] && 'SDA' === $corr( $p ) && 'consegnato' !== ( $p['stato'] ?? '' ) ) ),
+			'spedire'    => array( 'Da spedire', '#37474f', $g['spedire'] ),
+			'viaggio'    => array( 'In viaggio', '#1e66c7', $g['viaggio'] ),
+			'problemi'   => array( 'Giacenze e problemi', '#c62828', $g['problemi'] ),
+			'consegnati' => array( 'Consegnati', '#2e7d32', $g['consegnati'] ),
+		);
+		if ( ! isset( $filtri[ $f ] ) ) {
+			$f = $g['problemi'] ? 'attenzione' : ( $g['ritardo'] ? 'ritardo' : 'viaggio' );
+		}
+		$riga_f = function ( $k ) use ( $filtri, $f, $base ) {
+			printf( '<a href="%s" style="display:flex;gap:8px;align-items:center;padding:4px 12px;text-decoration:none;color:#1d2327;%s"><span style="min-width:28px;text-align:center;border-radius:3px;font-size:11px;padding:1px 4px;color:#fff;background:%s">%d</span>%s</a>', esc_url( $base . '&f=' . $k ), $k === $f ? 'background:#c9def0;font-weight:600' : '', count( $filtri[ $k ][2] ) ? esc_attr( $filtri[ $k ][1] ) : '#9db3c8', count( $filtri[ $k ][2] ), esc_html( $filtri[ $k ][0] ) );
+		};
+		echo '<div style="display:grid;grid-template-columns:210px minmax(0,1fr) 290px;gap:14px;padding:14px">';
+		echo '<div style="background:#dbeaf6;border-radius:4px;padding:6px 0;align-self:start"><h4 style="margin:6px 12px">Filtri rapidi</h4>';
+		array_map( $riga_f, array( 'attenzione', 'ritardo' ) );
+		echo '<h4 style="margin:10px 12px 6px">Corriere</h4>';
+		array_map( $riga_f, array( 'gls', 'sda' ) );
+		echo '<h4 style="margin:10px 12px 6px">Stati</h4>';
+		array_map( $riga_f, array( 'spedire', 'viaggio', 'problemi', 'consegnati' ) );
+		echo '</div>';
+
+		// Elenco.
+		$lista = $filtri[ $f ][2];
+		uasort( $lista, fn( $a, $b ) => strcmp( (string) ( $a['spedito'] ?? $a['data'] ), (string) ( $b['spedito'] ?? $b['data'] ) ) );
+		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
+		printf( '<div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0"><strong>%s (%d)</strong><button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
+		echo '<table class="widefat striped ssfa-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th>Spedito</th><th class="num">giorni</th><th>Destinazione</th><th>Info</th><th>Stato</th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
+		foreach ( $lista as $p ) {
+			$c   = $corr( $p );
+			$gg  = $p['spedito'] ? (int) floor( ( strtotime( 'consegnato' === ( $p['stato'] ?? '' ) && ! empty( $p['consegnato'] ) ? $p['consegnato'] : $oggi ) - strtotime( $p['spedito'] ) ) / DAY_IN_SECONDS ) : null;
+			$rit = $p['entro'] && ( ! empty( $p['consegnato'] ) ? $p['consegnato'] > $p['entro'] : $p['entro'] < $oggi );
+			printf(
+				'<tr><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td>%s</tr>',
+				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' : '—', // phpcs:ignore
+				'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' : esc_html( 'n. ' . $p['ordine'] ), // phpcs:ignore
+				esc_html( $p['prodotti'] ),
+				esc_html( $p['tracking'] ? self::data( $p['spedito'] ) : 'entro ' . self::data( $p['spedire'] ) ),
+				$rit ? 'color:#d63638;font-weight:600' : '',
+				null === $gg ? '' : (int) $gg,
+				esc_html( $p['citta'] ?? '' ),
+				( ! empty( $p['point'] ) ? '📍 ' . esc_html( $p['point'] ) . '<br>' : '' ) . esc_html( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['evento'] ), // phpcs:ignore
+				self::pill( $p ), // phpcs:ignore
+				$azioni ? '<td>' . self::bottone_cliente( $p ) . '</td>' : '' // phpcs:ignore
+			);
+		}
+		if ( ! $lista ) {
+			echo '<tr><td colspan="8">Nessuna spedizione.</td></tr>';
+		}
+		echo '</tbody></table></div>';
+
+		// Riepilogo e grafico (ultimi giorni controllati).
+		$in_corso = count( $g['viaggio'] ) + count( $g['ritardo'] ) + count( $g['problemi'] );
+		printf( '<div style="align-self:start"><div class="ssfa-box"><strong>Spedizioni in corso</strong><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><div>In corso<b style="display:block;font-size:22px;color:#00a32a">%d</b></div><div>Con problemi<b style="display:block;font-size:22px;color:#d63638">%d</b></div><div>In ritardo<b style="display:block;font-size:22px;color:#dba617">%d</b></div><div>Consegnati<b style="display:block;font-size:22px">%d</b></div></div>', $in_corso, count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['consegnati'] ) );
+		$sped = array();
+		$cons = array();
+		for ( $i = self::GIORNI - 1; $i >= 0; $i-- ) {
+			$k          = gmdate( 'Y-m-d', strtotime( $oggi ) - $i * DAY_IN_SECONDS );
+			$sped[ $k ] = 0;
+			$cons[ $k ] = 0;
+		}
+		foreach ( $tutti as $p ) {
+			if ( isset( $sped[ $p['spedito'] ?? '' ] ) ) {
+				++$sped[ $p['spedito'] ];
+			}
+			if ( isset( $cons[ $p['consegnato'] ?? '' ] ) ) {
+				++$cons[ $p['consegnato'] ];
+			}
+		}
+		$max = max( 1, max( $sped ), max( $cons ) );
+		echo '<div style="display:flex;align-items:flex-end;gap:2px;height:110px;margin-top:12px;border-bottom:1px solid #dcdcde">';
+		foreach ( $sped as $k => $n ) {
+			printf( '<div title="%s: %d spediti, %d consegnati" style="flex:1;display:flex;gap:1px;align-items:flex-end;height:100%%"><i style="flex:1;background:#061ab1;height:%d%%"></i><i style="flex:1;background:#3cb371;height:%d%%"></i></div>', esc_attr( self::data( $k ) ), $n, $cons[ $k ], (int) round( $n / $max * 100 ), (int) round( $cons[ $k ] / $max * 100 ) );
+		}
+		printf( '</div><div class="ssfa-sotto" style="margin:4px 0 0"><span style="color:#061ab1">■</span> Spediti <span style="color:#3cb371">■</span> Consegnati · ultimi %d giorni</div></div>', (int) self::GIORNI );
+		printf( '<div class="ssfa-box" style="margin-top:12px"><strong>Monitor</strong><div class="ssfa-sotto" style="margin:4px 0 0">Controllo automatico ogni 4 ore (3, 7, 11, 15, 19, 23)%s.<br>Riepilogo via email al giro delle 7.</div></div></div>', esc_html( $d['fine'] ? '; ultimo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ) );
+		echo '</div>';
+		self::script_aggiorna();
+	}
+
+	/** "Aggiorna ora" nella scheda Tracking (la pagina Etichette non carica admin.js). */
+	private static function script_aggiorna() {
+		?>
+<script>
+jQuery(function ($) {
+	var n = <?php echo wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ); ?>;
+	$('#ssfa-sped-aggiorna').on('click', function () {
+		var $b = $(this).prop('disabled', true), $st = $('#ssfa-sped-stato').text('Leggo gli ordini…');
+		(function giro(op) {
+			$.post(ajaxurl, { action: 'ssfa_spedizioni', _ajax_nonce: n, op: op }, function (r) {
+				if (!(r && r.success)) { $st.text('❌ ' + (r && r.data ? r.data : 'errore')); $b.prop('disabled', false); return; }
+				$st.text(r.data.msg);
+				if (r.data.resta > 0) { giro('passo'); } else { location.reload(); }
+			}).fail(function () { $st.text('❌ errore di rete'); $b.prop('disabled', false); });
+		})('avvia');
+	});
+});
+</script>
+		<?php
+	}
+
 	/** Scheda "prova di consegna" stampabile. */
 	public static function prova_html( $a ) {
 		$h  = '<div class="ssfa-prova" style="background:#fff;border:1px solid #c3c4c7;padding:12px 16px;margin:0 0 12px;max-width:900px">';
@@ -863,7 +979,7 @@ class SSFA_Spedizioni {
 	}
 
 	/** Etichetta colorata dello stato del pacco. */
-	private static function pill( $p ) {
+	public static function pill( $p ) {
 		$st  = $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'non controllato' ) );
 		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : ( 'non spedito' === $st ? 'giallo' : 'blu' ) );
 		return '<span class="ssfa-pill ' . $col . '">' . esc_html( ucfirst( $st ) ) . '</span>';

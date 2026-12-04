@@ -21,6 +21,7 @@ class SSFA_Gls {
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_gls_ws', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_gls_file', array( __CLASS__, 'file' ) );
+		add_action( 'admin_post_ssfa_gls_bordero', array( __CLASS__, 'carica_bordero' ) );
 	}
 
 	public static function attivo() {
@@ -170,7 +171,7 @@ class SSFA_Gls {
 			'Localita'           => (string) ( $d['localita'] ?? '' ),
 			'Indirizzo'          => (string) ( $d['indirizzo'] ?? '' ),
 		);
-		$k = 'ssfa_glsck2_' . md5( wp_json_encode( array_slice( $dati, 3 ) ) );
+		$k = 'ssfa_glsck3_' . md5( wp_json_encode( array_slice( $dati, 3 ) ) );
 		$v = get_transient( $k );
 		if ( is_array( $v ) ) {
 			return $v;
@@ -179,9 +180,13 @@ class SSFA_Gls {
 		$b = is_wp_error( $r ) ? '' : (string) wp_remote_retrieve_body( $r );
 		$x = new DOMDocument();
 		if ( '' === $b || ! @$x->loadXML( $b, LIBXML_NONET ) ) { // phpcs:ignore
-			return array( 'esito' => 'ok', 'msg' => '', 'sugg' => array() );
+			return array( 'esito' => 'ok', 'msg' => '', 'sugg' => array(), 'dis' => false, 'ztl' => false );
 		}
 		$msg  = self::testo( $x->documentElement, 'Esito' );
+		// Pallini come in Sell&Send: località disagiata (rosso) e ZTL (arancione), dal primo indirizzo trovato.
+		$primo = $x->getElementsByTagName( 'Address' )->item( 0 );
+		$dis   = $primo && 'SI' === strtoupper( self::testo( $primo, 'LocalitaDisagiata' ) );
+		$ztl   = $primo && 'SI' === strtoupper( self::testo( $primo, 'ZTL' ) );
 		$sugg = array();
 		$esito = 'ok';
 		if ( preg_match( '/comune non identificat|localit. non/i', $msg ) ) {
@@ -215,7 +220,7 @@ class SSFA_Gls {
 			}
 			usort( $sugg, fn( $a, $b ) => $punti[ $b ] <=> $punti[ $a ] );
 		}
-		$v = array( 'esito' => $esito, 'msg' => $msg, 'sugg' => array_slice( $sugg, 0, 10 ) );
+		$v = array( 'esito' => $esito, 'msg' => $msg, 'sugg' => array_slice( $sugg, 0, 10 ), 'dis' => 'ok' === $esito && $dis, 'ztl' => 'ok' === $esito && $ztl );
 		set_transient( $k, $v, DAY_IN_SECONDS );
 		return $v;
 	}
@@ -244,6 +249,261 @@ class SSFA_Gls {
 		}
 		$limite = gmdate( 'Y-m-d', time() - 14 * DAY_IN_SECONDS );
 		return array_filter( $f, fn( $x ) => ( $x['data'] ?? '' ) >= $limite );
+	}
+
+	/* ---------- Tariffa del contratto e bordero (allegato fattura) ---------- */
+
+	const TARIFFA = 'ssfa_gls_tariffa';
+	const BORDERO = 'ssfa_gls_bordero';
+
+	/** Tariffa salvata nel database (non nel codice): fino3, fino5, kg oltre 5, ZTL, carburante %. */
+	public static function tariffa() {
+		return wp_parse_args( (array) get_option( self::TARIFFA, array() ), array( 'f3' => 0, 'f5' => 0, 'kg' => 0, 'ztl' => 0, 'carb' => 0 ) );
+	}
+
+	/** Nolo di un collo secondo la tariffa (senza carburante); null se la tariffa non è impostata. */
+	public static function nolo( $peso ) {
+		$t = self::tariffa();
+		if ( ! $t['f3'] ) {
+			return null;
+		}
+		$peso = (float) $peso;
+		if ( $peso <= 3 ) {
+			return (float) $t['f3'];
+		}
+		if ( $peso <= 5 || ! $t['kg'] ) {
+			return (float) ( $t['f5'] ?: $t['f3'] );
+		}
+		return round( (float) $t['f5'] + (float) $t['kg'] * ceil( $peso - 5 ), 2 );
+	}
+
+	/** Costo stimato di una spedizione: noli dei colli + carburante + ZTL. */
+	public static function costo( $peso_collo, $colli = 1, $ztl = false ) {
+		$n = self::nolo( $peso_collo );
+		if ( null === $n ) {
+			return null;
+		}
+		$t = self::tariffa();
+		return round( $n * max( 1, (int) $colli ) * ( 1 + (float) $t['carb'] / 100 ) + ( $ztl ? (float) $t['ztl'] : 0 ), 2 );
+	}
+
+	/** Legge il PDF "Dettaglio spedizioni" GLS con Ghostscript (testo impaginato) e ne estrae le righe. */
+	private static function leggi_bordero( $pdf ) {
+		$g = array();
+		exec( 'command -v gs 2>/dev/null', $g ); // phpcs:ignore
+		if ( ! preg_match( '#^/[\w./-]+$#', (string) ( $g[0] ?? '' ) ) ) {
+			return new WP_Error( 'ssfa_gls', 'Sul server manca Ghostscript per leggere il PDF.' );
+		}
+		$o = array();
+		exec( escapeshellarg( $g[0] ) . ' -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=txtwrite -o - ' . escapeshellarg( $pdf ) . ' 2>/dev/null', $o ); // phpcs:ignore
+		$num   = fn( $t ) => (float) str_replace( array( '.', ',' ), array( '', '.' ), $t );
+		$col   = array();
+		$righe = array();
+		$per   = '';
+		$tot   = array();
+		foreach ( $o as $l ) {
+			if ( preg_match( '/periodo dal (\d\d\/\d\d\/\d{4}) al (\d\d\/\d\d\/\d{4})/', $l, $m ) ) {
+				$per = $m[1] . ' – ' . $m[2];
+			}
+			if ( false !== strpos( $l, 'Supp. ZTL' ) ) {
+				foreach ( array( 'Nolo', 'Dir.C/Assegno', 'Dir.Assicurativo', 'Varie', 'Supp. ZTL', 'Dir.Fisso' ) as $h ) {
+					$pos = strpos( $l, $h );
+					if ( false !== $pos ) {
+						$col[ $h ] = $pos + strlen( $h );
+					}
+				}
+				continue;
+			}
+			if ( preg_match( '/^\s*(NOLI|SUPPLEMENTO ZTL|SUPPLEMENTO CARBURANTE|SERVIZI AGGIUNTIVI|TOTALE \(escluso IVA\))\s.*?([\d.]+,\d\d)\s*$/', $l, $m ) ) {
+				$tot[ $m[1] ] = $num( $m[2] );
+				continue;
+			}
+			if ( preg_match( '/^\s*Serviz\.Agg\.\s+(\S+)\s+\d\d\/\d\d\/\d{4}\s+([A-Z]{2}\d{9})\b.*?([\d.]+,\d\d)\s*$/', $l, $m ) ) {
+				$righe[ $m[2] ]['serv'][] = array( $m[1], $num( $m[3] ) );
+				continue;
+			}
+			if ( ! preg_match( '/^\s*(Partenza|Addebito|Ritorno|Reso|Giacenza)\s+(\S+)\s+(\d\d\/\d\d\/\d{4})\s+([A-Z]{2}\d{9})\s+(\S+)\s+(.*)$/', $l, $m ) ) {
+				continue;
+			}
+			// Colli, peso, nolo: i primi tre numeri dopo la località; gli altri importi per colonna.
+			preg_match_all( '/(?<=\s)(\d+(?:,\d+)?)(?=\s|$)/', $l, $nn, PREG_OFFSET_CAPTURE );
+			$v = array();
+			foreach ( $nn[1] as $x ) {
+				if ( $x[1] > strpos( $l, $m[4] ) + 25 ) {
+					$v[] = $x;
+				}
+			}
+			if ( count( $v ) < 3 ) {
+				continue;
+			}
+			$r = array(
+				'tipo'  => $m[1],
+				'serv'  => array(),
+				'data'  => $m[3],
+				'bda'   => $m[5],
+				'colli' => (int) $v[ count( $v ) >= 3 ? 0 : 0 ][0],
+				'peso'  => 0,
+				'nolo'  => 0,
+				'ztl'   => 0,
+				'altro' => 0,
+				'loc'   => '',
+			);
+			// Dall'ultimo indietro: gli importi oltre la colonna Nolo sono supplementi.
+			$fine_nolo = $col['Nolo'] ?? 0;
+			$base      = array();
+			foreach ( $v as $x ) {
+				$end = $x[1] + strlen( $x[0] );
+				if ( $fine_nolo && $end > $fine_nolo + 3 ) {
+					$z = isset( $col['Supp. ZTL'] ) && abs( $end - $col['Supp. ZTL'] ) <= 4;
+					$r[ $z ? 'ztl' : 'altro' ] += $num( $x[0] );
+				} else {
+					$base[] = $x[0];
+				}
+			}
+			if ( count( $base ) >= 3 ) {
+				$b          = array_slice( $base, -3 );
+				$r['colli'] = (int) $b[0];
+				$r['peso']  = $num( $b[1] );
+				$r['nolo']  = $num( $b[2] );
+			}
+			$righe[ $m[4] ] = array_merge( $righe[ $m[4] ] ?? array(), $r, array( 'serv' => $righe[ $m[4] ]['serv'] ?? array() ) );
+		}
+		if ( ! $righe ) {
+			return new WP_Error( 'ssfa_gls', 'Nessuna spedizione trovata: è l\'allegato "Dettaglio spedizioni" della fattura GLS?' );
+		}
+		return array( 'periodo' => $per, 'righe' => $righe, 'totali' => $tot, 'caricato' => current_time( 'Y-m-d H:i' ) );
+	}
+
+	/** Carica il PDF del bordero (form nella scheda Affidate). */
+	public static function carica_bordero() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_gls_bordero' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$torna = admin_url( 'admin.php?page=ssfa-etichette&vista=affidate' );
+		if ( isset( $_POST['tariffa'] ) ) {
+			$t = array();
+			foreach ( array( 'f3', 'f5', 'kg', 'ztl', 'carb' ) as $k ) {
+				$t[ $k ] = round( max( 0, (float) str_replace( ',', '.', (string) wp_unslash( $_POST['tariffa'][ $k ] ?? 0 ) ) ), 2 ); // phpcs:ignore
+			}
+			update_option( self::TARIFFA, $t, false );
+			wp_safe_redirect( $torna . '&bordero=tariffa#ssfa-bordero' );
+			exit;
+		}
+		$f = $_FILES['pdf'] ?? null; // phpcs:ignore
+		if ( ! $f || UPLOAD_ERR_OK !== (int) $f['error'] || ! is_uploaded_file( $f['tmp_name'] ) || 0 !== strpos( (string) file_get_contents( $f['tmp_name'], false, null, 0, 5 ), '%PDF' ) ) { // phpcs:ignore
+			wp_safe_redirect( $torna . '&bordero=errore#ssfa-bordero' );
+			exit;
+		}
+		$b = self::leggi_bordero( $f['tmp_name'] );
+		if ( is_wp_error( $b ) ) {
+			set_transient( 'ssfa_bordero_err_' . get_current_user_id(), $b->get_error_message(), 300 );
+			wp_safe_redirect( $torna . '&bordero=errore#ssfa-bordero' );
+			exit;
+		}
+		$tutti = (array) get_option( self::BORDERO, array() );
+		$k     = preg_match( '/(\d\d)\/(\d\d)\/(\d{4})/', $b['periodo'], $m ) ? $m[3] . '-' . $m[2] : current_time( 'Y-m' );
+		$tutti[ $k ] = $b;
+		krsort( $tutti );
+		update_option( self::BORDERO, array_slice( $tutti, 0, 13, true ), false ); // 13 mesi
+		wp_safe_redirect( $torna . '&bordero=' . rawurlencode( $k ) . '#ssfa-bordero' );
+		exit;
+	}
+
+	/** Riquadro "Controllo bordero GLS" nella scheda Affidate. */
+	public static function bordero_sezione() {
+		$tutti = (array) get_option( self::BORDERO, array() );
+		$t     = self::tariffa();
+		$mese  = sanitize_text_field( wp_unslash( $_GET['mese'] ?? '' ) ); // phpcs:ignore
+		$mese  = isset( $tutti[ $mese ] ) ? $mese : (string) array_key_first( $tutti );
+		echo '<h2 id="ssfa-bordero" style="margin-top:28px">📑 Controllo bordero GLS</h2><p class="ssfa-sotto">Carica ogni mese l\'allegato <strong>Dettaglio spedizioni</strong> della fattura GLS (PDF): ogni riga viene confrontata con la tariffa del contratto e quelle fuori prezzo vengono segnalate.</p>';
+		$err = get_transient( 'ssfa_bordero_err_' . get_current_user_id() );
+		if ( 'errore' === ( $_GET['bordero'] ?? '' ) ) { // phpcs:ignore
+			echo '<div class="notice notice-error inline"><p>' . esc_html( $err ?: 'File non valido: serve il PDF dell\'allegato GLS.' ) . '</p></div>';
+		}
+		printf(
+			'<form method="post" action="%1$s" enctype="multipart/form-data" class="ssfa-barra"><input type="hidden" name="action" value="ssfa_gls_bordero">%2$s<input type="file" name="pdf" accept="application/pdf" required><button class="button button-primary">📑 Carica bordero</button></form>',
+			esc_url( admin_url( 'admin-post.php' ) ),
+			wp_nonce_field( 'ssfa_gls_bordero', '_wpnonce', true, false ) // phpcs:ignore
+		);
+		printf(
+			'<form method="post" action="%1$s" class="ssfa-barra" style="font-size:12px"><input type="hidden" name="action" value="ssfa_gls_bordero">%2$s<strong>Tariffa contratto</strong> fino a 3 kg <input name="tariffa[f3]" value="%3$s" style="width:56px"> € · fino a 5 kg <input name="tariffa[f5]" value="%4$s" style="width:56px"> € · oltre, per kg <input name="tariffa[kg]" value="%5$s" style="width:56px"> € · ZTL <input name="tariffa[ztl]" value="%6$s" style="width:56px"> € · carburante <input name="tariffa[carb]" value="%7$s" style="width:44px"> %%<button class="button">Salva tariffa</button></form>',
+			esc_url( admin_url( 'admin-post.php' ) ),
+			wp_nonce_field( 'ssfa_gls_bordero', '_wpnonce', true, false ), // phpcs:ignore
+			esc_attr( number_format( (float) $t['f3'], 2, ',', '' ) ),
+			esc_attr( number_format( (float) $t['f5'], 2, ',', '' ) ),
+			esc_attr( number_format( (float) $t['kg'], 2, ',', '' ) ),
+			esc_attr( number_format( (float) $t['ztl'], 2, ',', '' ) ),
+			esc_attr( number_format( (float) $t['carb'], 1, ',', '' ) )
+		);
+		if ( ! $tutti ) {
+			echo '<p class="ssfa-sotto">Nessun bordero caricato.</p>';
+			return;
+		}
+		echo '<p>';
+		foreach ( $tutti as $k => $b ) {
+			printf( '<a class="ssfa-chip%s" href="%s" style="margin-right:6px">%s</a>', $k === $mese ? ' on' : '', esc_url( admin_url( 'admin.php?page=ssfa-etichette&vista=affidate&mese=' . rawurlencode( $k ) ) . '#ssfa-bordero' ), esc_html( wp_date( 'F Y', strtotime( $k . '-01' ) ) ) );
+		}
+		echo '</p>';
+		$b     = $tutti[ $mese ];
+		$fuori = array();
+		$n     = 0;
+		$noli  = 0;
+		$ztl   = 0;
+		foreach ( $b['righe'] as $trk => $r ) {
+			if ( empty( $r['tipo'] ) ) {
+				continue;
+			}
+			++$n;
+			$noli += $r['nolo'];
+			$ztl  += $r['ztl'];
+			$att   = 'Partenza' === $r['tipo'] ? self::nolo( $r['colli'] > 1 ? $r['peso'] / $r['colli'] : $r['peso'] ) : null;
+			$att   = null === $att ? null : $att * max( 1, $r['colli'] );
+			if ( 'Partenza' !== $r['tipo'] || ( null !== $att && abs( $att - $r['nolo'] ) > 0.01 ) || $r['altro'] > 0 ) {
+				$fuori[ $trk ] = $r + array( 'atteso' => $att );
+			}
+		}
+		$tot = $b['totali'];
+		printf(
+			'<div class="ssfa-kpi"><div class="ssfa-box"><div class="t">Periodo</div><div class="v" style="font-size:16px">%s</div><div class="n">caricato il %s</div></div><div class="ssfa-box"><div class="t">Spedizioni</div><div class="v">%d</div><div class="n">noli %s €</div></div><div class="ssfa-box"><div class="t">Totale fattura</div><div class="v">%s €</div><div class="n">media %s € a spedizione</div></div><div class="ssfa-box" style="border-top:3px solid %s"><div class="t">Fuori tariffa</div><div class="v" style="color:%s">%d</div><div class="n">ZTL %s € · carburante %s €</div></div></div>',
+			esc_html( $b['periodo'] ),
+			esc_html( $b['caricato'] ),
+			$n,
+			esc_html( number_format_i18n( $tot['NOLI'] ?? $noli, 2 ) ),
+			esc_html( number_format_i18n( $tot['TOTALE (escluso IVA)'] ?? 0, 2 ) ),
+			esc_html( $n ? number_format_i18n( ( $tot['TOTALE (escluso IVA)'] ?? 0 ) / $n, 2 ) : '—' ),
+			$fuori ? '#d63638' : '#00a32a',
+			$fuori ? '#d63638' : '#00a32a',
+			count( $fuori ),
+			esc_html( number_format_i18n( $tot['SUPPLEMENTO ZTL'] ?? $ztl, 2 ) ),
+			esc_html( number_format_i18n( $tot['SUPPLEMENTO CARBURANTE'] ?? 0, 2 ) )
+		);
+		if ( ! $t['f3'] ) {
+			echo '<p class="ssfa-sotto">Inserisci la tariffa del contratto qui sopra per il confronto riga per riga.</p>';
+		}
+		if ( $fuori ) {
+			$tel = (array) get_option( SSFA_Etichette::TEL, array() );
+			echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Spedizione</th><th>Tipo</th><th>Data</th><th>Ordine</th><th class="num">Peso</th><th class="num">Nolo</th><th class="num">Da tariffa</th><th class="num">Differenza</th><th>Note</th></tr></thead><tbody>';
+			foreach ( $fuori as $trk => $r ) {
+				$dif = null === $r['atteso'] ? null : $r['nolo'] - $r['atteso'];
+				printf(
+					'<tr><td><a href="%s" target="_blank">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s €</td><td class="num">%s</td><td class="num" style="%s">%s</td><td><small>%s</small></td></tr>',
+					esc_url( SSFA_Spedizioni::link( $trk, 'GLS' ) ),
+					esc_html( $trk ),
+					esc_html( $r['tipo'] ),
+					esc_html( $r['data'] ),
+					esc_html( $tel[ $trk ]['rif'] ?? $r['bda'] ),
+					esc_html( number_format_i18n( $r['peso'], 2 ) ),
+					esc_html( number_format_i18n( $r['nolo'], 2 ) ),
+					null === $r['atteso'] ? '—' : esc_html( number_format_i18n( $r['atteso'], 2 ) . ' €' ),
+					null !== $dif && $dif > 0.01 ? 'color:#d63638;font-weight:600' : '',
+					null === $dif ? '—' : esc_html( ( $dif > 0 ? '+' : '' ) . number_format_i18n( $dif, 2 ) . ' €' ),
+					esc_html( 'Partenza' !== $r['tipo'] ? 'addebito separato (es. reso o giacenza)' : ( $r['altro'] > 0 ? 'altri addebiti ' . number_format_i18n( $r['altro'], 2 ) . ' €' : 'nolo diverso dalla tariffa: chiedi alla sede GLS' ) )
+				);
+			}
+			echo '</tbody></table>';
+		} else {
+			echo '<p class="ssfa-sotto">✅ Tutte le righe corrispondono alla tariffa.</p>';
+		}
 	}
 
 	/* ---------- Spedizioni ---------- */
@@ -919,7 +1179,17 @@ class SSFA_Gls {
 
 	/* ---------- Sezione nella pagina Etichette ---------- */
 
-	public static function sezione( $att = array() ) {
+	/** Conteggi dei passi Stampa e Trasmetti. */
+	public static function conteggi() {
+		$el = self::elenco();
+		return array(
+			'da' => count( array_filter( $el, fn( $x ) => empty( $x['stampata'] ) && 'aperta' === $x['stato'] ) ),
+			'st' => count( array_filter( $el, fn( $x ) => ! empty( $x['stampata'] ) && 'aperta' === $x['stato'] ) ),
+		);
+	}
+
+	/** Scheda GLS: passo 1 riquadro "Da sistemare", passo 2 stampa (filtro Da stampare / Stampate), passo 3 trasmetti. */
+	public static function sezione( $att = array(), $passo = 1 ) {
 		if ( ! self::attivo() ) {
 			echo '<p class="ssfa-sotto" style="font-size:14px;margin-top:24px">Per le etichette <strong>GLS</strong> inserisci nelle impostazioni (voce GLS Italia) codice cliente, password e codice contratto del web service che ti ha dato la sede.</p>';
 			return;
@@ -937,12 +1207,13 @@ class SSFA_Gls {
 			$dest[ (int) $s['id'] ] = (array) ( $s['destinatario'] ?? array() );
 		}
 
-		printf( '<h2 style="margin-top:28px">🟡 Etichette GLS</h2><div class="ssfa-gls-esito" style="font-weight:600;margin:4px 0 8px"></div>' );
+		echo '<div class="ssfa-gls-esito" style="font-weight:600;margin:6px 14px"></div>';
+		$filtro = 'stampate' === ( $_GET['filtro'] ?? '' ); // phpcs:ignore
 
 		// 1. Rifiutate da GLS: indirizzo fuori stradario.
-		if ( $fix ) {
-			printf( '<h3>⚠️ Da sistemare <span class="ssfa-pill rosso">%d</span></h3><p class="ssfa-sotto">GLS non ha trovato l\'indirizzo nel suo stradario e ha dato un\'etichetta <strong>ERRORE</strong> (non valida, non stamparla). Scegli l\'indirizzo proposto da GLS e premi <strong>Rifai GLS</strong>, oppure <strong>Usa SDA</strong>: la spedizione resta in "Da generare" per l\'LDV SDA.</p>', count( $fix ) );
-			echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-fix"><thead><tr><th>Ordine</th><th>Destinatario</th><th>Problema</th><th>Indirizzo per GLS</th><th></th></tr></thead><tbody>';
+		if ( 1 === $passo && $fix ) {
+			printf( '<h3>⚠️ Da sistemare <span class="ssfa-pill rosso">%d</span></h3><p class="ssfa-sotto">GLS non ha trovato l\'indirizzo nel suo stradario e ha dato un\'etichetta <strong>ERRORE</strong> (non valida, non stamparla). Scegli l\'indirizzo proposto da GLS e premi <strong>Rifai GLS</strong>, oppure <strong>Usa SDA</strong>: la generi dalla scheda 🔵 SDA.</p>', count( $fix ) );
+			echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-fix" style="margin-bottom:14px"><thead><tr><th>Ordine</th><th>Destinatario</th><th>Problema</th><th>Indirizzo per GLS</th><th></th></tr></thead><tbody>';
 			foreach ( $fix as $id => $f ) {
 				$d = $dest[ (int) $id ] ?? null;
 				if ( null === $d ) {
@@ -1005,28 +1276,44 @@ class SSFA_Gls {
 		};
 		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
 
-		printf( '<h3>🖨️ Da stampare <span class="ssfa-pill giallo">%d</span></h3>', count( $da ) );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-conf" data-gls="1" data-amz="1" data-tab="#ssfa-gls-tab">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-gls="1" data-tab="#ssfa-gls-tab">📄 Conferma A4 (sito)</button><button type="button" class="button button-primary ssfa-gls-b" data-op="pdf">🖨️ PDF unico</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="stampate">✔️ Segna come stampate</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
-		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab">' . $testa; // phpcs:ignore
-		foreach ( $da as $t => $x ) {
-			$riga( $t, $x, true );
+		$conf = '<button type="button" class="button ssfa-conf" data-gls="1" data-amz="1" data-tab="%1$s">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-gls="1" data-tab="%1$s">📄 Conferma A4 (sito)</button>';
+		$opz  = '<label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label>';
+		if ( 2 === $passo ) {
+			$base  = admin_url( 'admin.php?page=ssfa-etichette&vista=gls&passo=2' );
+			$lista = $filtro ? $st : $da;
+			printf(
+				'<div class="ssfa-barra" data-tab="#ssfa-gls-tab"><select onchange="location.href=this.value"><option value="%s"%s>🖨️ Da stampare (%d)</option><option value="%s"%s>✅ Stampate (%d) – per ristampare</option></select>%s<button type="button" class="button ssfa-gls-b" data-op="zpl">ZPL</button><button type="button" class="button ssfa-gls-b" data-op="%s">%s</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button>%s</div>',
+				esc_attr( $base ),
+				selected( $filtro, false, false ),
+				count( $da ),
+				esc_attr( $base . '&filtro=stampate' ),
+				selected( $filtro, true, false ),
+				count( $st ),
+				$opz, // phpcs:ignore
+				$filtro ? 'dastampare' : 'stampate',
+				$filtro ? '↺ Rimetti da stampare' : '✔️ Segna come stampate',
+				sprintf( $conf, '#ssfa-gls-tab' ) // phpcs:ignore
+			);
+			echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab">' . $testa; // phpcs:ignore
+			foreach ( $lista as $t => $x ) {
+				$riga( $t, $x, ! $filtro );
+			}
+			if ( ! $lista ) {
+				echo '<tr><td colspan="8">' . ( $filtro ? 'Nessuna etichetta stampata da chiudere.' : 'Nessuna etichetta da stampare.' ) . '</td></tr>';
+			}
+			echo '</tbody></table><p class="ssfa-sotto">Il pulsante giallo crea il PDF unico alla misura della stampante (con il foglio d\'ordine se spuntato): dopo la stampa le etichette passano al passo 3. Hai già stampato altrove? Usa <strong>✔️ Segna come stampate</strong>.</p>';
 		}
-		if ( ! $da ) {
-			echo '<tr><td colspan="8">Nessuna etichetta da stampare.</td></tr>';
+		if ( 3 === $passo ) {
+			printf( '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button>%s<button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button>%s</div>', $opz, sprintf( $conf, '#ssfa-gls-tab2' ) ); // phpcs:ignore
+			echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
+			foreach ( $st as $t => $x ) {
+				$riga( $t, $x, true );
+			}
+			if ( ! $st ) {
+				echo '<tr><td colspan="8">Nessuna etichetta da trasmettere.</td></tr>';
+			}
+			echo '</tbody></table><p class="ssfa-sotto"><strong>📤 Trasmetti a GLS</strong> chiude la giornata (GLS prende in carico i pacchi) e conferma gli ordini Amazon con il tracking: poi le spedizioni passano in 📦 Affidate e in 📍 Tracking. <strong>↩️ Annulla etichetta</strong> la cancella su GLS e la spedizione torna al passo 1 – Crea.</p>';
 		}
-		echo '</tbody></table>';
-
-		printf( '<h3 style="margin-top:22px">✅ Stampate <span class="ssfa-pill giallo">%d da chiudere</span></h3>', $ap );
-		echo '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-conf" data-gls="1" data-amz="1" data-tab="#ssfa-gls-tab2">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-gls="1" data-tab="#ssfa-gls-tab2">📄 Conferma A4 (sito)</button><button type="button" class="button button-primary ssfa-gls-b" data-op="chiudi">📤 Chiudi giornata</button><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button><label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label><button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button></div>';
-		echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
-		foreach ( $st as $t => $x ) {
-			$riga( $t, $x, 'aperta' === $x['stato'] );
-		}
-		if ( ! $st ) {
-			echo '<tr><td colspan="8">Nessuna etichetta stampata.</td></tr>';
-		}
-		echo '</tbody></table>';
-		echo '<p class="ssfa-sotto">Le etichette GLS si creano dalle spedizioni "Da generare" (pulsante 🟡 Genera GLS) e finiscono in <strong>Da stampare</strong>. Dopo <strong>Chiudi giornata</strong> passano nella pagina <strong>📦 Affidate</strong> (link in alto). Quando apri il PDF unico (o lo ZPL) passano in <strong>Stampate</strong>; se la stampa non è venuta, ristampale da lì. Se le avevi già stampate prima, usa <strong>✔️ Segna come stampate</strong>. Poi premi <strong>📤 Chiudi giornata</strong> prima del ritiro: solo allora GLS le prende in carico. Per spedire un pacco con SDA invece che GLS usa <strong>↩️ Annulla etichetta</strong> (meglio prima di chiudere la giornata).</p>';
 		?>
 <script>
 jQuery(function ($) {
@@ -1061,7 +1348,7 @@ jQuery(function ($) {
 		}
 		if (op === 'zpl') { window.open(file + '&formato=zpl&trk=' + t.join(','), '_blank'); setTimeout(function () { location.reload(); }, 4000); return; }
 		if (op === 'chiudi' && !confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro e gli ordini Amazon vengono confermati come spediti, con il tracking GLS (Amazon avvisa il cliente).')) { return; }
-		if (op === 'elimina' && !confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano in "Da generare", pronte per SDA. Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { return; }
+		if (op === 'elimina' && !confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano al passo 1 – Crea (anche per farle con SDA). Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { return; }
 		chiama({ op: op, trk: t }, $b);
 	});
 	$('.ssfa-gls-rifai').on('click', function () {
