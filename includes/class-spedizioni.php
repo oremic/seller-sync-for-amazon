@@ -26,6 +26,10 @@ class SSFA_Spedizioni {
 	}
 
 	public static function intervalli( $s ) {
+		$s['ssfa_30min'] = array(
+			'interval' => 30 * MINUTE_IN_SECONDS,
+			'display'  => 'Ogni 30 minuti',
+		);
 		$s['ssfa_4ore'] = array(
 			'interval' => 4 * HOUR_IN_SECONDS,
 			'display'  => 'Ogni 4 ore',

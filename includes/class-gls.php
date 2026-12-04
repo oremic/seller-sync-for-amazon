@@ -22,6 +22,8 @@ class SSFA_Gls {
 		add_action( 'wp_ajax_ssfa_gls_ws', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_gls_file', array( __CLASS__, 'file' ) );
 		add_action( 'admin_post_ssfa_gls_bordero', array( __CLASS__, 'carica_bordero' ) );
+		add_action( 'ssfa_cron_gls_sera', array( __CLASS__, 'giro_sera' ) );
+		add_action( 'admin_init', array( __CLASS__, 'pianifica_sera' ) );
 	}
 
 	public static function attivo() {
@@ -654,6 +656,118 @@ class SSFA_Gls {
 
 	/* ---------- Azioni (solo dai pulsanti) ---------- */
 
+	/**
+	 * Chiude la giornata (affida a GLS) delle spedizioni indicate e conferma gli ordini Amazon col tracking.
+	 * Usata dal pulsante e dall'invio automatico serale. Restituisce array( n_affidate, messaggio ) o WP_Error.
+	 */
+	public static function chiudi( $trks ) {
+		$tutte = (array) get_option( self::OPZ, array() );
+		$xml = '<Info>' . self::login();
+		foreach ( $trks as $t ) {
+			$xml .= '<Parcel><NumeroDiSpedizioneGLSDaConfermare>' . self::x( self::numero( $t ) ) . '</NumeroDiSpedizioneGLSDaConfermare></Parcel>';
+		}
+		$xml .= '</Info>';
+		$r    = self::soap( 'CloseWorkDayByShipmentNumber', array( '_xmlRequest' => $xml ), 120 );
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		$e = self::errore( $r );
+		if ( '' !== $e ) {
+			return new WP_Error( 'ssfa_gls', 'Chiusura non riuscita: ' . $e );
+		}
+		$ok  = 0;
+		$err = array();
+		$amz = array();
+		foreach ( $r->getElementsByTagName( 'Parcel' ) as $p ) {
+			$num = self::testo( $p, 'NumeroDiSpedizioneGLSDaConfermare' );
+			$es  = self::testo( $p, 'esito' );
+			foreach ( $trks as $t ) {
+				if ( self::numero( $t ) === $num ) {
+					if ( 'OK' === strtoupper( $es ) ) {
+						$tutte[ $t ]['stato']  = 'chiusa';
+						$tutte[ $t ]['chiusa'] = current_time( 'mysql', true );
+						$amz[]                 = $t;
+						++$ok;
+					} else {
+						$err[] = $t . ': ' . $es;
+					}
+				}
+			}
+		}
+		// Conferma su Amazon con il tracking GLS (solo ordini Amazon ancora da spedire).
+		$conf = 0;
+		$noamz = array();
+		foreach ( $amz as $t ) {
+			$e = self::conferma_amazon( $t, $tutte );
+			if ( 0 === strpos( $e, 'confermato' ) ) {
+				++$conf;
+			} elseif ( false !== strpos( $e, 'non riuscita' ) || false !== strpos( $e, 'non risponde' ) ) {
+				$noamz[] = $t . ': ' . $e;
+			}
+			usleep( 500000 );
+		}
+		update_option( self::OPZ, $tutte, false );
+		$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
+		return array( $ok, $msg );
+	}
+
+	/* ---------- Invio automatico serale (opzione nella scheda ⚙️ Corrieri) ---------- */
+
+	const AUTO = 'ssfa_auto';
+
+	public static function auto() {
+		return wp_parse_args( (array) get_option( self::AUTO, array() ), array( 'gls_sera' => 0, 'ora' => '19:00', 'anche_non_stampate' => 0 ) );
+	}
+
+	/** Pianifica (o toglie) il giro serale all'ora scelta, nel fuso del sito. */
+	public static function pianifica_sera() {
+		$a  = self::auto();
+		$ev = wp_get_scheduled_event( 'ssfa_cron_gls_sera' );
+		if ( empty( $a['gls_sera'] ) ) {
+			if ( $ev ) {
+				wp_clear_scheduled_hook( 'ssfa_cron_gls_sera' );
+			}
+			return;
+		}
+		$t = ( new DateTime( 'today ' . $a['ora'], wp_timezone() ) )->getTimestamp();
+		if ( $t < time() + 60 ) {
+			$t += DAY_IN_SECONDS;
+		}
+		if ( $ev && 'daily' === $ev->schedule && abs( ( $ev->timestamp - $t ) % DAY_IN_SECONDS ) < 120 ) {
+			return;
+		}
+		wp_clear_scheduled_hook( 'ssfa_cron_gls_sera' );
+		wp_schedule_event( $t, 'daily', 'ssfa_cron_gls_sera' );
+	}
+
+	/** Giro serale: trasmette a GLS le etichette rimaste aperte (di norma solo quelle stampate). */
+	public static function giro_sera() {
+		$a = self::auto();
+		if ( empty( $a['gls_sera'] ) || ! self::attivo() ) {
+			return;
+		}
+		$trks = array();
+		foreach ( self::elenco() as $t => $x ) {
+			if ( 'aperta' === $x['stato'] && ( ! empty( $x['stampata'] ) || ! empty( $a['anche_non_stampate'] ) ) ) {
+				$trks[] = $t;
+			}
+		}
+		$non = count( array_filter( self::elenco(), fn( $x ) => 'aperta' === $x['stato'] && empty( $x['stampata'] ) ) );
+		if ( ! $trks && ! $non ) {
+			return;
+		}
+		$r   = $trks ? self::chiudi( $trks ) : array( 0, 'Nessuna etichetta stampata da trasmettere.' );
+		$msg = is_wp_error( $r ) ? '❌ ' . $r->get_error_message() : $r[1];
+		if ( $non && empty( $a['anche_non_stampate'] ) ) {
+			$msg .= "\n\nAttenzione: " . $non . ' etichette GLS create ma non stampate sono rimaste aperte (non trasmesse).';
+		}
+		update_option( 'ssfa_auto_ultimo', array( 'data' => current_time( 'mysql' ), 'msg' => $msg ), false );
+		$to = (string) ( ssfa_settings()['alert_email'] ?? '' );
+		if ( '' !== trim( $to ) ) {
+			wp_mail( $to, '[' . get_bloginfo( 'name' ) . '] Invio automatico GLS della sera', $msg . "\n\n" . admin_url( 'admin.php?page=ssfa-etichette&vista=affidate' ) );
+		}
+	}
+
 	public static function ajax() {
 		check_ajax_referer( 'ssfa_etichette' );
 		if ( ! current_user_can( 'manage_woocommerce' ) || ! self::attivo() ) {
@@ -710,53 +824,11 @@ class SSFA_Gls {
 			wp_send_json_error( 'Seleziona almeno una spedizione GLS.' );
 		}
 		if ( 'chiudi' === $op ) {
-			$xml = '<Info>' . self::login();
-			foreach ( $trks as $t ) {
-				$xml .= '<Parcel><NumeroDiSpedizioneGLSDaConfermare>' . self::x( self::numero( $t ) ) . '</NumeroDiSpedizioneGLSDaConfermare></Parcel>';
-			}
-			$xml .= '</Info>';
-			$r    = self::soap( 'CloseWorkDayByShipmentNumber', array( '_xmlRequest' => $xml ), 120 );
+			$r = self::chiudi( $trks );
 			if ( is_wp_error( $r ) ) {
 				wp_send_json_error( $r->get_error_message() );
 			}
-			$e = self::errore( $r );
-			if ( '' !== $e ) {
-				wp_send_json_error( 'Chiusura non riuscita: ' . $e );
-			}
-			$ok  = 0;
-			$err = array();
-			$amz = array();
-			foreach ( $r->getElementsByTagName( 'Parcel' ) as $p ) {
-				$num = self::testo( $p, 'NumeroDiSpedizioneGLSDaConfermare' );
-				$es  = self::testo( $p, 'esito' );
-				foreach ( $trks as $t ) {
-					if ( self::numero( $t ) === $num ) {
-						if ( 'OK' === strtoupper( $es ) ) {
-							$tutte[ $t ]['stato']  = 'chiusa';
-							$tutte[ $t ]['chiusa'] = current_time( 'mysql', true );
-							$amz[]                 = $t;
-							++$ok;
-						} else {
-							$err[] = $t . ': ' . $es;
-						}
-					}
-				}
-			}
-			// Conferma su Amazon con il tracking GLS (solo ordini Amazon ancora da spedire).
-			$conf = 0;
-			$noamz = array();
-			foreach ( $amz as $t ) {
-				$e = self::conferma_amazon( $t, $tutte );
-				if ( 0 === strpos( $e, 'confermato' ) ) {
-					++$conf;
-				} elseif ( false !== strpos( $e, 'non riuscita' ) || false !== strpos( $e, 'non risponde' ) ) {
-					$noamz[] = $t . ': ' . $e;
-				}
-				usleep( 500000 );
-			}
-			update_option( self::OPZ, $tutte, false );
-			$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
-			$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
+			$r[0] ? wp_send_json_success( $r[1] ) : wp_send_json_error( $r[1] );
 		}
 		if ( 'amazon' === $op ) {
 			$fat = array();

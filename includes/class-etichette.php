@@ -21,6 +21,8 @@ class SSFA_Etichette {
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
 		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
 		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
+		add_action( 'ssfa_cron_scarica', array( __CLASS__, 'giro_scarica' ) );
+		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
 	/* ---------- Conferme d'ordine A4 (stampante da ufficio) ---------- */
@@ -384,6 +386,40 @@ class SSFA_Etichette {
 		return ( (array) get_option( self::TEL, array() ) )[ $ldv ] ?? null;
 	}
 
+	/** Avvia su spedireonline lo scarico dei nuovi ordini dai negozi collegati (pulsante e ogni 30 minuti). */
+	public static function scarica() {
+		$n = self::api( 'GET', '/negozi' );
+		if ( is_wp_error( $n ) ) {
+			return $n;
+		}
+		$fatti = array();
+		foreach ( (array) ( $n['negozi'] ?? array() ) as $neg ) {
+			if ( ! empty( $neg['scaricabile'] ) ) {
+				$r       = self::api( 'POST', '/negozi/' . (int) $neg['id'] . '/scarica-ordini', new stdClass() );
+				$msg     = is_wp_error( $r ) ? $r->get_error_message() : '';
+				$fatti[] = $neg['nome'] . ( '' === $msg ? ' ✅' : ( false !== strpos( $msg, 'DATI_NON_VALIDI' ) ? ' ❌ collegamento da sistemare nel portale (Ordini → negozio)' : ' ❌ ' . $msg ) );
+			}
+		}
+		$t = $fatti ? 'Scarico avviato: ' . implode( ', ', $fatti ) . '. Gli ordini compaiono tra qualche minuto: ricarica la pagina.' : 'Nessun negozio collegato da scaricare.';
+		update_option( 'ssfa_scarica_ultimo', array( 'data' => current_time( 'mysql' ), 'msg' => $t ), false );
+		return $t;
+	}
+
+	/** Ogni 30 minuti: nuovi ordini dai negozi in spedireonline (così compaiono in "Crea" senza premere). */
+	public static function giro_scarica() {
+		if ( self::attivo() ) {
+			self::scarica();
+		}
+	}
+
+	public static function pianifica() {
+		$ev = wp_get_scheduled_event( 'ssfa_cron_scarica' );
+		if ( ! $ev || 'ssfa_30min' !== $ev->schedule ) {
+			wp_clear_scheduled_hook( 'ssfa_cron_scarica' );
+			wp_schedule_event( time() + 120, 'ssfa_30min', 'ssfa_cron_scarica' );
+		}
+	}
+
 	/* ---------- Azioni (solo dai pulsanti, con conferma) ---------- */
 
 	public static function ajax() {
@@ -394,19 +430,8 @@ class SSFA_Etichette {
 		$op  = sanitize_key( $_POST['op'] ?? '' );
 		$ids = array_values( array_filter( array_map( 'intval', (array) ( $_POST['ids'] ?? array() ) ) ) );
 		if ( 'scarica' === $op ) {
-			$n = self::api( 'GET', '/negozi' );
-			if ( is_wp_error( $n ) ) {
-				wp_send_json_error( $n->get_error_message() );
-			}
-			$fatti = array();
-			foreach ( (array) ( $n['negozi'] ?? array() ) as $neg ) {
-				if ( ! empty( $neg['scaricabile'] ) ) {
-					$r       = self::api( 'POST', '/negozi/' . (int) $neg['id'] . '/scarica-ordini', new stdClass() );
-					$msg     = is_wp_error( $r ) ? $r->get_error_message() : '';
-					$fatti[] = $neg['nome'] . ( '' === $msg ? ' ✅' : ( false !== strpos( $msg, 'DATI_NON_VALIDI' ) ? ' ❌ collegamento da sistemare nel portale (Ordini → negozio)' : ' ❌ ' . $msg ) );
-				}
-			}
-			wp_send_json_success( $fatti ? 'Scarico avviato: ' . implode( ', ', $fatti ) . '. Gli ordini compaiono tra qualche minuto: ricarica la pagina.' : 'Nessun negozio collegato da scaricare.' );
+			$r = self::scarica();
+			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
 		}
 		if ( ! $ids ) {
 			wp_send_json_error( 'Seleziona almeno una spedizione.' );
@@ -715,6 +740,12 @@ class SSFA_Etichette {
 			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
 		}
 		update_option( self::CORRIERI, $c, false );
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			$au  = (array) wp_unslash( $_POST['auto'] ?? array() ); // phpcs:ignore
+			$ora = preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', (string) ( $au['ora'] ?? '' ) ) ? $au['ora'] : '19:00';
+			update_option( SSFA_Gls::AUTO, array( 'gls_sera' => empty( $au['gls_sera'] ) ? 0 : 1, 'ora' => $ora, 'anche_non_stampate' => empty( $au['anche_non_stampate'] ) ? 0 : 1 ), false );
+			SSFA_Gls::pianifica_sera();
+		}
 		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'salvato' => 1 ) ) );
 		exit;
 	}
@@ -758,7 +789,23 @@ class SSFA_Etichette {
 			$es = self::costo( $k, 2, 1 );
 			printf( '</tbody></table><p class="ssfa-sotto" style="margin:8px 0 0">Esempio: 1 collo da 2 kg = %s</p></div>', null === $es ? 'tariffa non impostata' : esc_html( number_format_i18n( $es, 2 ) . ' €' . ( ( $z = self::costo( $k, 2, 1, array( 'ztl' => true ) ) ) !== $es ? ' (con ZTL ' . number_format_i18n( $z, 2 ) . ' €)' : '' ) ) );
 		}
-		echo '</div><p><button class="button button-primary">💾 Salva tariffe</button></p></form></div>';
+		echo '</div>';
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			$au  = SSFA_Gls::auto();
+			$ult = get_option( 'ssfa_auto_ultimo' );
+			$pro = wp_next_scheduled( 'ssfa_cron_gls_sera' );
+			$sca = get_option( 'ssfa_scarica_ultimo' );
+			printf(
+				'<div class="ssfa-box" style="margin-top:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 8px">⏱️ Automatismi</h3><p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS e conferma gli ordini su Amazon. Ti arriva un\'email con l\'esito. Il pulsante manuale resta come prima.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea) e aggiorna gli ordini Amazon.%s Funziona anche a computer spento: lo fa il server.</p></div>',
+				checked( ! empty( $au['gls_sera'] ), true, false ),
+				esc_attr( $au['ora'] ),
+				checked( ! empty( $au['anche_non_stampate'] ), true, false ),
+				$pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ',
+				is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '',
+				is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : ''
+			);
+		}
+		echo '<p><button class="button button-primary">💾 Salva</button></p></form></div>';
 	}
 
 	/* ---------- Pagina: schede GLS · SDA · Tracking · Affidate (stile Sell&Send) ---------- */

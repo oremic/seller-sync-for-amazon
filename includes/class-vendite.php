@@ -51,11 +51,15 @@ class SSFA_Vendite {
 		return array_values( array_unique( $s ) );
 	}
 
-	/** Ogni ora, se l'importazione è attiva. */
+	/** Ogni 30 minuti, se l'importazione è attiva. */
 	public static function pianifica() {
 		$on = ! empty( ssfa_settings()['vendite_on'] );
+		$ev = wp_get_scheduled_event( 'ssfa_cron_vendite' );
+		if ( $on && $ev && 'ssfa_30min' !== $ev->schedule ) {
+			wp_clear_scheduled_hook( 'ssfa_cron_vendite' ); // da ogni ora a ogni 30 minuti
+		}
 		if ( $on && ! wp_next_scheduled( 'ssfa_cron_vendite' ) ) {
-			wp_schedule_event( time() + 300, 'hourly', 'ssfa_cron_vendite' );
+			wp_schedule_event( time() + 300, 'ssfa_30min', 'ssfa_cron_vendite' );
 		} elseif ( ! $on && wp_next_scheduled( 'ssfa_cron_vendite' ) ) {
 			wp_clear_scheduled_hook( 'ssfa_cron_vendite' );
 		}
