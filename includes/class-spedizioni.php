@@ -1302,7 +1302,7 @@ jQuery(function ($) {
 		$psd   = wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima_sedi' ), 'ssfa_ajax' );
 		$jsd   = sprintf(
 			"if(!confirm(%s))return false;var b=this;b.disabled=true;b.textContent='Invio…';jQuery.post(ajaxurl,{action:'ssfa_gls',op:'invia_sedi',_ajax_nonce:%s},function(r){b.textContent=r&&r.success?'✅ '+r.data:'❌ '+(r&&r.data?r.data:'Errore');}).fail(function(){b.textContent='❌ Errore di rete';});return false;",
-			wp_json_encode( "Inviare a ogni sede GLS di destinazione le sue giacenze e i suoi problemi?\nCc: " . $s['gls_email'] . "\n(guarda prima l'anteprima)" ),
+			wp_json_encode( "Inviare a ogni sede GLS di destinazione le sue giacenze e i suoi problemi?\nCc: " . implode( ', ', self::cc_sedi() ) . "\n(guarda prima l'anteprima)" ),
 			wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) )
 		);
 		return sprintf(
@@ -1477,6 +1477,13 @@ jQuery(function ($) {
 		return $sedi;
 	}
 
+	/** In copia alle mail per le sedi: la tua sede GLS (A e Cc delle impostazioni) e te. */
+	public static function cc_sedi() {
+		$s   = ssfa_settings();
+		$mio = trim( explode( ',', ssfa_email_lista( $s['alert_email'] ) )[0] );
+		return array_values( array_unique( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . ssfa_email_lista( $s['gls_email_cc'] ) . ',' . $mio ) ) ) ) );
+	}
+
 	/** Invia le mail alle sedi che hanno un'email (Cc: la tua sede GLS e te). */
 	public static function invia_sedi() {
 		$s     = ssfa_settings();
@@ -1494,7 +1501,7 @@ jQuery(function ($) {
 			if ( $mio ) {
 				$head[] = 'Reply-To: ' . ( $s['gls_nome'] ? $s['gls_nome'] . ' <' . $mio . '>' : $mio );
 			}
-			foreach ( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . $mio ) ) ) as $cc ) {
+			foreach ( self::cc_sedi() as $cc ) {
 				$head[] = 'Cc: ' . $cc;
 			}
 			if ( wp_mail( array_map( 'trim', explode( ',', $x['email'] ) ), $x['oggetto'], $x['html'], $head ) ) {
