@@ -1514,8 +1514,12 @@ jQuery(function ($) {
 		// Tempi di consegna.
 		$pct = fn( $x ) => $st['consegnati'] ? round( 100 * $x / $st['consegnati'] ) . '%' : '—';
 		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in tempo lavorativo lunedì–venerdì (sabato e domenica non contano).</p>';
-		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><th style="' . $th . '">Consegnate</th><th style="' . $th . '">Oltre 24 ore</th><th style="' . $th . '">Oltre 48 ore</th><th style="' . $th . '">Oltre 72 ore</th><th style="' . $th . '">Media</th></tr><tr>';
+		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><th style="' . $th . '">Consegnate</th><th style="' . $th . '">Puntuali entro 24 ore</th><th style="' . $th . '">Entro 48 ore</th><th style="' . $th . '">Oltre 24 ore</th><th style="' . $th . '">Oltre 48 ore</th><th style="' . $th . '">Oltre 72 ore</th><th style="' . $th . '">Media</th></tr><tr>';
 		$h  .= '<td style="' . $td . 'font-size:15px;font-weight:600;">' . $st['consegnati'] . '</td>';
+		foreach ( array( 24, 48 ) as $soglia ) { // puntuali: consegnate entro la soglia (entro 48 comprende quelle entro 24)
+			$ok  = $st['consegnati'] - $st['oltre'][ $soglia ];
+			$h  .= '<td style="' . $td . 'font-size:15px;"><b style="color:#067647;">' . $ok . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $ok ) . ')</span></td>';
+		}
 		foreach ( array( 24 => '#b54708', 48 => '#c4320a', 72 => '#b42318' ) as $soglia => $col ) {
 			$h .= '<td style="' . $td . 'font-size:15px;"><b style="color:' . $col . ';">' . $st['oltre'][ $soglia ] . '</b> <span style="color:#667085;font-size:12px;">(' . $pct( $st['oltre'][ $soglia ] ) . ')</span></td>';
 		}
