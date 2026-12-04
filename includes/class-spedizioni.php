@@ -989,21 +989,38 @@ jQuery(function ($) {
 
 	/** Testo per il cliente, secondo lo stato del pacco. */
 	public static function testo_cliente( $p, $risposta = false ) {
-		$neg = get_bloginfo( 'name' );
+		$neg  = get_bloginfo( 'name' );
+		$gls  = false !== stripos( (string) ( $p['corriere'] ?? '' ), 'gls' );
 		$ciao = 'Buongiorno' . ( ! empty( $p['nome_cli'] ) ? ' ' . $p['nome_cli'] : '' ) . ( $risposta ? ', grazie per averci contattato per il suo ordine ' : ', le scriviamo per il suo ordine ' ) . $p['ordine'] . ' (' . $p['prodotti'] . ').';
+		$righe = array( $ciao );
 		switch ( $p['stato'] ?? '' ) {
 			case 'da ritirare al point':
-				$t = ' Il pacco è disponibile per il ritiro presso il GLS Point' . ( ! empty( $p['point'] ) ? ': ' . $p['point'] : '' ) . '. Può ritirarlo con il codice ricevuto da GLS via email o SMS (tracking ' . $p['tracking'] . '). Se non viene ritirato nei prossimi giorni torna indietro: ci scriva se ha bisogno di aiuto.';
+				$righe[] = 'Il pacco ' . $p['tracking'] . ' è disponibile per il ritiro presso il GLS Point:';
+				$righe[] = ! empty( $p['point'] ) ? $p['point'] : '(indirizzo nel messaggio GLS ricevuto via email/SMS)';
+				$righe[] = 'Per ritirarlo serve il codice ricevuto da GLS via email o SMS e un documento. Se non viene ritirato entro pochi giorni torna indietro.';
 				break;
 			case 'problema':
 			case 'giacenza':
-				$t = ' Il corriere non è riuscito a consegnare il pacco (' . rtrim( (string) ( $p['evento'] ?? '' ), '.' ) . '). Può prenotare una nuova consegna dal link ricevuto da ' . ( $p['corriere'] ? $p['corriere'] : 'corriere' ) . ' via email o SMS, oppure risponderci con un recapito e un orario in cui è presente.';
+			case 'non trovato':
+				$righe[] = 'Il corriere ' . ( $p['corriere'] ?: '' ) . ' non è riuscito a consegnare il pacco ' . $p['tracking'] . ( ! empty( $p['evento'] ) ? ': ' . rtrim( (string) $p['evento'], '.' ) : '' ) . '.';
+				$righe[] = 'Come preferisce riceverlo? Ci risponda con una di queste scelte e lo comunichiamo subito a ' . ( $gls ? 'GLS' : 'corriere' ) . ':';
+				$righe[] = '1) nuova consegna allo stesso indirizzo (ci indichi giorno, orario e un numero di telefono)';
+				$righe[] = $gls ? '2) ritiro in un GLS Point vicino a lei (ci dica la zona)' : '2) consegna a un altro indirizzo';
+				$righe[] = $gls ? '3) ritiro presso la sede GLS' . ( ! empty( $p['tel'] ) ? ' (' . trim( $p['tel'] ) . ')' : '' ) : '3) ritiro presso la sede del corriere';
+				if ( $gls ) {
+					$righe[] = 'Può anche scegliere lei la consegna o il GLS Point dal link personale "FlexDelivery" che GLS le ha mandato via email/SMS.';
+				}
 				break;
 			default:
-				$t = ' Il pacco è in viaggio con un po\' di ritardo, ce ne scusiamo: lo stiamo seguendo con il corriere (tracking ' . $p['tracking'] . ').';
+				$righe[] = 'Il pacco ' . $p['tracking'] . ' è in viaggio con un po\' di ritardo, ce ne scusiamo: lo stiamo seguendo con il corriere.';
 		}
-		return $ciao . $t . ' Grazie, ' . $neg;
+		if ( ! empty( $p['tracking'] ) ) {
+			$righe[] = 'Stato della spedizione: ' . self::link( $p['tracking'], $p['corriere'] ?? '' );
+		}
+		$righe[] = 'Grazie, ' . $neg;
+		return implode( "\n", $righe );
 	}
+
 
 	/** Nome di battesimo per il saluto ("MARIO ROSSI" → "Mario"). */
 	private static function nome( $n ) {
