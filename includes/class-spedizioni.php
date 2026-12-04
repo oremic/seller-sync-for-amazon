@@ -1551,14 +1551,15 @@ jQuery(function ($) {
 		$msg = get_transient( 'ssfa_sedi_msg' );
 		delete_transient( 'ssfa_sedi_msg' );
 		$sen = count( array_filter( $r, fn( $x ) => '' === ( $x['email'] ?? '' ) ) );
-		echo '<div class="ssfa-box" id="ssfa-sedi-gls" style="margin:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 4px">🏢 Sedi GLS di destinazione (' . count( $r ) . ( $sen ? ', ' . $sen . ' senza email' : '' ) . ')</h3>';
+		// Chiusa di default; si apre da sola dopo un salvataggio (messaggio) e ricorda se l'hai lasciata aperta.
+		echo '<details class="ssfa-box" id="ssfa-sedi-gls" style="margin:16px;border-top:4px solid #061ab1"' . ( $msg ? ' open' : '' ) . '><summary style="cursor:pointer;list-style:none"><h3 style="margin:0;display:inline">▸ 🏢 Sedi GLS di destinazione (' . count( $r ) . ( $sen ? ', <span style="color:#b42318">' . $sen . ' senza email</span>' : '' ) . ')</h3> <span class="ssfa-sotto" style="margin:0 0 0 6px">clicca per aprire o chiudere</span></summary><div style="margin-top:8px">';
 		echo '<p class="ssfa-sotto" style="margin:0 0 8px">Servono per «🏢 Invia alle sedi» nel Tracking (giacenze e problemi alla sede che consegna, con la tua sede in copia). L\'email si trova da sola: <code>nomesede.customercare@gls-italy.com</code> e <code>nomesede@gls-italy.com</code>, verificate sul server di posta GLS senza inviare nulla. Se manca, cercala sul <a href="https://gls-group.com/IT/it/trova-sede-glspoint/" target="_blank" rel="noopener">Trova sede GLS</a> (per CAP) e scrivila: quelle scritte a mano (✍️) restano fisse.</p>';
 		if ( $msg ) {
 			echo '<div class="notice notice-info inline"><p>' . esc_html( $msg ) . '</p></div>';
 		}
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="ssfa_sedi_gls">';
 		wp_nonce_field( 'ssfa_sedi_gls' );
-		echo '<p style="margin:0 0 8px"><button class="button" name="op" value="riempi" onclick="this.textContent=\'⏳ Leggo le spedizioni (fino a 3 minuti)…\'">🔄 Riempi con le sedi delle spedizioni recenti</button></p>';
+		echo '<p style="margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="search" id="ssfa-sedi-cerca" placeholder="🔍 Cerca sede, città, telefono o email…" style="width:340px"><span id="ssfa-sedi-conta" class="ssfa-sotto" style="margin:0"></span><button class="button" name="op" value="riempi" style="margin-left:auto" onclick="this.textContent=\'⏳ Leggo le spedizioni (fino a 3 minuti)…\'">🔄 Riempi con le sedi delle spedizioni recenti</button></p>';
 		if ( $r ) {
 			echo '<table class="widefat striped" style="max-width:1200px"><thead><tr><th>Sede</th><th>Indirizzo e telefono</th><th style="width:70px">Pacchi</th><th>Email (più indirizzi separati da virgola)</th><th style="width:150px">Verificata</th><th></th></tr></thead><tbody>';
 			foreach ( $r as $nome => $x ) {
@@ -1577,7 +1578,9 @@ jQuery(function ($) {
 			}
 			echo '</tbody></table><p><button class="button button-primary" name="op" value="salva">💾 Salva email</button></p>';
 		}
-		echo '</form></div>';
+		echo '</form></div></details>';
+		// Ricerca nelle righe (anche nel campo email) e ricordo aperta/chiusa.
+		echo '<script>(function(){var d=document.getElementById("ssfa-sedi-gls");if(!d)return;var k="ssfaSediAperta",t=d.querySelector("summary h3");function freccia(){t.innerHTML=t.innerHTML.replace(/^[▸▾]/,d.open?"▾":"▸");}if(!d.open&&localStorage.getItem(k)==="1")d.open=true;if(location.hash==="#ssfa-sedi-gls")d.open=true;freccia();d.addEventListener("toggle",function(){localStorage.setItem(k,d.open?"1":"0");freccia();});var q=document.getElementById("ssfa-sedi-cerca"),c=document.getElementById("ssfa-sedi-conta"),rr=d.querySelectorAll("tbody tr");function filtra(){var v=q.value.trim().toLowerCase(),n=0;rr.forEach(function(r){var s=(r.textContent+" "+(r.querySelector("input[type=text]")||{}).value).toLowerCase();var ok=!v||s.indexOf(v)>=0;r.style.display=ok?"":"none";n+=ok?1:0;});c.textContent=v?n+" su "+rr.length:"";}q.addEventListener("input",filtra);q.addEventListener("keydown",function(e){if(e.key==="Enter")e.preventDefault();});})();</script>';
 	}
 
 	/**
