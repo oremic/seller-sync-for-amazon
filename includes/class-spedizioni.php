@@ -887,7 +887,7 @@ class SSFA_Spedizioni {
 		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
 		printf( '<div id="ssfa-trk-cx"><div class="ssfa-pchiuso" data-p="cx" title="Riapri"><span>Elenco spedizioni</span></div><div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0;padding-right:40px"><button type="button" class="ssfa-pchiudi" data-p="cx" title="Nascondi questo pannello">«</button><strong>%s (%d)</strong>' . str_replace( '%', '%%', self::bottone_email( $tutti ) ) . '<button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
 		echo '<style>.ssfa-info{position:relative;max-width:190px}.ssfa-info .b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-size:12px;color:#50575e}.ssfa-info .pop{display:none;position:absolute;z-index:30;left:0;top:100%;width:320px;background:#fff;border:1px solid #c3c4c7;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;font-size:12px;line-height:1.45;white-space:normal}.ssfa-info:hover .pop{display:block}.ssfa-trk-riga td{vertical-align:middle}</style>';
-		echo '<table class="widefat striped ssfa-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th>Spedito</th><th class="num">giorni</th><th>Destinazione</th><th>Info</th><th>Stato</th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-trk-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th class="ssfa-ord-col" data-c="2" style="cursor:pointer" title="Ordina per data di spedizione">Spedito ⇅</th><th class="num ssfa-ord-col" data-c="3" style="cursor:pointer" title="Ordina per giorni">giorni ⇅</th><th>Destinazione</th><th>Info</th><th><select id="ssfa-trk-stato" style="font-weight:600;min-height:26px;padding:0 20px 0 4px"><option value="">Stato: tutti</option></select></th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
 		foreach ( $lista as $kp => $p ) {
 			$c   = $corr( $p );
 			$gg  = $p['spedito'] ? (int) floor( ( strtotime( 'consegnato' === ( $p['stato'] ?? '' ) && ! empty( $p['consegnato'] ) ? $p['consegnato'] : $oggi ) - strtotime( $p['spedito'] ) ) / DAY_IN_SECONDS ) : null;
@@ -1034,6 +1034,20 @@ jQuery(function ($) {
 			$('#ssfa-trk-det').html(x && x.success ? x.data : '<div class="ssfa-box">❌ ' + (x && x.data ? x.data : 'errore') + '</div>');
 		}).fail(function () { $('#ssfa-trk-det').html('<div class="ssfa-box">❌ errore di rete</div>'); });
 	});
+	// Filtro per stato e ordinamento per giorni / data di spedizione, nell'elenco.
+	(function () {
+		var $t = $('#ssfa-trk-tab'), $s = $('#ssfa-trk-stato'), conta = {};
+		$t.find('tbody tr.ssfa-trk-riga').each(function () { var st = $.trim($(this).children().eq(6).text()); $(this).attr('data-st', st); conta[st] = (conta[st] || 0) + 1; });
+		$.each(conta, function (st, n) { $s.append($('<option>').val(st).text(st + ' (' + n + ')')); });
+		$s.on('change', function () { var v = this.value; $t.find('tbody tr.ssfa-trk-riga').each(function () { $(this).toggle(!v || $(this).attr('data-st') === v); }); });
+		var verso = {};
+		$t.on('click', '.ssfa-ord-col', function () {
+			var c = $(this).data('c'), d = verso[c] = -(verso[c] || 1);
+			var val = function (tr) { var x = $.trim($(tr).children().eq(c).text()); if (c === 2) { var m = x.match(/(\d+)\/(\d+)/); return m ? (+m[2]) * 100 + (+m[1]) : 0; } return parseFloat(x) || 0; };
+			var righe = $t.find('tbody tr.ssfa-trk-riga').get().sort(function (a, b) { return (val(a) - val(b)) * d; });
+			$t.find('tbody').append(righe);
+		});
+	})();
 	$(document).on('click', '.ssfa-trk-chiudi', function () { $('#ssfa-trk-det').hide().empty(); $('#ssfa-trk-kpi').show(); $('.ssfa-trk-riga').css('background', ''); });
 	$(document).on('click', '.ssfa-trk-copia', function () {
 		var $b = $(this), t = String($b.data('t'));
