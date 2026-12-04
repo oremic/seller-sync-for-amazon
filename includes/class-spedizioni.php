@@ -668,6 +668,8 @@ class SSFA_Spedizioni {
 			$stato = $p['stato'] ?? '';
 			if ( ! $p['tracking'] ) {
 				$g['spedire'][ $k ] = $p;
+			} elseif ( 'giacenza' === $stato && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
+				$g['viaggio'][ $k ] = $p; // giacenza già svincolata: si aspetta la riconsegna
 			} elseif ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
 				$g['problemi'][ $k ] = $p;
 			} elseif ( 'consegnato' !== $stato ) {
@@ -1078,6 +1080,9 @@ jQuery(function ($) {
 	/** Etichetta colorata dello stato del pacco. */
 	public static function pill( $p ) {
 		$st  = $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'non controllato' ) );
+		if ( 'giacenza' === $st && $p['tracking'] && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
+			return '<span class="ssfa-pill blu">Giacenza svincolata</span>';
+		}
 		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : ( 'non spedito' === $st ? 'giallo' : 'blu' ) );
 		return '<span class="ssfa-pill ' . $col . '">' . esc_html( ucfirst( $st ) ) . '</span>';
 	}

@@ -916,6 +916,13 @@ class SSFA_Gls {
 			wp_send_json_error( 'Svincolo non inviato: ' . $e );
 		}
 		$es = self::testo( $r, 'Svincolo' );
+		if ( false !== stripos( $es, 'svincolat' ) ) {
+			// Svincolata altrove (Sell&Send o sede GLS): la segniamo, così il plugin non la propone più.
+			$fatti         = (array) get_option( 'ssfa_gls_svincoli', array() );
+			$fatti[ $trk ] = array( 'tipo' => 0, 'data' => current_time( 'Y-m-d H:i' ), 'altrove' => 1 );
+			update_option( 'ssfa_gls_svincoli', array_slice( $fatti, -200, null, true ), false );
+			wp_send_json_success( 'GLS dice che la giacenza è già stata svincolata (da Sell&Send o dalla sede): segnata come svincolata.' );
+		}
 		if ( 'OK' !== strtoupper( $es ) ) {
 			wp_send_json_error( 'Svincolo non accettato: ' . ( '' !== $es ? $es : trim( $r->textContent ) ) );
 		}
@@ -1490,7 +1497,7 @@ jQuery(function ($) {
 		}
 		$fatto = self::svincolato( $p['tracking'] );
 		if ( $fatto ) {
-			return '<div style="margin-top:6px"><span class="ssfa-pill verde">svincolo inviato ' . esc_html( gmdate( 'd/m H:i', strtotime( $fatto['data'] ) ) ) . '</span></div>';
+			return '<div style="margin-top:6px"><span class="ssfa-pill verde">' . ( empty( $fatto['altrove'] ) ? 'svincolo inviato ' : 'già svincolata, vista il ' ) . esc_html( gmdate( 'd/m H:i', strtotime( $fatto['data'] ) ) ) . '</span></div>';
 		}
 		static $js = false;
 		$out = '';
