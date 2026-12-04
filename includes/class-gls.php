@@ -1521,6 +1521,11 @@ jQuery(function ($) {
 		return $e;
 	}
 
+	/** Giorno (Y-m-d, fuso del sito) in cui la spedizione è stata affidata a GLS. */
+	public static function giorno_affido( $x ) {
+		return ! empty( $x['chiusa'] ) ? wp_date( 'Y-m-d', strtotime( $x['chiusa'] . ' UTC' ) ) : substr( (string) $x['data'], 0, 10 );
+	}
+
 	/** Spedizioni GLS affidate (giornata chiusa), per la pagina Affidate. */
 	public static function affidate() {
 		$el  = array_filter( self::elenco(), fn( $x ) => 'aperta' !== $x['stato'] );
@@ -1533,7 +1538,22 @@ jQuery(function ($) {
 			printf( '<div class="notice notice-warning inline"><p><strong>%d ordini Amazon non ancora confermati</strong> come spediti: sono già selezionati, premi Conferma su Amazon.</p></div>', (int) $nc );
 		}
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-aff"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-aff-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Amazon</th></tr></thead><tbody>';
+		// Raggruppate per giorno di affidamento, con la distinta da far firmare al corriere.
+		$per = array();
 		foreach ( $el as $t => $x ) {
+			$per[ self::giorno_affido( $x ) ][ $t ] = $x;
+		}
+		krsort( $per );
+		foreach ( $per as $g => $gruppo ) {
+			printf(
+				'<tr style="background:#eef2fb"><td></td><td colspan="7"><strong style="font-size:14px">📅 %s</strong> — %d spedizioni · %d colli · %s kg <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>',
+				esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ),
+				count( $gruppo ),
+				array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ),
+				esc_html( number_format_i18n( array_sum( array_map( fn( $x ) => (float) $x['peso'], $gruppo ) ), 1 ) ),
+				esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=gls&giorno=' . $g . '&_wpnonce=' . $non ) )
+			);
+		foreach ( $gruppo as $t => $x ) {
 			$pdf = array();
 			foreach ( (array) $x['pdf'] as $k => $f ) {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
@@ -1551,6 +1571,7 @@ jQuery(function ($) {
 				! preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) ? '<small>—</small>' : ( 0 === strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) || false !== strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? '<span class="ssfa-pill verde">' . esc_html( $x['amz'] ) . '</span>' : '<span class="ssfa-pill rosso">da confermare</span>' . ( ! empty( $x['amz_err'] ) ? '<br><small>' . esc_html( $x['amz_err'] ) . '</small>' : '' ) ), // phpcs:ignore
 				preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) && 0 !== strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) && false === strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? ' checked' : ''
 			);
+		}
 		}
 		if ( ! $el ) {
 			echo '<tr><td colspan="8">Nessuna spedizione GLS affidata.</td></tr>';

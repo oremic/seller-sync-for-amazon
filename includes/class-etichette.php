@@ -21,6 +21,7 @@ class SSFA_Etichette {
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
 		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
 		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
+		add_action( 'admin_post_ssfa_distinta', array( __CLASS__, 'distinta' ) );
 		add_action( 'ssfa_cron_scarica', array( __CLASS__, 'giro_scarica' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
@@ -353,13 +354,69 @@ class SSFA_Etichette {
 		return $p;
 	}
 
+	/** Giorno del ritiro SDA (data prenotata, o data di generazione). */
+	public static function giorno_ritiro( $x ) {
+		return preg_match( '/^\d{4}-\d\d-\d\d/', (string) $x['ritiro'] ) ? substr( $x['ritiro'], 0, 10 ) : substr( (string) $x['data'], 0, 10 );
+	}
+
+	/** Distinta di affidamento di un giorno (GLS o SDA), da stampare e far firmare al corriere che ritira. */
+	public static function distinta() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$cor = 'sda' === ( $_GET['corriere'] ?? '' ) ? 'sda' : 'gls'; // phpcs:ignore
+		$g   = preg_match( '/^\d{4}-\d\d-\d\d$/', (string) ( $_GET['giorno'] ?? '' ) ) ? $_GET['giorno'] : current_time( 'Y-m-d' ); // phpcs:ignore
+		$righe = array();
+		if ( 'gls' === $cor && class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $t => $x ) {
+				if ( 'aperta' !== $x['stato'] && SSFA_Gls::giorno_affido( $x ) === $g ) {
+					$righe[] = array( $t, $x['rif'], $x['nome'], $x['loc'], (int) $x['colli'], (float) $x['peso'] );
+				}
+			}
+		} else {
+			foreach ( self::pronte() as $x ) {
+				if ( '' !== $x['ritiro'] && self::giorno_ritiro( $x ) === $g ) {
+					$righe[] = array( $x['ldv'], $x['rif'], $x['nome'], $x['loc'], (int) $x['colli'], null );
+				}
+			}
+		}
+		$s    = ssfa_settings();
+		$neg  = get_bloginfo( 'name' );
+		$ind  = trim( get_option( 'woocommerce_store_address', '' ) . ', ' . get_option( 'woocommerce_store_postcode', '' ) . ' ' . get_option( 'woocommerce_store_city', '' ), ', ' );
+		$cod  = 'gls' === $cor && ! empty( $s['gls_cliente'] ) ? 'Cliente GLS ' . $s['gls_cliente'] . ( ! empty( $s['gls_sede'] ) ? ' – sede ' . $s['gls_sede'] : '' ) : '';
+		$colli = array_sum( array_column( $righe, 4 ) );
+		$kg    = array_sum( array_filter( array_column( $righe, 5 ) ) );
+		header( 'Content-Type: text/html; charset=utf-8' );
+		echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><title>Distinta ' . esc_html( strtoupper( $cor ) . ' ' . wp_date( 'd-m-Y', strtotime( $g . ' 12:00' ) ) ) . '</title><style>body{font:12px Arial,sans-serif;margin:18px;color:#111}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #999;padding:5px 6px;text-align:left}th{background:#eee}td.n{text-align:right}.firme{display:flex;gap:30px;margin-top:28px}.firme div{flex:1;border-top:1px solid #000;padding-top:4px}.testa{display:flex;justify-content:space-between}@media print{button{display:none}body{margin:8mm}}</style></head><body>';
+		printf( '<div class="testa"><div><h1>Distinta di affidamento %s</h1><div><strong>%s</strong><br>%s<br>%s</div></div><div style="text-align:right"><div style="font-size:16px"><strong>%s</strong></div><div>%d spedizioni · %d colli%s</div><button onclick="window.print()" style="margin-top:8px;padding:6px 14px">🖨️ Stampa</button></div></div>', esc_html( 'gls' === $cor ? 'GLS' : 'SDA' ), esc_html( $neg ), esc_html( $ind ), esc_html( $cod ), esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $righe ), $colli, $kg ? ' · ' . esc_html( number_format_i18n( $kg, 1 ) ) . ' kg' : '' );
+		echo '<table><thead><tr><th>#</th><th>Spedizione</th><th>Rif. ordine</th><th>Destinatario</th><th>Località</th><th class="n">Colli</th>' . ( 'gls' === $cor ? '<th class="n">Peso kg</th>' : '' ) . '</tr></thead><tbody>';
+		foreach ( $righe as $i => $r ) {
+			printf( '<tr><td>%d</td><td><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="n">%d</td>%s</tr>', $i + 1, esc_html( $r[0] ), esc_html( $r[1] ), esc_html( $r[2] ), esc_html( $r[3] ), $r[4], 'gls' === $cor ? '<td class="n">' . esc_html( number_format_i18n( (float) $r[5], 1 ) ) . '</td>' : '' );
+		}
+		if ( ! $righe ) {
+			echo '<tr><td colspan="7">Nessuna spedizione affidata in questo giorno.</td></tr>';
+		}
+		printf( '<tr><th colspan="5" style="text-align:right">Totale</th><th class="n">%d</th>%s</tr></tbody></table>', $colli, 'gls' === $cor ? '<th class="n">' . esc_html( number_format_i18n( $kg, 1 ) ) . '</th>' : '' );
+		echo '<p style="margin-top:14px">Il corriere dichiara di aver ritirato i colli sopra elencati, in numero di <strong>' . (int) $colli . '</strong>, integri.</p>';
+		echo '<div class="firme"><div>Data e ora del ritiro</div><div>Nome e firma del corriere</div><div>Firma del mittente</div></div></body></html>';
+		exit;
+	}
+
 	/** Pagina "Affidate": SDA con ritiro prenotato e GLS con giornata chiusa, fuori dalla pagina di lavoro. */
 	private static function affidate() {
 		echo '<p class="ssfa-sotto" style="font-size:14px">Spedizioni consegnate al corriere: SDA con il ritiro prenotato, GLS con la giornata chiusa. Lo stato della consegna si segue nella pagina Spedizioni.</p>';
 		$p = array_filter( self::pronte(), fn( $x ) => '' !== $x['ritiro'] );
 		printf( '<h2 style="margin-top:24px">🔵 SDA <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $p ) );
 		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
-		foreach ( $p as $x ) {
+		$per = array();
+		foreach ( $p as $id => $x ) {
+			$per[ self::giorno_ritiro( $x ) ][ $id ] = $x;
+		}
+		krsort( $per );
+		$non = wp_create_nonce( 'ssfa_etichette' );
+		foreach ( $per as $g => $gruppo ) {
+			printf( '<tr style="background:#eef6fc"><td colspan="6"><strong style="font-size:14px">📅 %s</strong> — %d spedizioni · %d colli <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $gruppo ), array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ), esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&giorno=' . $g . '&_wpnonce=' . $non ) ) );
+		foreach ( $gruppo as $x ) {
 			printf(
 				'<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a></td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
 				esc_html( $x['rif'] ),
@@ -371,6 +428,7 @@ class SSFA_Etichette {
 				esc_html( gmdate( 'd/m', strtotime( $x['data'] ) ) ),
 				esc_html( preg_match( '/^\d{4}-/', $x['ritiro'] ) ? gmdate( 'd/m', strtotime( $x['ritiro'] ) ) : $x['ritiro'] )
 			);
+		}
 		}
 		if ( ! $p ) {
 			echo '<tr><td colspan="6">Nessun ritiro SDA prenotato.</td></tr>';
