@@ -958,7 +958,9 @@ class SSFA_Spedizioni {
 		$h   .= '<div style="background:' . $col . ';color:#fff;padding:10px 12px;display:flex;align-items:center;gap:10px"><span style="font-weight:800;font-size:16px">' . ( $sda ? 'SDA' : 'GLS<span style="color:#ffd100">.</span>' ) . '</span><span style="font-size:14px">' . esc_html( $p['tracking'] ?: 'non ancora spedito' ) . '</span>' . ( $p['tracking'] ? ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $p['tracking'] ) . '" title="Copia">⧉</button>' : '' ) . '<button type="button" class="button button-small ssfa-trk-chiudi" style="margin-left:auto" title="Chiudi">✕</button></div>';
 		$h   .= '<div style="background:#eef2fb;padding:8px 12px"><strong>Stato:</strong> ' . self::pill( $p ) . ( ! empty( $p['evento'] ) ? '<div class="ssfa-sotto" style="margin:4px 0 0">' . esc_html( $p['quando'] . ' · ' . $p['evento'] ) . '</div>' : '' ) . '</div>';
 		$h   .= '<div style="padding:6px 12px">';
-		$h   .= $riga( 'Ordine', 'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a> (Amazon)' : '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">n. ' . esc_html( $p['ordine'] ) . '</a> (sito)' );
+		$cp   = fn( $t ) => ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $t ) . '" title="Copia ' . esc_attr( $t ) . '">⧉</button>';
+		$h   .= $riga( 'Ordine', 'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' <a class="button button-small" href="https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&amp;ss=' . rawurlencode( $p['ordine'] ) . '" target="_blank" rel="noopener" title="Messaggi con l\'acquirente su Seller Central">✉️</a> (Amazon)' : '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">n. ' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' (sito)' );
+		$h   .= $p['tracking'] ? $riga( 'LDV ' . ( $sda ? 'SDA' : 'GLS' ), '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">' . esc_html( $p['tracking'] ) . '</a>' . $cp( $p['tracking'] ) ) : '';
 		$h   .= $riga( 'Prodotti', esc_html( $p['prodotti'] ) );
 		$h   .= $riga( 'Data ordine', esc_html( self::data( $p['data'] ) ) ) . $riga( 'Spedito il', esc_html( self::data( $p['spedito'] ) ) ) . $riga( 'Consegna promessa', esc_html( self::data( $p['entro'] ) ) ) . ( 'consegnato' === ( $p['stato'] ?? '' ) ? $riga( 'Consegnato', esc_html( $pr['Consegnato il'] ?? self::data( $p['consegnato'] ?? '' ) ) ) : '' );
 		$h   .= $riga( 'Colli / peso', esc_html( trim( ( $pr['Colli'] ?? '' ) . ( isset( $pr['Peso (kg)'] ) ? ' / ' . $pr['Peso (kg)'] . ' kg' : '' ), ' /' ) ) );
@@ -1003,7 +1005,11 @@ jQuery(function ($) {
 		}).fail(function () { $('#ssfa-trk-det').html('<div class="ssfa-box">❌ errore di rete</div>'); });
 	});
 	$(document).on('click', '.ssfa-trk-chiudi', function () { $('#ssfa-trk-det').hide().empty(); $('#ssfa-trk-kpi').show(); $('.ssfa-trk-riga').css('background', ''); });
-	$(document).on('click', '.ssfa-trk-copia', function () { var t = $(this).data('t'); if (navigator.clipboard) { navigator.clipboard.writeText(t); } $(this).text('✅'); });
+	$(document).on('click', '.ssfa-trk-copia', function () {
+		var $b = $(this), t = String($b.data('t'));
+		if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(t); } else { var a = $('<textarea>').val(t).appendTo('body').select(); document.execCommand('copy'); a.remove(); }
+		$b.text('✅'); setTimeout(function () { $b.text('⧉'); }, 1500);
+	});
 	$('#ssfa-sped-aggiorna').on('click', function () {
 		var $b = $(this).prop('disabled', true), $st = $('#ssfa-sped-stato').text('Leggo gli ordini…');
 		(function giro(op) {
