@@ -1163,7 +1163,7 @@ jQuery(function ($) {
 		$out .= '<div class="ssfa-azioni">';
 		if ( $n['wa'] ) {
 			$out .= sprintf(
-				'<a class="button button-small ssfa-wa%1$s" href="https://wa.me/%2$s?text=%3$s" data-web="https://web.whatsapp.com/send?phone=%2$s&amp;text=%3$s" target="_blank" rel="noopener" title="%4$s">💬 %5$s</a>',
+				'<a class="button button-small ssfa-wa%1$s" href="https://wa.me/%2$s?text=%3$s" data-web="https://web.whatsapp.com/send?phone=%2$s&amp;text=%3$s" target="ssfa-whatsapp" rel="noopener" title="%4$s">💬 %5$s</a>',
 				$amz ? ' ssfa-wa-amz' : '',
 				esc_attr( $n['wa'] ),
 				rawurlencode( $amz ? self::testo_cliente( $p, true ) : $testo ),
@@ -1191,8 +1191,8 @@ jQuery(function ($) {
 			. 'function copia(t,$b){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){ok($b,"✅ Copiato");});}else{var a=$("<textarea>").val(t).appendTo("body").select();document.execCommand("copy");a.remove();ok($b,"✅ Copiato");}}'
 			. '$(document).on("click",".ssfa-cp",function(e){e.preventDefault();copia(String($(this).data("testo")),$(this));});'
 			. 'var tel=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);'
-			. '$(document).on("click",".ssfa-wa",function(e){if($(this).hasClass("ssfa-wa-amz")&&!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();return;}'
-			. 'if(!tel){e.preventDefault();window.open($(this).data("web"),"ssfa-whatsapp");}});'
+			. 'var ultimo=0;$(document).on("click",".ssfa-wa",function(e){e.preventDefault();e.stopImmediatePropagation();if(Date.now()-ultimo<1500){return;}ultimo=Date.now();if($(this).hasClass("ssfa-wa-amz")&&!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();return;}'
+			. 'window.open(tel?$(this).attr("href"):$(this).data("web"),"ssfa-whatsapp");});'
 			. '$(document).on("click",".ssfa-condividi",function(e){e.preventDefault();var $b=$(this),t=String($b.data("testo"));if(navigator.share){navigator.share({title:String($b.data("titolo")),text:t}).catch(function(){});}else{copia(t,$b);}});'
 			. '});</script>';
 	}
