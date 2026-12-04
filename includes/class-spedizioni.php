@@ -1354,7 +1354,7 @@ jQuery(function ($) {
 		return '' === $n ? null : array( 'nome' => strtoupper( $n ), 'info' => $s );
 	}
 
-	/** Chiede al server di posta GLS quale degli indirizzi esiste (RCPT, senza inviare nulla). null = server non raggiungibile. */
+	/** Chiede al server di posta GLS quali indirizzi esistono (RCPT, senza inviare nulla). null = server non raggiungibile. */
 	private static function smtp_esiste( $indirizzi ) {
 		$s = @fsockopen( 'mx01.gls-italy.com', 25, $en, $es, 10 ); // phpcs:ignore
 		if ( ! $s ) {
@@ -1378,11 +1378,10 @@ jQuery(function ($) {
 		$leggi();
 		$cmd( 'EHLO ' . wp_parse_url( home_url(), PHP_URL_HOST ) );
 		$cmd( 'MAIL FROM:<>' );
-		$trovato = '';
+		$trovato = array();
 		foreach ( $indirizzi as $x ) {
 			if ( 0 === strpos( $cmd( 'RCPT TO:<' . $x . '>' ), '250' ) ) {
-				$trovato = $x;
-				break;
+				$trovato[] = $x;
 			}
 		}
 		$cmd( 'QUIT' );
@@ -1390,20 +1389,29 @@ jQuery(function ($) {
 		return $trovato;
 	}
 
-	/** Email della sede: dalla rubrica, oppure nomesede@gls-italy.com verificata sul server GLS (una volta ogni 60 giorni). */
+	/**
+	 * Email della sede: dalla rubrica, oppure verificate sul server GLS (una volta ogni 60 giorni):
+	 * nomesede.customercare@gls-italy.com (assistenza consegne) e nomesede@gls-italy.com. Più indirizzi separati da virgola.
+	 */
 	public static function email_sede( $nome ) {
 		$r = (array) get_option( self::SEDI, array() );
 		$x = $r[ $nome ] ?? null;
-		if ( $x && ( ! empty( $x['man'] ) || ( $x['quando'] ?? '' ) > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) ) {
+		if ( $x && ( ! empty( $x['man'] ) || ( 2 === ( $x['v'] ?? 0 ) && ( $x['quando'] ?? '' ) > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) ) ) {
 			return (string) $x['email'];
 		}
 		$b    = strtolower( remove_accents( $nome ) );
 		$cand = array_unique( array_filter( array( preg_replace( '/[^a-z]/', '', $b ), trim( preg_replace( '/[^a-z]+/', '.', $b ), '.' ), trim( preg_replace( '/[^a-z]+/', '-', $b ), '-' ) ) ) );
-		$ok   = self::smtp_esiste( array_map( fn( $c ) => $c . '@gls-italy.com', $cand ) );
+		$prova = array();
+		foreach ( $cand as $c ) {
+			$prova[] = $c . '.customercare@gls-italy.com';
+			$prova[] = $c . '@gls-italy.com';
+		}
+		$ok = self::smtp_esiste( $prova );
 		if ( null === $ok ) {
 			return (string) ( $x['email'] ?? '' ); // server non raggiungibile: riprova la prossima volta
 		}
-		$r[ $nome ] = array( 'email' => $ok, 'quando' => gmdate( 'Y-m-d' ), 'man' => 0 );
+		$ok         = implode( ', ', $ok );
+		$r[ $nome ] = array( 'email' => $ok, 'quando' => gmdate( 'Y-m-d' ), 'man' => 0, 'v' => 2 );
 		update_option( self::SEDI, $r, false );
 		return $ok;
 	}
@@ -1415,8 +1423,9 @@ jQuery(function ($) {
 		if ( '' === $nome ) {
 			return;
 		}
-		if ( is_email( $email ) ) {
-			$r[ $nome ] = array( 'email' => sanitize_email( $email ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 1 );
+		$lista = array_values( array_filter( array_map( 'sanitize_email', explode( ',', (string) $email ) ), 'is_email' ) );
+		if ( $lista ) {
+			$r[ $nome ] = array( 'email' => implode( ', ', $lista ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 1 );
 		} else {
 			unset( $r[ $nome ] );
 		}
@@ -1488,7 +1497,7 @@ jQuery(function ($) {
 			foreach ( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . $mio ) ) ) as $cc ) {
 				$head[] = 'Cc: ' . $cc;
 			}
-			if ( wp_mail( $x['email'], $x['oggetto'], $x['html'], $head ) ) {
+			if ( wp_mail( array_map( 'trim', explode( ',', $x['email'] ) ), $x['oggetto'], $x['html'], $head ) ) {
 				$ok[] = $sede;
 				foreach ( $x['pacchi'] as $p ) {
 					$fatti[ $p['tracking'] ] = gmdate( 'Y-m-d' );
