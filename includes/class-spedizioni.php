@@ -1235,6 +1235,9 @@ jQuery(function ($) {
 			if ( 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri ) {
 				$stato = 'non affidato';
 			}
+			if ( 'giacenza' === $stato && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
+				continue; // giacenza già svincolata: niente da chiedere a GLS
+			}
 			if ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'non affidato' ), true ) ) {
 				$out[] = array( 'tipo' => $stato ) + $p;
 			}
@@ -1329,7 +1332,8 @@ jQuery(function ($) {
 				} elseif ( ! in_array( $a['stato'] ?? '', array( 'consegnato', 'non tracciabile' ), true ) ) {
 					$h = self::ore_lavorative( $partito, $ora );
 					if ( $h > 72 ) {
-						$out['aperti'][] = $riga + array( 'ore' => $h, 'stato' => $a['stato'] ?? '' );
+						$sv              = 'giacenza' === ( $a['stato'] ?? '' ) && class_exists( 'SSFA_Gls' ) ? SSFA_Gls::svincolato( $riga['tracking'] ) : null;
+						$out['aperti'][] = $riga + array( 'ore' => $h, 'stato' => $sv ? 'giacenza svincolata il ' . gmdate( 'd/m', strtotime( $sv['data'] ) ) . ', in riconsegna' : ( $a['stato'] ?? '' ) );
 					}
 				}
 			}
