@@ -882,13 +882,14 @@ class SSFA_Spedizioni {
 		uasort( $lista, fn( $a, $b ) => strcmp( (string) ( $a['spedito'] ?? $a['data'] ), (string) ( $b['spedito'] ?? $b['data'] ) ) );
 		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
 		printf( '<div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0"><strong>%s (%d)</strong><button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
+		echo '<style>.ssfa-info{position:relative;max-width:190px}.ssfa-info .b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-size:12px;color:#50575e}.ssfa-info .pop{display:none;position:absolute;z-index:30;left:0;top:100%;width:320px;background:#fff;border:1px solid #c3c4c7;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;font-size:12px;line-height:1.45;white-space:normal}.ssfa-info:hover .pop{display:block}.ssfa-trk-riga td{vertical-align:middle}</style>';
 		echo '<table class="widefat striped ssfa-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th>Spedito</th><th class="num">giorni</th><th>Destinazione</th><th>Info</th><th>Stato</th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
 		foreach ( $lista as $kp => $p ) {
 			$c   = $corr( $p );
 			$gg  = $p['spedito'] ? (int) floor( ( strtotime( 'consegnato' === ( $p['stato'] ?? '' ) && ! empty( $p['consegnato'] ) ? $p['consegnato'] : $oggi ) - strtotime( $p['spedito'] ) ) / DAY_IN_SECONDS ) : null;
 			$rit = $p['entro'] && ( ! empty( $p['consegnato'] ) ? $p['consegnato'] > $p['entro'] : $p['entro'] < $oggi );
 			printf(
-				'<tr class="ssfa-trk-riga" data-k="' . esc_attr( $kp ) . '" style="cursor:pointer"><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td><small>%s</small></td><td>%s</td>%s</tr>',
+				'<tr class="ssfa-trk-riga" data-k="' . esc_attr( $kp ) . '" style="cursor:pointer"><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td class="ssfa-info">%s</td><td>%s</td>%s</tr>',
 				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' : '—', // phpcs:ignore
 				'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' : esc_html( 'n. ' . $p['ordine'] ), // phpcs:ignore
 				esc_html( $p['prodotti'] ),
@@ -896,7 +897,7 @@ class SSFA_Spedizioni {
 				$rit ? 'color:#d63638;font-weight:600' : '',
 				null === $gg ? '' : (int) $gg,
 				esc_html( $p['citta'] ?? '' ),
-				( ! empty( $p['point'] ) ? '📍 ' . esc_html( $p['point'] ) . '<br>' : '' ) . esc_html( empty( $p['evento'] ) ? '' : $p['quando'] . ' · ' . $p['evento'] ), // phpcs:ignore
+				self::info_breve( $p ), // phpcs:ignore
 				self::pill( $p ), // phpcs:ignore
 				$azioni ? '<td>' . self::bottone_cliente( $p ) . '</td>' : '' // phpcs:ignore
 			);
@@ -987,6 +988,17 @@ class SSFA_Spedizioni {
 		}
 		$h .= '</div></div>';
 		wp_send_json_success( $h );
+	}
+
+	/** Info della riga in una sola riga corta; il testo completo compare al passaggio del mouse. */
+	private static function info_breve( $p ) {
+		$ev   = html_entity_decode( (string) ( $p['evento'] ?? '' ), ENT_QUOTES, 'UTF-8' );
+		$tutt = trim( ( ! empty( $p['point'] ) ? '📍 ' . $p['point'] . "\n" : '' ) . ( '' !== $ev ? $p['quando'] . ' · ' . $ev : '' ) );
+		if ( '' === $tutt ) {
+			return '';
+		}
+		$breve = ! empty( $p['point'] ) ? '📍 GLS Point · ' . $ev : $ev;
+		return '<span class="b">ℹ️ ' . esc_html( $breve ) . '</span><div class="pop">' . nl2br( esc_html( $tutt ) ) . '</div>';
 	}
 
 	/** "Aggiorna ora" nella scheda Tracking (la pagina Etichette non carica admin.js). */
