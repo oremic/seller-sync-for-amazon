@@ -1401,37 +1401,50 @@ class SSFA_Gls {
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
+	var base = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=gls' ) ); ?>, oggi = <?php echo wp_json_encode( current_time( 'Y-m-d' ) ); ?>;
+	var dist = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=gls&_wpnonce=' . $non ) ); ?>, aff = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=affidate' ) ); ?>;
 	var nomi = { pdf: '🖨️ PDF unico', zpl: 'ZPL', stampate: '✔️ Segna come stampate', elimina: '↩️ Annulla etichetta', chiudi: '📤 Chiudi giornata', dastampare: '↺ Rimetti da stampare' };
 	function scelte(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
 	function agg() {
 		$('.ssfa-gls-b').each(function () {
 			var $b = $(this), n = scelte($b.closest('.ssfa-barra').data('tab')).length, op = $b.data('op');
-			var nome = (op === 'pdf' && $b.closest('.ssfa-barra').data('tab') === '#ssfa-gls-tab2') ? '🖨️ Ristampa PDF' : nomi[op];
+			var nome = $b.hasClass('ssfa-grande') ? (op === 'pdf' ? '🖨️ Stampa etichette' : '📤 Trasmetti a GLS') : ((op === 'pdf' && $b.closest('.ssfa-barra').data('tab') === '#ssfa-gls-tab2') ? '🖨️ Ristampa PDF' : nomi[op]);
 			$b.prop('disabled', !n).text(nome + ' (' + n + ')');
 		});
 	}
 	$(document).on('change', '.ssfa-gls-t input', function () { if ($(this).hasClass('ssfa-gls-tutti')) { $(this).closest('table').find('tbody input').prop('checked', this.checked); } agg(); });
 	agg();
-	function chiama(d, $b) {
+	// dopo(r): cosa fare se va a buon fine (es. passare al passo successivo); altrimenti si ricarica la pagina.
+	function chiama(d, $b, dopo, male) {
 		var $es = $('.ssfa-gls-esito'); $b.prop('disabled', true); $es.text('Attendere…');
 		$('html,body').animate({ scrollTop: $es.offset().top - 120 }, 200);
 		$.ajax({ url: ajaxurl, method: 'POST', timeout: 300000, data: $.extend({ action: 'ssfa_gls_ws', _ajax_nonce: nonce }, d) }).done(function (r) {
 			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+			if (r && r.success && dopo) { setTimeout(function () { dopo(r); }, 1500); return; }
+			if (!(r && r.success) && male) { male(); }
 			setTimeout(function () { location.reload(); }, r && r.success ? 2500 : 6000);
-		}).fail(function () { $es.text('❌ errore di rete: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
+		}).fail(function () { if (male) { male(); } $es.text('❌ errore di rete: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
 	}
 	$('.ssfa-gls-b').on('click', function () {
 		var $b = $(this), $br = $b.closest('.ssfa-barra'), t = scelte($br.data('tab')), op = $b.data('op');
 		if (!t.length) { return; }
 		if (op === 'pdf') {
-			var mm = String($br.find('.ssfa-gls-mm').val()).toLowerCase().replace(/[^0-9x]/g, '');
-			window.open(file + '&formato=unico&mm=' + mm + ($br.find('.ssfa-gls-foglio').is(':checked') ? '&foglio=1' : '') + '&trk=' + t.join(','), '_blank');
-			if ($br.data('tab') === '#ssfa-gls-tab') { setTimeout(function () { location.reload(); }, 4000); }
+			var mm = String($('.ssfa-gls-mm').first().val() || '').toLowerCase().replace(/[^0-9x]/g, '');
+			window.open(file + '&formato=unico&mm=' + mm + ($('.ssfa-gls-foglio').first().is(':checked') ? '&foglio=1' : '') + '&trk=' + t.join(','), '_blank');
+			// Dopo la stampa si passa da soli al passo 3 – Trasmetti.
+			if ($br.data('tab') === '#ssfa-gls-tab' && !/filtro=stampate/.test(location.search)) { setTimeout(function () { location.href = base + '&passo=3'; }, 3000); }
 			return;
 		}
 		if (op === 'zpl') { window.open(file + '&formato=zpl&trk=' + t.join(','), '_blank'); setTimeout(function () { location.reload(); }, 4000); return; }
 		if (op === 'chiudi' && !confirm('Chiudere la giornata e affidare a GLS ' + t.length + ' spedizioni? Dopo la chiusura partono con il ritiro e gli ordini Amazon vengono confermati come spediti, con il tracking GLS (Amazon avvisa il cliente).')) { return; }
 		if (op === 'elimina' && !confirm('Annullare ' + t.length + ' etichette GLS (' + t.join(', ') + ')? Vengono cancellate su GLS e le spedizioni tornano al passo 1 – Crea (anche per farle con SDA). Se avevi già chiuso la giornata, avvisa anche la sede GLS.')) { return; }
+		if (op === 'chiudi') {
+			// La finestra della distinta si apre subito (al clic), così il browser non la blocca; poi si riempie.
+			var w = window.open('', 'ssfa-distinta');
+			if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Trasmetto a GLS e preparo la distinta…</p>'); }
+			chiama({ op: op, trk: t }, $b, function () { if (w) { w.location = dist + '&giorno=' + oggi; } location.href = aff + '&aperto=gls-' + oggi; }, function () { if (w) { w.close(); } });
+			return;
+		}
 		chiama({ op: op, trk: t }, $b);
 	});
 	$('.ssfa-gls-rifai').on('click', function () {
@@ -1457,7 +1470,7 @@ jQuery(function ($) {
 		if (!ids.length) { return; }
 		var no = $('#ssfa-et-att tbody input:checked').filter(function () { return $(this).closest('tr').data('nogls'); }).length;
 		if (!confirm('Creare ' + (ids.length - no) + ' etichette GLS?' + (no ? ' ' + no + ' sono isole: restano per SDA.' : '') + ' Le spedizioni senza peso useranno ' + $('#ssfa-et-peso').val() + ' kg per collo.')) { return; }
-		chiama({ op: 'genera', ids: ids, peso: $('#ssfa-et-peso').val() }, $(this));
+		chiama({ op: 'genera', ids: ids, peso: $('#ssfa-et-peso').val() }, $(this), function () { location.href = base + '&passo=2'; });
 	});
 });
 </script>

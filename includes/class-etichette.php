@@ -438,7 +438,7 @@ class SSFA_Etichette {
 			SSFA_Gls::affidate();
 		}
 		// Giorni chiusi di default: clic sulla riga del giorno per aprirlo (il pulsante della distinta non chiude).
-		echo '<script>jQuery(function($){$(document).on("click","tr.ssfa-giorno",function(e){if($(e.target).closest("a,button,input").length)return;var g=$(this).data("g"),$r=$("tr.ssfa-gr").filter(function(){return $(this).data("g")===g;}),ap=!$r.first().is(":visible");$r.toggle(ap);$(this).find(".ssfa-fr").text(ap?"▾":"▸");});});</script>';
+		echo '<script>jQuery(function($){$(document).on("click","tr.ssfa-giorno",function(e){if($(e.target).closest("a,button,input").length)return;var g=$(this).data("g"),$r=$("tr.ssfa-gr").filter(function(){return $(this).data("g")===g;}),ap=!$r.first().is(":visible");$r.toggle(ap);$(this).find(".ssfa-fr").text(ap?"▾":"▸");});var a=new URLSearchParams(location.search).get("aperto");if(a){var $h=$("tr.ssfa-giorno").filter(function(){return $(this).data("g")===a;});$h.trigger("click");if($h.length){$("html,body").animate({scrollTop:$h.offset().top-80},200);}}});</script>';
 	}
 
 	/** Telefono e nome del destinatario di una lettera di vettura generata da qui (per avvisare il cliente). */
@@ -1162,6 +1162,8 @@ class SSFA_Etichette {
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $nonce ); ?>, file = <?php echo wp_json_encode( $file ); ?>;
+	var sda = <?php echo wp_json_encode( self::url( array( 'vista' => 'sda' ) ) ); ?>, aff = <?php echo wp_json_encode( self::url( array( 'vista' => 'affidate' ) ) ); ?>, oggi = <?php echo wp_json_encode( current_time( 'Y-m-d' ) ); ?>;
+	var dist = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&_wpnonce=' . $nonce ) ); ?>;
 	function scelti(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
 	function aggiorna() {
 		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length, m = scelti('#ssfa-et-stampate').length;
@@ -1178,23 +1180,25 @@ jQuery(function ($) {
 		aggiorna();
 	});
 	aggiorna();
-	function chiama(dati, $es, $b) {
+	function chiama(dati, $es, $b, dopo, male) {
 		$b.prop('disabled', true); $es.text('Attendere…');
 		$.ajax({ url: ajaxurl, method: 'POST', timeout: 200000, data: $.extend({ action: 'ssfa_etichette', _ajax_nonce: nonce }, dati) }).done(function (r) {
 			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+			if (r && r.success && dopo) { setTimeout(function () { dopo(r); }, 1500); return; }
+			if (!(r && r.success) && male) { male(); }
 			if (r && r.success && dati.op !== 'scarica') { setTimeout(function () { location.reload(); }, 1800); } else { $b.prop('disabled', false); }
-		}).fail(function () { $es.text('❌ errore di rete o tempo scaduto: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
+		}).fail(function () { if (male) { male(); } $es.text('❌ errore di rete o tempo scaduto: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
 	}
 	$('#ssfa-et-genera').on('click', function () {
 		var ids = scelti('#ssfa-et-att');
 		if (!confirm('Generare le lettere di vettura SDA di ' + ids.length + ' spedizioni? Dopo si annullano solo dal portale.')) { return; }
-		chiama({ op: 'genera', ids: ids }, $('.ssfa-et-esito'), $(this));
+		chiama({ op: 'genera', ids: ids }, $('.ssfa-et-esito'), $(this), function () { location.href = sda + '&passo=2'; });
 	});
 	$('#ssfa-et-cestina').on('click', function () { chiama({ op: $('#ssfa-et-att').data('cestino') ? 'ripristina' : 'cestino', ids: scelti('#ssfa-et-att') }, $('.ssfa-et-esito'), $(this)); });
 	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this)); });
 	$('#ssfa-et-stampa').on('click', function () {
 		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-pronte').join(','), '_blank');
-		setTimeout(function () { location.reload(); }, 4000);
+		setTimeout(function () { location.href = sda + '&passo=3'; }, 3000);
 	});
 	$('#ssfa-et-ristampa').on('click', function () {
 		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-stampate').join(','), '_blank');
@@ -1209,7 +1213,9 @@ jQuery(function ($) {
 	$('#ssfa-et-ritiro').on('click', function () {
 		var ids = scelti('#ssfa-et-stampate'), d = $('#ssfa-et-data').val();
 		if (!confirm('Prenotare il ritiro SDA di ' + ids.length + ' spedizioni ' + (d ? 'per il ' + d : 'alla prima data utile') + '?')) { return; }
-		chiama({ op: 'ritiro', ids: ids, data: d, note: $('#ssfa-et-note').val() }, $('.ssfa-et-esito2'), $(this));
+		var g = d || oggi, w = window.open('', 'ssfa-distinta');
+		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Prenoto il ritiro e preparo la distinta…</p>'); }
+		chiama({ op: 'ritiro', ids: ids, data: d, note: $('#ssfa-et-note').val() }, $('.ssfa-et-esito2'), $(this), function () { if (w) { w.location = dist + '&giorno=' + g; } location.href = aff + '&aperto=sda-' + g; }, function () { if (w) { w.close(); } });
 	});
 });
 </script>
