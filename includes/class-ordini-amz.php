@@ -21,6 +21,7 @@ class SSFA_Ordini_Amz {
 		// Un rimborso totale di un ordine Amazon non lo sposta tra i "Rimborsati" del sito.
 		add_filter( 'woocommerce_order_fully_refunded_status', array( __CLASS__, 'rimborsato' ), 10, 2 );
 		add_action( 'wp_dashboard_setup', array( __CLASS__, 'widget_oggi' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'oggi_in_ordini' ) );
 		// La scheda "Ordini di oggi" resta sempre visibile (non si nasconde dalle Impostazioni schermata).
 		add_filter( 'get_user_option_metaboxhidden_dashboard', fn( $h ) => is_array( $h ) ? array_values( array_diff( $h, array( 'ssfa_oggi' ) ) ) : $h );
 	}
@@ -36,6 +37,17 @@ class SSFA_Ordini_Amz {
 		if ( isset( $n['ssfa_oggi'] ) ) {
 			$wp_meta_boxes['dashboard']['normal']['core'] = array( 'ssfa_oggi' => $n['ssfa_oggi'] ) + $n; // phpcs:ignore
 		}
+	}
+
+	/** La stessa riga, piccola, in cima all'elenco ordini di WooCommerce. */
+	public static function oggi_in_ordini() {
+		$s = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $s || ! in_array( $s->id, array( 'edit-shop_order', 'woocommerce_page_wc-orders' ), true ) || ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		echo '<div style="margin:12px 0 4px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi</span>';
+		self::mostra_oggi();
+		echo '</div>';
 	}
 
 	public static function mostra_oggi() {
@@ -368,6 +380,9 @@ class SSFA_Ordini_Amz {
 		$eur  = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
 
 		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">Ordini Amazon</h1><p class="ssfa-sotto">Separati dagli ordini del sito, ma conteggiati in WooCommerce → Analisi. Incasso e commissioni sono quelli veri delle finanze Amazon.</p>';
+		echo '<div style="margin:0 0 10px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi</span>';
+		self::mostra_oggi();
+		echo '</div>';
 		echo self::stile(); // phpcs:ignore
 		$nomi = array(
 			''        => 'Tutti',
