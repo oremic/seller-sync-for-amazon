@@ -629,6 +629,19 @@ class SSFA_Etichette {
 		return $c;
 	}
 
+	/** Supplemento fisso della fascia (es. SCS di SDA) per un collo di quel peso. */
+	public static function extra_fascia( $corriere, $peso ) {
+		$f = (array) ( self::corrieri()[ $corriere ]['fasce'] ?? array() );
+		usort( $f, fn( $a, $b ) => $a[0] <=> $b[0] );
+		foreach ( $f as $x ) {
+			if ( (float) $peso <= (float) $x[0] + 0.0001 ) {
+				return (float) ( $x[2] ?? 0 );
+			}
+		}
+		$u = end( $f );
+		return $u ? (float) ( $u[2] ?? 0 ) + (float) ( self::corrieri()[ $corriere ]['oltre_extra'] ?? 0 ) * ceil( (float) $peso - (float) $u[0] ) : 0;
+	}
+
 	/** Nolo di un collo secondo le fasce di peso; null se il corriere non ha tariffa. */
 	public static function nolo( $corriere, $peso ) {
 		$t = self::corrieri()[ $corriere ] ?? array();
@@ -664,6 +677,7 @@ class SSFA_Etichette {
 			}
 			$tot += 'perc' === ( $s['tipo'] ?? 'eur' ) ? $noli * (float) $s['valore'] / 100 : (float) $s['valore'];
 		}
+		$tot += self::extra_fascia( $corriere, $peso_collo ) * max( 1, (int) $colli );
 		return round( $tot, 2 );
 	}
 
@@ -681,7 +695,7 @@ class SSFA_Etichette {
 			$f = array();
 			foreach ( (array) ( $in['fino'] ?? array() ) as $i => $kg ) {
 				if ( '' !== trim( (string) $kg ) && '' !== trim( (string) ( $in['prezzo'][ $i ] ?? '' ) ) ) {
-					$f[] = array( $num( $kg ), $num( $in['prezzo'][ $i ] ) );
+					$f[] = array( $num( $kg ), $num( $in['prezzo'][ $i ] ), $num( $in['extra'][ $i ] ?? 0 ) );
 				}
 			}
 			usort( $f, fn( $a, $b ) => $a[0] <=> $b[0] );
@@ -698,7 +712,7 @@ class SSFA_Etichette {
 					);
 				}
 			}
-			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'supp' => $s );
+			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
 		}
 		update_option( self::CORRIERI, $c, false );
 		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'salvato' => 1 ) ) );
@@ -713,18 +727,18 @@ class SSFA_Etichette {
 		if ( ! empty( $_GET['salvato'] ) ) { // phpcs:ignore
 			echo '<div class="notice notice-success inline"><p>Tariffe salvate.</p></div>';
 		}
-		echo '<p class="ssfa-sotto">Le tue tariffe di contratto: servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong> GLS. Restano nel database del sito. Le fasce valgono per collo (fino a … kg); oltre l\'ultima fascia si aggiunge il prezzo per ogni kg in più. I supplementi in % si calcolano sui noli (es. carburante); quelli “a mano” sono solo un promemoria e non entrano nella stima.</p>';
+		echo '<p class="ssfa-sotto">Le tue tariffe di contratto: servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong> GLS. Restano nel database del sito. Le fasce valgono per collo (fino a … kg); oltre l\'ultima fascia si aggiunge il prezzo per ogni kg in più. Il “suppl. fascia” è un importo fisso per collo che cambia con il peso (es. SCS di SDA). I supplementi in % si calcolano sui noli (es. carburante); quelli “a mano” sono solo un promemoria e non entrano nella stima.</p>';
 		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_corrieri">%s<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px">', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_corrieri', '_wpnonce', true, false ) ); // phpcs:ignore
 		foreach ( array( 'gls' => array( '🟡 GLS', '#061ab1' ), 'sda' => array( '🔵 SDA', '#0b5fa5' ) ) as $k => $info ) {
 			$t     = $c[ $k ];
-			$fasce = array_pad( (array) $t['fasce'], max( 6, count( (array) $t['fasce'] ) + 2 ), array( '', '' ) );
+			$fasce = array_pad( (array) $t['fasce'], max( 6, count( (array) $t['fasce'] ) + 2 ), array( '', '', '' ) );
 			$supp  = array_pad( (array) $t['supp'], max( 6, count( (array) $t['supp'] ) + 2 ), array( 'nome' => '', 'valore' => '', 'tipo' => 'eur', 'quando' => 'sempre' ) );
 			$v     = fn( $x, $dec = 2 ) => '' === $x ? '' : number_format( (float) $x, $dec, ',', '' );
-			printf( '<div class="ssfa-box" style="border-top:4px solid %s"><h3 style="margin:0 0 10px">%s</h3><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
+			printf( '<div class="ssfa-box" style="border-top:4px solid %s"><h3 style="margin:0 0 10px">%s</h3><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th><th>Suppl. fascia (€) <small>es. SCS</small></th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
 			foreach ( $fasce as $f ) {
-				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ) );
+				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
-			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%s][oltre_kg]" value="%s" style="width:80px"> € per ogni kg in più</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ) );
+			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%1$s][oltre_kg]" value="%2$s" style="width:80px"> € per ogni kg in più, supplemento <input name="c[%1$s][oltre_extra]" value="%3$s" style="width:70px"> € per kg</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ), esc_attr( $v( (float) ( $t['oltre_extra'] ?? 0 ) ) ) );
 			echo '<table class="widefat striped"><thead><tr><th>Supplemento</th><th>Importo</th><th>€ / %</th><th>Si applica</th></tr></thead><tbody>';
 			foreach ( $supp as $s ) {
 				$opt = '';
