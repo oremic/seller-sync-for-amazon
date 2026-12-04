@@ -1258,6 +1258,33 @@ class SSFA_Admin {
 			$r = SSFA_Spedizioni::invia_gls();
 			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success();
 		}
+		if ( 'invia_sedi' === ( $_REQUEST['op'] ?? '' ) ) {
+			@set_time_limit( 300 ); // phpcs:ignore
+			$r = SSFA_Spedizioni::invia_sedi();
+			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
+		}
+		if ( 'sede_salva' === ( $_REQUEST['op'] ?? '' ) ) {
+			SSFA_Spedizioni::salva_sede( sanitize_text_field( wp_unslash( $_REQUEST['sede'] ?? '' ) ), sanitize_text_field( wp_unslash( $_REQUEST['email'] ?? '' ) ) );
+			wp_safe_redirect( wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima_sedi' ), 'ssfa_ajax' ) );
+			exit;
+		}
+		if ( 'anteprima_sedi' === ( $_REQUEST['op'] ?? '' ) ) {
+			@set_time_limit( 300 ); // phpcs:ignore
+			$sedi = SSFA_Spedizioni::email_sedi( SSFA_Spedizioni::dati()['pacchi'] );
+			$s    = ssfa_settings();
+			header( 'Content-Type: text/html; charset=utf-8' );
+			echo '<!doctype html><meta charset="utf-8"><title>Anteprima mail alle sedi GLS</title><body style="margin:20px;background:#fff;font:13px sans-serif">'; // phpcs:ignore
+			if ( ! $sedi ) {
+				echo 'Nessuna giacenza o problema da segnalare alle sedi (quelli segnalati negli ultimi 2 giorni non si rimandano).';
+				exit;
+			}
+			echo '<h2 style="margin:0 0 6px">🏢 Mail alle sedi GLS di destinazione (' . count( $sedi ) . ')</h2><p style="color:#475467">Una mail per sede, Cc: ' . esc_html( $s['gls_email'] ) . ' e te. L\'email della sede è nomesede@gls-italy.com, verificata sul server di posta GLS; se manca o è sbagliata scrivila qui sotto.</p>';
+			foreach ( $sedi as $sede => $x ) {
+				$f = '<form method="post" action="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" style="display:inline-flex;gap:4px;margin-left:8px"><input type="hidden" name="action" value="ssfa_gls"><input type="hidden" name="op" value="sede_salva"><input type="hidden" name="_ajax_nonce" value="' . esc_attr( wp_create_nonce( 'ssfa_ajax' ) ) . '"><input type="hidden" name="sede" value="' . esc_attr( $sede ) . '"><input type="email" name="email" value="' . esc_attr( $x['email'] ) . '" placeholder="email della sede" style="width:240px"><button>Salva</button></form>';
+				echo '<div style="border:1px solid #dcdcde;border-left:4px solid ' . ( $x['email'] ? '#061ab1' : '#b42318' ) . ';padding:10px 12px;margin:14px 0"><p style="margin:0 0 4px"><b>' . esc_html( $sede ) . '</b> · A: ' . ( $x['email'] ? esc_html( $x['email'] ) : '<b style="color:#b42318">email non trovata: non verrà inviata</b>' ) . $f . '</p><p style="margin:0 0 8px;color:#475467">' . esc_html( $x['info'] ) . '<br>Oggetto: <b>' . esc_html( $x['oggetto'] ) . '</b></p><hr>' . $x['html'] . '</div>'; // phpcs:ignore
+			}
+			exit;
+		}
 		$m = SSFA_Spedizioni::email_gls( SSFA_Spedizioni::dati()['pacchi'] );
 		$s = ssfa_settings();
 		header( 'Content-Type: text/html; charset=utf-8' );

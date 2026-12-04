@@ -1298,13 +1298,211 @@ jQuery(function ($) {
 			wp_json_encode( "Inviare la segnalazione a GLS?\n" . $a ),
 			wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) )
 		);
+		$nsd   = count( array_filter( self::da_segnalare( $pacchi ), fn( $p ) => in_array( $p['tipo'], array( 'giacenza', 'problema' ), true ) ) );
+		$psd   = wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima_sedi' ), 'ssfa_ajax' );
+		$jsd   = sprintf(
+			"if(!confirm(%s))return false;var b=this;b.disabled=true;b.textContent='Invio…';jQuery.post(ajaxurl,{action:'ssfa_gls',op:'invia_sedi',_ajax_nonce:%s},function(r){b.textContent=r&&r.success?'✅ '+r.data:'❌ '+(r&&r.data?r.data:'Errore');}).fail(function(){b.textContent='❌ Errore di rete';});return false;",
+			wp_json_encode( "Inviare a ogni sede GLS di destinazione le sue giacenze e i suoi problemi?\nCc: " . $s['gls_email'] . "\n(guarda prima l'anteprima)" ),
+			wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) )
+		);
 		return sprintf(
 			'<a class="button" style="vertical-align:middle;margin-left:8px" href="%s" target="_blank">👁 Anteprima email GLS</a> <button type="button" class="button button-primary" style="vertical-align:middle" title="%s" onclick="%s">✉️ Invia a GLS (%d pacchi)</button>',
 			esc_url( $prev ),
 			esc_attr( $a ),
 			esc_attr( $js ),
 			$n
-		);
+		) . ( $nsd ? sprintf(
+			' <a class="button" style="vertical-align:middle" href="%s" target="_blank" title="Una mail per ogni sede GLS di destinazione">👁 Mail sedi</a> <button type="button" class="button" style="vertical-align:middle" onclick="%s" title="Giacenze e problemi alla sede di destinazione, con la tua sede in copia">🏢 Invia alle sedi (%d)</button>',
+			esc_url( $psd ),
+			esc_attr( $jsd ),
+			$nsd
+		) : '' );
+	}
+
+	/** Indirizzo completo del destinatario (dall'ordine, o dai dati GLS) con telefono, in HTML. */
+	private static function destinazione( $p ) {
+		$e    = fn( $t ) => esc_html( (string) $t );
+		$a    = ( (array) get_option( 'ssfa_so_tel', array() ) )[ $p['tracking'] ] ?? array();
+		$dest = $e( $p['citta'] ?? '' );
+		if ( $a ) {
+			$dest = '<b>' . $e( $a['nome'] ?? '' ) . '</b><br>' . $e( $a['ind'] ?? '' ) . '<br>' . $e( trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ) );
+		} else {
+			// Etichetta fatta fuori dal plugin (es. Sell&Send): indirizzo dai dati GLS della spedizione.
+			$g = self::eventi_gls( $p['tracking'] );
+			$g = is_wp_error( $g ) ? array() : (array) ( $g['prova'] ?? array() );
+			if ( ! empty( $g['Indirizzo'] ) ) {
+				$dest = '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $g['Indirizzo'] ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) );
+			}
+		}
+		$tel = $a['tel'] ?? ( $p['tel_cli'] ?? '' );
+		if ( '' !== (string) $tel ) {
+			$dest .= '<br>Tel. ' . $e( self::numero( $tel )['vis'] );
+		}
+		return $dest;
+	}
+
+	/* ---------- Mail alle sedi GLS di destinazione ---------- */
+
+	const SEDI        = 'ssfa_gls_sedi';         // nome sede => email, ok, quando, man
+	const SEDI_INVIATE = 'ssfa_gls_sedi_inviate'; // tracking => data dell'ultima segnalazione alla sede
+
+	/** Sede GLS di destinazione di una spedizione: array( nome, info ) o null. */
+	public static function sede_di( $trk ) {
+		$g = self::eventi_gls( $trk );
+		$s = is_wp_error( $g ) ? '' : (string) ( $g['prova']['Sede GLS'] ?? '' );
+		$n = trim( (string) strtok( $s, ',' ) );
+		return '' === $n ? null : array( 'nome' => strtoupper( $n ), 'info' => $s );
+	}
+
+	/** Chiede al server di posta GLS quale degli indirizzi esiste (RCPT, senza inviare nulla). null = server non raggiungibile. */
+	private static function smtp_esiste( $indirizzi ) {
+		$s = @fsockopen( 'mx01.gls-italy.com', 25, $en, $es, 10 ); // phpcs:ignore
+		if ( ! $s ) {
+			return null;
+		}
+		stream_set_timeout( $s, 15 );
+		$leggi = function () use ( $s ) {
+			$o = '';
+			while ( false !== ( $l = fgets( $s, 1024 ) ) ) { // phpcs:ignore
+				$o .= $l;
+				if ( isset( $l[3] ) && ' ' === $l[3] ) {
+					break;
+				}
+			}
+			return $o;
+		};
+		$cmd = function ( $c ) use ( $s, $leggi ) {
+			fwrite( $s, $c . "\r\n" ); // phpcs:ignore
+			return $leggi();
+		};
+		$leggi();
+		$cmd( 'EHLO ' . wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$cmd( 'MAIL FROM:<>' );
+		$trovato = '';
+		foreach ( $indirizzi as $x ) {
+			if ( 0 === strpos( $cmd( 'RCPT TO:<' . $x . '>' ), '250' ) ) {
+				$trovato = $x;
+				break;
+			}
+		}
+		$cmd( 'QUIT' );
+		fclose( $s ); // phpcs:ignore
+		return $trovato;
+	}
+
+	/** Email della sede: dalla rubrica, oppure nomesede@gls-italy.com verificata sul server GLS (una volta ogni 60 giorni). */
+	public static function email_sede( $nome ) {
+		$r = (array) get_option( self::SEDI, array() );
+		$x = $r[ $nome ] ?? null;
+		if ( $x && ( ! empty( $x['man'] ) || ( $x['quando'] ?? '' ) > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) ) {
+			return (string) $x['email'];
+		}
+		$b    = strtolower( remove_accents( $nome ) );
+		$cand = array_unique( array_filter( array( preg_replace( '/[^a-z]/', '', $b ), trim( preg_replace( '/[^a-z]+/', '.', $b ), '.' ), trim( preg_replace( '/[^a-z]+/', '-', $b ), '-' ) ) ) );
+		$ok   = self::smtp_esiste( array_map( fn( $c ) => $c . '@gls-italy.com', $cand ) );
+		if ( null === $ok ) {
+			return (string) ( $x['email'] ?? '' ); // server non raggiungibile: riprova la prossima volta
+		}
+		$r[ $nome ] = array( 'email' => $ok, 'quando' => gmdate( 'Y-m-d' ), 'man' => 0 );
+		update_option( self::SEDI, $r, false );
+		return $ok;
+	}
+
+	/** Email della sede scritta a mano (vuota = torna alla ricerca automatica). */
+	public static function salva_sede( $nome, $email ) {
+		$r    = (array) get_option( self::SEDI, array() );
+		$nome = strtoupper( trim( $nome ) );
+		if ( '' === $nome ) {
+			return;
+		}
+		if ( is_email( $email ) ) {
+			$r[ $nome ] = array( 'email' => sanitize_email( $email ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 1 );
+		} else {
+			unset( $r[ $nome ] );
+		}
+		update_option( self::SEDI, $r, false );
+	}
+
+	/**
+	 * Una mail per ogni sede di destinazione con le sue giacenze e i suoi problemi.
+	 * Salta i pacchi già segnalati alla sede negli ultimi 2 giorni.
+	 *
+	 * @return array nome sede => array( email, info, pacchi, oggetto, html )
+	 */
+	public static function email_sedi( $pacchi ) {
+		$s      = ssfa_settings();
+		$fatti  = (array) get_option( self::SEDI_INVIATE, array() );
+		$limite = gmdate( 'Y-m-d', time() - 2 * DAY_IN_SECONDS );
+		$sedi   = array();
+		foreach ( self::da_segnalare( $pacchi ) as $p ) {
+			if ( ! in_array( $p['tipo'], array( 'giacenza', 'problema' ), true ) || ( $fatti[ $p['tracking'] ] ?? '' ) > $limite ) {
+				continue;
+			}
+			$sd = self::sede_di( $p['tracking'] );
+			if ( $sd ) {
+				$sedi[ $sd['nome'] ]['info']     = $sd['info'];
+				$sedi[ $sd['nome'] ]['pacchi'][] = $p;
+			}
+		}
+		ksort( $sedi );
+		$e    = fn( $t ) => esc_html( (string) $t );
+		$nome = $s['gls_nome'] ? $s['gls_nome'] : get_bloginfo( 'name' );
+		$cod  = $s['gls_cliente'] ? 'codice cliente ' . $s['gls_cliente'] . ( $s['gls_sede'] ? ', sede ' . $s['gls_sede'] : '' ) : '';
+		$td   = 'padding:7px 9px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:13px;';
+		$th   = 'padding:7px 9px;border-bottom:2px solid #d0d5dd;text-align:left;font-size:12px;color:#475467;';
+		foreach ( $sedi as $sede => &$x ) {
+			$n   = count( $x['pacchi'] );
+			$h   = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:820px;">';
+			$h  .= '<p style="font-size:14px;margin:0 0 12px;">Buongiorno sede di ' . $e( ucwords( strtolower( $sede ) ) ) . ',<br>sono ' . $e( $nome ) . ( $cod ? ' (' . $e( $cod ) . ')' : '' ) . '. Vi segnalo ' . ( 1 === $n ? 'una spedizione in consegna nella vostra zona che risulta' : $n . ' spedizioni in consegna nella vostra zona che risultano' ) . ' in giacenza o con problemi di consegna. Qui sotto trovate l\'indirizzo completo dell\'ordine e il telefono del destinatario: vi chiedo di verificare e riprogrammare la consegna. La mia sede è in copia.</p>';
+			$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinatario</th><th style="' . $th . '">Situazione</th></tr>';
+			foreach ( $x['pacchi'] as $p ) {
+				$sit = trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ': ' . ( $p['evento'] ?? '' );
+				$h  .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . self::destinazione( $p ) . '</td><td style="' . $td . '">' . $e( $sit ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
+			}
+			$h          .= '</table><p style="margin:24px 0 0;font-size:14px;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
+			$x['email']   = self::email_sede( $sede );
+			$x['oggetto'] = 'Giacenze e problemi di consegna - sede ' . ucwords( strtolower( $sede ) ) . ' - ' . $n . ( 1 === $n ? ' spedizione' : ' spedizioni' ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . $nome;
+			$x['html']    = $h;
+		}
+		unset( $x );
+		return $sedi;
+	}
+
+	/** Invia le mail alle sedi che hanno un'email (Cc: la tua sede GLS e te). */
+	public static function invia_sedi() {
+		$s     = ssfa_settings();
+		$sedi  = self::email_sedi( self::dati()['pacchi'] );
+		$mio   = trim( explode( ',', ssfa_email_lista( $s['alert_email'] ) )[0] );
+		$fatti = (array) get_option( self::SEDI_INVIATE, array() );
+		$ok    = array();
+		$no    = array();
+		foreach ( $sedi as $sede => $x ) {
+			if ( ! $x['email'] ) {
+				$no[] = $sede;
+				continue;
+			}
+			$head = array( 'Content-Type: text/html; charset=UTF-8' );
+			if ( $mio ) {
+				$head[] = 'Reply-To: ' . ( $s['gls_nome'] ? $s['gls_nome'] . ' <' . $mio . '>' : $mio );
+			}
+			foreach ( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . $mio ) ) ) as $cc ) {
+				$head[] = 'Cc: ' . $cc;
+			}
+			if ( wp_mail( $x['email'], $x['oggetto'], $x['html'], $head ) ) {
+				$ok[] = $sede;
+				foreach ( $x['pacchi'] as $p ) {
+					$fatti[ $p['tracking'] ] = gmdate( 'Y-m-d' );
+				}
+			} else {
+				$no[] = $sede . ' (invio non riuscito)';
+			}
+		}
+		$fatti = array_filter( $fatti, fn( $d ) => $d > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) );
+		update_option( self::SEDI_INVIATE, $fatti, false );
+		if ( ! $ok && ! $no ) {
+			return new WP_Error( 'ssfa', 'Nessuna giacenza o problema da segnalare alle sedi (quelli segnalati negli ultimi 2 giorni non si rimandano).' );
+		}
+		return ( $ok ? 'Inviata a: ' . implode( ', ', $ok ) . '.' : '' ) . ( $no ? ' Senza email: ' . implode( ', ', $no ) . ' (aggiungila dall\'anteprima).' : '' );
 	}
 
 	/** Pacchi GLS da segnalare alla sede: stato => pacchi (giacenze, problemi, senza tracking, affidati ma mai partiti). */
@@ -1486,27 +1684,9 @@ jQuery(function ($) {
 			}
 			$h .= '<h3 style="margin:20px 0 2px;font-size:16px;color:' . $t[2] . ';">' . $e( $t[0] ) . ' (' . count( $gruppi[ $k ] ) . ')</h3><p style="margin:0 0 8px;font-size:13px;color:#475467;">' . $e( $t[1] ) . '</p>';
 			$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinazione</th><th style="' . $th . '">Situazione</th></tr>';
-			$arch = (array) get_option( 'ssfa_so_tel', array() );
 			foreach ( $gruppi[ $k ] as $p ) {
 				// Giacenze e problemi: indirizzo completo dell'ordine e telefono, per la riconsegna.
-				$dest = $e( $p['citta'] ?? '' );
-				if ( in_array( $k, array( 'giacenza', 'problema' ), true ) ) {
-					$a = $arch[ $p['tracking'] ] ?? array();
-					if ( $a ) {
-						$dest = '<b>' . $e( $a['nome'] ?? '' ) . '</b><br>' . $e( $a['ind'] ?? '' ) . '<br>' . $e( trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ) );
-					} else {
-						// Etichetta fatta fuori dal plugin (es. Sell&Send): indirizzo dai dati GLS della spedizione.
-						$g = self::eventi_gls( $p['tracking'] );
-						$g = is_wp_error( $g ) ? array() : (array) ( $g['prova'] ?? array() );
-						if ( ! empty( $g['Indirizzo'] ) ) {
-							$dest = '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $g['Indirizzo'] ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) );
-						}
-					}
-					$tel = $a['tel'] ?? ( $p['tel_cli'] ?? '' );
-					if ( '' !== (string) $tel ) {
-						$dest .= '<br>Tel. ' . $e( self::numero( $tel )['vis'] );
-					}
-				}
+				$dest = in_array( $k, array( 'giacenza', 'problema' ), true ) ? self::destinazione( $p ) : $e( $p['citta'] ?? '' );
 				$h .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . $dest . '</td><td style="' . $td . '">' . $e( $p['nota'] ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
 			}
 			$h .= '</table>';
