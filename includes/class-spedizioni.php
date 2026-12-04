@@ -1463,10 +1463,12 @@ jQuery(function ($) {
 			$n   = count( $x['pacchi'] );
 			$h   = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:820px;">';
 			$h  .= '<p style="font-size:14px;margin:0 0 12px;">Buongiorno sede di ' . $e( ucwords( strtolower( $sede ) ) ) . ',<br>sono ' . $e( $nome ) . ( $cod ? ' (' . $e( $cod ) . ')' : '' ) . '. Vi segnalo ' . ( 1 === $n ? 'una spedizione in consegna nella vostra zona che risulta' : $n . ' spedizioni in consegna nella vostra zona che risultano' ) . ' in giacenza o con problemi di consegna. Qui sotto trovate l\'indirizzo completo dell\'ordine e il telefono del destinatario: vi chiedo di verificare e riprogrammare la consegna. La mia sede è in copia.</p>';
-			$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinatario</th><th style="' . $th . '">Situazione</th></tr>';
+			$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinatario</th><th style="' . $th . '">Situazione</th><th style="' . $th . '">Cosa vi chiediamo</th></tr>';
 			foreach ( $x['pacchi'] as $p ) {
-				$sit = trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ': ' . ( $p['evento'] ?? '' );
-				$h  .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . self::destinazione( $p ) . '</td><td style="' . $td . '">' . $e( $sit ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
+				list( $mot, $istr ) = self::istruzioni_sede( $p );
+				$sit = trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ': ' . ( $p['evento'] ?? '' ) . ( '' !== $mot ? ' (' . $mot . ')' : '' );
+				$ist = implode( '<br>', array_map( fn( $r ) => 0 === strpos( $r, 'CORREZIONE' ) ? '<b style="color:#b42318">' . $e( $r ) . '</b>' : $e( $r ), $istr ) );
+				$h  .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . self::destinazione( $p ) . '</td><td style="' . $td . '">' . $e( $sit ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td><td style="' . $td . '">' . $ist . '</td></tr>';
 			}
 			$h          .= '</table><p style="margin:24px 0 0;font-size:14px;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
 			$x['email']   = self::email_sede( $sede );
@@ -1482,6 +1484,59 @@ jQuery(function ($) {
 		$s   = ssfa_settings();
 		$mio = trim( explode( ',', ssfa_email_lista( $s['alert_email'] ) )[0] );
 		return array_values( array_unique( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . ssfa_email_lista( $s['gls_email_cc'] ) . ',' . $mio ) ) ) ) );
+	}
+
+	const NOTE_SEDE = 'ssfa_gls_note_sede'; // tracking => nota scritta a mano per la sede
+
+	/** Nota scritta a mano per la sede (vuota = solo le istruzioni automatiche). */
+	public static function salva_nota_sede( $trk, $nota ) {
+		$n = (array) get_option( self::NOTE_SEDE, array() );
+		if ( '' === trim( $nota ) ) {
+			unset( $n[ $trk ] );
+		} else {
+			$n[ $trk ] = mb_substr( trim( $nota ), 0, 500 );
+		}
+		update_option( self::NOTE_SEDE, $n, false );
+	}
+
+	/**
+	 * Cosa chiedere alla sede per un pacco: correzione dell'indirizzo se l'etichetta è diversa dall'ordine,
+	 * riconsegna con telefono del destinatario, più la nota scritta a mano. Testo semplice, una riga per punto.
+	 *
+	 * @return array( motivo GLS, righe di istruzioni )
+	 */
+	public static function istruzioni_sede( $p ) {
+		$a   = ( (array) get_option( 'ssfa_so_tel', array() ) )[ $p['tracking'] ] ?? array();
+		$g   = self::eventi_gls( $p['tracking'] );
+		$g   = is_wp_error( $g ) ? array() : (array) $g;
+		$pr  = (array) ( $g['prova'] ?? array() );
+		$ult = (array) ( $g['ev'][0] ?? array() );
+		$mot = trim( (string) ( $ult[3] ?? '' ) ); // es. "Manca civico", "Non risp al tel"
+		$ev  = strtolower( ( $p['evento'] ?? '' ) . ' ' . $mot . ' ' . implode( ' ', array_map( fn( $x ) => (string) ( $x[2] ?? '' ) . ' ' . (string) ( $x[3] ?? '' ), array_slice( (array) ( $g['ev'] ?? array() ), 0, 4 ) ) ) );
+		$tel = self::numero( $a['tel'] ?? ( $p['tel_cli'] ?? '' ) )['vis'];
+		$out = array();
+		// Indirizzo dell'ordine contro quello letto da GLS: se il civico dell'ordine non c'è sull'etichetta, è la correzione.
+		if ( $a && ! empty( $pr['Indirizzo'] ) ) {
+			list( $via, $extra ) = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::dividi( $a['ind'] ?? '' ) : array( $a['ind'] ?? '', '' );
+			preg_match( '/(\d+\s*[a-z]?(?:\/\w+)?)\s*$/i', $via, $c );
+			$civ = $c[1] ?? '';
+			if ( ( '' !== $civ && false === strpos( preg_replace( '/\s+/', '', strtolower( $pr['Indirizzo'] ) ), strtolower( preg_replace( '/\s+/', '', $civ ) ) ) ) || false !== strpos( $ev, 'indirizzo errato' ) || false !== strpos( $ev, 'civico' ) ) {
+				$out[] = 'CORREZIONE INDIRIZZO: ' . $via . ( '' !== $extra ? ' – ' . $extra : '' ) . ', ' . trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ) . '. Sull\'etichetta risulta «' . $pr['Indirizzo'] . '»' . ( '' !== $civ ? ': manca il civico ' . $civ : '' ) . '.';
+			}
+		}
+		if ( false !== strpos( $ev, 'sconosciuto' ) ) {
+			$out[] = 'L\'indirizzo è quello indicato dal cliente nell\'ordine' . ( '' !== $tel ? ': vi prego di chiamare il destinatario al ' . $tel . ' per farvi indicare dove consegnare' : '' ) . '.';
+		}
+		if ( 'giacenza' === ( $p['tipo'] ?? $p['stato'] ?? '' ) || false !== strpos( $ev, 'assente' ) || false !== strpos( $ev, 'giacenza' ) ) {
+			$out[] = 'Istruzioni: riconsegnare allo stesso indirizzo' . ( '' !== $tel ? ', avvisando prima il destinatario al ' . $tel : '' ) . '.';
+		} elseif ( $out ) {
+			$out[] = 'Vi prego di riprogrammare la consegna' . ( '' !== $tel ? ' (destinatario: ' . $tel . ')' : '' ) . '.';
+		}
+		$man = ( (array) get_option( self::NOTE_SEDE, array() ) )[ $p['tracking'] ] ?? '';
+		if ( '' !== $man ) {
+			$out[] = 'Nota: ' . $man;
+		}
+		return array( $mot, array_values( array_unique( $out ) ) );
 	}
 
 	/** Invia le mail alle sedi che hanno un'email (Cc: la tua sede GLS e te). */

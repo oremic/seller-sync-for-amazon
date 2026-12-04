@@ -1268,6 +1268,11 @@ class SSFA_Admin {
 			wp_safe_redirect( wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima_sedi' ), 'ssfa_ajax' ) );
 			exit;
 		}
+		if ( 'nota_sede' === ( $_REQUEST['op'] ?? '' ) ) {
+			SSFA_Spedizioni::salva_nota_sede( sanitize_text_field( wp_unslash( $_REQUEST['trk'] ?? '' ) ), sanitize_textarea_field( wp_unslash( $_REQUEST['nota'] ?? '' ) ) );
+			wp_safe_redirect( wp_nonce_url( admin_url( 'admin-ajax.php?action=ssfa_gls&op=anteprima_sedi' ), 'ssfa_ajax' ) );
+			exit;
+		}
 		if ( 'anteprima_sedi' === ( $_REQUEST['op'] ?? '' ) ) {
 			@set_time_limit( 300 ); // phpcs:ignore
 			$sedi = SSFA_Spedizioni::email_sedi( SSFA_Spedizioni::dati()['pacchi'] );
@@ -1281,7 +1286,7 @@ class SSFA_Admin {
 			echo '<h2 style="margin:0 0 6px">🏢 Mail alle sedi GLS di destinazione (' . count( $sedi ) . ')</h2><p style="color:#475467">Una mail per sede, Cc: ' . esc_html( implode( ', ', SSFA_Spedizioni::cc_sedi() ) ) . '. L\'email della sede è nomesede@gls-italy.com, verificata sul server di posta GLS; se manca o è sbagliata scrivila qui sotto.</p>';
 			foreach ( $sedi as $sede => $x ) {
 				$f = '<form method="post" action="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" style="display:inline-flex;gap:4px;margin-left:8px"><input type="hidden" name="action" value="ssfa_gls"><input type="hidden" name="op" value="sede_salva"><input type="hidden" name="_ajax_nonce" value="' . esc_attr( wp_create_nonce( 'ssfa_ajax' ) ) . '"><input type="hidden" name="sede" value="' . esc_attr( $sede ) . '"><input type="text" name="email" value="' . esc_attr( $x['email'] ) . '" placeholder="email della sede (più indirizzi separati da virgola)" style="width:420px"><button>Salva</button></form>';
-				echo '<div style="border:1px solid #dcdcde;border-left:4px solid ' . ( $x['email'] ? '#061ab1' : '#b42318' ) . ';padding:10px 12px;margin:14px 0"><p style="margin:0 0 4px"><b>' . esc_html( $sede ) . '</b> · A: ' . ( $x['email'] ? esc_html( $x['email'] ) : '<b style="color:#b42318">email non trovata: non verrà inviata</b>' ) . $f . '</p><p style="margin:0 0 8px;color:#475467">' . esc_html( $x['info'] ) . '<br>Oggetto: <b>' . esc_html( $x['oggetto'] ) . '</b></p><hr>' . $x['html'] . '</div>'; // phpcs:ignore
+				echo '<div style="border:1px solid #dcdcde;border-left:4px solid ' . ( $x['email'] ? '#061ab1' : '#b42318' ) . ';padding:10px 12px;margin:14px 0"><p style="margin:0 0 4px"><b>' . esc_html( $sede ) . '</b> · A: ' . ( $x['email'] ? esc_html( $x['email'] ) : '<b style="color:#b42318">email non trovata: non verrà inviata</b>' ) . $f . '</p><p style="margin:0 0 8px;color:#475467">' . esc_html( $x['info'] ) . '<br>Oggetto: <b>' . esc_html( $x['oggetto'] ) . '</b></p>' . implode( '', array_map( fn( $p ) => '<form method="post" action="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" style="display:flex;gap:4px;align-items:center;margin:2px 0"><input type="hidden" name="action" value="ssfa_gls"><input type="hidden" name="op" value="nota_sede"><input type="hidden" name="_ajax_nonce" value="' . esc_attr( wp_create_nonce( 'ssfa_ajax' ) ) . '"><input type="hidden" name="trk" value="' . esc_attr( $p['tracking'] ) . '"><small style="width:110px">' . esc_html( $p['tracking'] ) . '</small><input type="text" name="nota" value="' . esc_attr( ( (array) get_option( SSFA_Spedizioni::NOTE_SEDE, array() ) )[ $p['tracking'] ] ?? '' ) . '" placeholder="nota per la sede (facoltativa)" style="width:520px"><button>Salva nota</button></form>', $x['pacchi'] ) ) . '<hr>' . $x['html'] . '</div>'; // phpcs:ignore
 			}
 			exit;
 		}
