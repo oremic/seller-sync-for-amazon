@@ -20,6 +20,7 @@ class SSFA_Etichette {
 		add_action( 'wp_ajax_ssfa_etichette', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
 		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
+		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
 	}
 
 	/* ---------- Conferme d'ordine A4 (stampante da ufficio) ---------- */
@@ -589,6 +590,163 @@ class SSFA_Etichette {
 		exit;
 	}
 
+	/* ---------- Tariffe dei corrieri (scheda ⚙️ Corrieri) ---------- */
+
+	const CORRIERI = 'ssfa_corrieri';
+
+	/** Quando si applica un supplemento. */
+	public static function quando() {
+		return array(
+			'sempre' => 'sempre',
+			'ztl'    => 'ZTL',
+			'dis'    => 'località disagiata',
+			'isola'  => 'isola minore',
+			'cod'    => 'contrassegno',
+			'mano'   => 'a mano (solo promemoria)',
+		);
+	}
+
+	/** Tariffe salvate nel database (mai nel codice): corriere => fasce, oltre_kg, supplementi. */
+	public static function corrieri() {
+		$c = (array) get_option( self::CORRIERI, array() );
+		if ( ! isset( $c['gls'] ) ) {
+			// Prima versione: tariffa GLS semplice salvata altrove.
+			$t        = (array) get_option( 'ssfa_gls_tariffa', array() );
+			$c['gls'] = array(
+				'fasce'    => ! empty( $t['f3'] ) ? array( array( 3, (float) $t['f3'] ), array( 5, (float) ( $t['f5'] ?: $t['f3'] ) ) ) : array(),
+				'oltre_kg' => (float) ( $t['kg'] ?? 0 ),
+				'supp'     => array_values(
+					array_filter(
+						array(
+							! empty( $t['carb'] ) ? array( 'nome' => 'Carburante', 'valore' => (float) $t['carb'], 'tipo' => 'perc', 'quando' => 'sempre' ) : null,
+							! empty( $t['ztl'] ) ? array( 'nome' => 'ZTL', 'valore' => (float) $t['ztl'], 'tipo' => 'eur', 'quando' => 'ztl' ) : null,
+						)
+					)
+				),
+			);
+		}
+		$c += array( 'sda' => array( 'fasce' => array(), 'oltre_kg' => 0, 'supp' => array() ) );
+		return $c;
+	}
+
+	/** Nolo di un collo secondo le fasce di peso; null se il corriere non ha tariffa. */
+	public static function nolo( $corriere, $peso ) {
+		$t = self::corrieri()[ $corriere ] ?? array();
+		$f = (array) ( $t['fasce'] ?? array() );
+		if ( ! $f ) {
+			return null;
+		}
+		usort( $f, fn( $a, $b ) => $a[0] <=> $b[0] );
+		foreach ( $f as $x ) {
+			if ( (float) $peso <= (float) $x[0] + 0.0001 ) {
+				return (float) $x[1];
+			}
+		}
+		$ultima = end( $f );
+		return round( (float) $ultima[1] + (float) ( $t['oltre_kg'] ?? 0 ) * ceil( (float) $peso - (float) $ultima[0] ), 2 );
+	}
+
+	/**
+	 * Costo stimato: noli dei colli + supplementi che si applicano. $casi: ztl, dis, isola, cod (true/false).
+	 * I supplementi in % si calcolano sui noli; "a mano" non entra nella stima.
+	 */
+	public static function costo( $corriere, $peso_collo, $colli = 1, $casi = array() ) {
+		$n = self::nolo( $corriere, $peso_collo );
+		if ( null === $n ) {
+			return null;
+		}
+		$noli = $n * max( 1, (int) $colli );
+		$tot  = $noli;
+		foreach ( (array) ( self::corrieri()[ $corriere ]['supp'] ?? array() ) as $s ) {
+			$q = $s['quando'] ?? 'mano';
+			if ( 'mano' === $q || ( 'sempre' !== $q && empty( $casi[ $q ] ) ) ) {
+				continue;
+			}
+			$tot += 'perc' === ( $s['tipo'] ?? 'eur' ) ? $noli * (float) $s['valore'] / 100 : (float) $s['valore'];
+		}
+		return round( $tot, 2 );
+	}
+
+	public static function salva_corrieri() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_corrieri' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$num = fn( $v ) => round( max( 0, (float) str_replace( ',', '.', (string) $v ) ), 2 );
+		$c   = self::corrieri();
+		foreach ( array( 'gls', 'sda' ) as $k ) {
+			$in = (array) wp_unslash( $_POST['c'][ $k ] ?? array() ); // phpcs:ignore
+			if ( ! $in ) {
+				continue;
+			}
+			$f = array();
+			foreach ( (array) ( $in['fino'] ?? array() ) as $i => $kg ) {
+				if ( '' !== trim( (string) $kg ) && '' !== trim( (string) ( $in['prezzo'][ $i ] ?? '' ) ) ) {
+					$f[] = array( $num( $kg ), $num( $in['prezzo'][ $i ] ) );
+				}
+			}
+			usort( $f, fn( $a, $b ) => $a[0] <=> $b[0] );
+			$s = array();
+			foreach ( (array) ( $in['snome'] ?? array() ) as $i => $nome ) {
+				$nome = sanitize_text_field( (string) $nome );
+				if ( '' !== $nome && '' !== trim( (string) ( $in['svalore'][ $i ] ?? '' ) ) ) {
+					$q   = sanitize_key( (string) ( $in['squando'][ $i ] ?? 'mano' ) );
+					$s[] = array(
+						'nome'   => $nome,
+						'valore' => $num( $in['svalore'][ $i ] ),
+						'tipo'   => 'perc' === ( $in['stipo'][ $i ] ?? '' ) ? 'perc' : 'eur',
+						'quando' => isset( self::quando()[ $q ] ) ? $q : 'mano',
+					);
+				}
+			}
+			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'supp' => $s );
+		}
+		update_option( self::CORRIERI, $c, false );
+		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'salvato' => 1 ) ) );
+		exit;
+	}
+
+	/** Scheda ⚙️ Corrieri: fasce di peso e supplementi di GLS e SDA. */
+	private static function sezione_corrieri() {
+		$c   = self::corrieri();
+		$q   = self::quando();
+		echo '<div style="padding:4px 16px 0">';
+		if ( ! empty( $_GET['salvato'] ) ) { // phpcs:ignore
+			echo '<div class="notice notice-success inline"><p>Tariffe salvate.</p></div>';
+		}
+		echo '<p class="ssfa-sotto">Le tue tariffe di contratto: servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong> GLS. Restano nel database del sito. Le fasce valgono per collo (fino a … kg); oltre l\'ultima fascia si aggiunge il prezzo per ogni kg in più. I supplementi in % si calcolano sui noli (es. carburante); quelli “a mano” sono solo un promemoria e non entrano nella stima.</p>';
+		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_corrieri">%s<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px">', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_corrieri', '_wpnonce', true, false ) ); // phpcs:ignore
+		foreach ( array( 'gls' => array( '🟡 GLS', '#061ab1' ), 'sda' => array( '🔵 SDA', '#0b5fa5' ) ) as $k => $info ) {
+			$t     = $c[ $k ];
+			$fasce = array_pad( (array) $t['fasce'], max( 6, count( (array) $t['fasce'] ) + 2 ), array( '', '' ) );
+			$supp  = array_pad( (array) $t['supp'], max( 6, count( (array) $t['supp'] ) + 2 ), array( 'nome' => '', 'valore' => '', 'tipo' => 'eur', 'quando' => 'sempre' ) );
+			$v     = fn( $x, $dec = 2 ) => '' === $x ? '' : number_format( (float) $x, $dec, ',', '' );
+			printf( '<div class="ssfa-box" style="border-top:4px solid %s"><h3 style="margin:0 0 10px">%s</h3><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
+			foreach ( $fasce as $f ) {
+				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ) );
+			}
+			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%s][oltre_kg]" value="%s" style="width:80px"> € per ogni kg in più</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ) );
+			echo '<table class="widefat striped"><thead><tr><th>Supplemento</th><th>Importo</th><th>€ / %</th><th>Si applica</th></tr></thead><tbody>';
+			foreach ( $supp as $s ) {
+				$opt = '';
+				foreach ( $q as $qk => $qn ) {
+					$opt .= '<option value="' . esc_attr( $qk ) . '"' . selected( $s['quando'], $qk, false ) . '>' . esc_html( $qn ) . '</option>';
+				}
+				printf(
+					'<tr><td><input name="c[%1$s][snome][]" value="%2$s" style="width:100%%" placeholder="es. ZTL, carburante, isole…"></td><td><input name="c[%1$s][svalore][]" value="%3$s" style="width:70px"></td><td><select name="c[%1$s][stipo][]"><option value="eur"%4$s>€</option><option value="perc"%5$s>%%</option></select></td><td><select name="c[%1$s][squando][]">%6$s</select></td></tr>',
+					esc_attr( $k ),
+					esc_attr( $s['nome'] ),
+					esc_attr( '' === $s['valore'] ? '' : $v( $s['valore'] ) ),
+					selected( $s['tipo'], 'eur', false ),
+					selected( $s['tipo'], 'perc', false ),
+					$opt // phpcs:ignore
+				);
+			}
+			$es = self::costo( $k, 2, 1 );
+			printf( '</tbody></table><p class="ssfa-sotto" style="margin:8px 0 0">Esempio: 1 collo da 2 kg = %s</p></div>', null === $es ? 'tariffa non impostata' : esc_html( number_format_i18n( $es, 2 ) . ' €' . ( ( $z = self::costo( $k, 2, 1, array( 'ztl' => true ) ) ) !== $es ? ' (con ZTL ' . number_format_i18n( $z, 2 ) . ' €)' : '' ) ) );
+		}
+		echo '</div><p><button class="button button-primary">💾 Salva tariffe</button></p></form></div>';
+	}
+
 	/* ---------- Pagina: schede GLS · SDA · Tracking · Affidate (stile Sell&Send) ---------- */
 
 	const CESTINO = 'ssfa_et_cestino';
@@ -628,7 +786,7 @@ class SSFA_Etichette {
 		}
 		$gls_on = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo();
 		$vista  = sanitize_key( $_GET['vista'] ?? '' ); // phpcs:ignore
-		if ( ! in_array( $vista, array( 'gls', 'sda', 'tracking', 'affidate' ), true ) ) {
+		if ( ! in_array( $vista, array( 'gls', 'sda', 'tracking', 'affidate', 'corrieri' ), true ) ) {
 			$vista = $gls_on ? 'gls' : 'sda';
 		}
 		$passo = max( 1, min( 3, (int) ( $_GET['passo'] ?? 1 ) ) ); // phpcs:ignore
@@ -649,6 +807,7 @@ class SSFA_Etichette {
 			'sda'      => array( '🔵 SDA', $n_sda, false ),
 			'tracking' => array( '📍 Tracking', $n_prob, true ),
 			'affidate' => array( '📦 Affidate', $n_aff, false ),
+			'corrieri' => array( '⚙️ Corrieri', 0, false ),
 		) as $k => $t ) {
 			if ( 'gls' === $k && ! $gls_on ) {
 				continue;
@@ -659,6 +818,11 @@ class SSFA_Etichette {
 
 		if ( 'tracking' === $vista ) {
 			SSFA_Spedizioni::tracking();
+			echo '</div></div>';
+			return;
+		}
+		if ( 'corrieri' === $vista ) {
+			self::sezione_corrieri();
 			echo '</div></div>';
 			return;
 		}
@@ -761,7 +925,7 @@ class SSFA_Etichette {
 		if ( $vedi_c ) {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th>Località</th><th>Prodotto</th><th class="num">Colli / kg</th>' . ( 'gls' === $modo ? '<th class="num">Costo GLS</th>' : '<th class="num">Contrassegno</th>' ) . '<th>Data</th><th>Stato</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th>Località</th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Costo ' . ( 'gls' === $modo ? 'GLS' : 'SDA' ) . '</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $righe as $s ) {
 			$id    = (int) $s['id'];
 			$d     = (array) ( $s['destinatario'] ?? array() );
@@ -773,10 +937,10 @@ class SSFA_Etichette {
 			$dots  = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata (GLS)"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
 			$colli = max( 1, (int) ( $s['colli'] ?? 1 ) );
 			$peso  = (float) ( $s['peso'] ?? 0 ) ?: $peso_d * $colli;
-			$costo = 'gls' === $modo && $gls_on ? SSFA_Gls::costo( $peso / $colli, $colli, ! empty( $v['ztl'] ) ) : null;
+			$costo = self::costo( $modo, $peso / $colli, $colli, array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) ) );
 			$no    = 'gls' === $modo && '' !== $isola;
 			printf(
-				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s</td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td>%s</td></tr>',
+				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s</td><td>%s</td><td><small>%s</small></td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td>%s</td></tr>',
 				$err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ),
 				'' !== $isola ? '1' : '',
 				$id,
@@ -786,13 +950,14 @@ class SSFA_Etichette {
 				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . $dots . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( $colli . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
-				'gls' === $modo ? ( null === $costo ? '—' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €' ) : ( empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ) ),
+				null === $costo ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €', // phpcs:ignore
+				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
 				$err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) // phpcs:ignore
 			);
 		}
 		if ( ! $righe ) {
-			echo '<tr><td colspan="9">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
+			echo '<tr><td colspan="10">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
 		}
 		echo '</tbody></table>';
 		$note = array();
@@ -803,8 +968,9 @@ class SSFA_Etichette {
 			$note[] = (int) $n_isole . ' nelle isole minori: non selezionabili qui, falle dalla scheda 🔵 SDA';
 		}
 		if ( 'gls' === $modo ) {
-			$note[] = 'pallino rosso = località disagiata, arancione = ZTL (supplemento GLS); costo stimato con la tariffa del contratto, carburante compreso';
+			$note[] = 'pallino rosso = località disagiata, arancione = ZTL (supplemento GLS)';
 		}
+		$note[] = 'costo stimato con le tariffe e i supplementi della scheda ⚙️ Corrieri';
 		echo $note ? '<p class="ssfa-sotto">' . esc_html( ucfirst( implode( ' · ', $note ) ) ) . '.</p>' : ''; // phpcs:ignore
 	}
 

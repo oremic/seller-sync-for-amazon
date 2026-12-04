@@ -261,30 +261,14 @@ class SSFA_Gls {
 		return wp_parse_args( (array) get_option( self::TARIFFA, array() ), array( 'f3' => 0, 'f5' => 0, 'kg' => 0, 'ztl' => 0, 'carb' => 0 ) );
 	}
 
-	/** Nolo di un collo secondo la tariffa (senza carburante); null se la tariffa non è impostata. */
+	/** Nolo GLS di un collo (tariffe della scheda ⚙️ Corrieri). */
 	public static function nolo( $peso ) {
-		$t = self::tariffa();
-		if ( ! $t['f3'] ) {
-			return null;
-		}
-		$peso = (float) $peso;
-		if ( $peso <= 3 ) {
-			return (float) $t['f3'];
-		}
-		if ( $peso <= 5 || ! $t['kg'] ) {
-			return (float) ( $t['f5'] ?: $t['f3'] );
-		}
-		return round( (float) $t['f5'] + (float) $t['kg'] * ceil( $peso - 5 ), 2 );
+		return SSFA_Etichette::nolo( 'gls', $peso );
 	}
 
-	/** Costo stimato di una spedizione: noli dei colli + carburante + ZTL. */
+	/** Costo GLS stimato (noli + supplementi). */
 	public static function costo( $peso_collo, $colli = 1, $ztl = false ) {
-		$n = self::nolo( $peso_collo );
-		if ( null === $n ) {
-			return null;
-		}
-		$t = self::tariffa();
-		return round( $n * max( 1, (int) $colli ) * ( 1 + (float) $t['carb'] / 100 ) + ( $ztl ? (float) $t['ztl'] : 0 ), 2 );
+		return SSFA_Etichette::costo( 'gls', $peso_collo, $colli, array( 'ztl' => $ztl ) );
 	}
 
 	/** Legge il PDF "Dettaglio spedizioni" GLS con Ghostscript (testo impaginato) e ne estrae le righe. */
@@ -425,16 +409,7 @@ class SSFA_Gls {
 			esc_url( admin_url( 'admin-post.php' ) ),
 			wp_nonce_field( 'ssfa_gls_bordero', '_wpnonce', true, false ) // phpcs:ignore
 		);
-		printf(
-			'<form method="post" action="%1$s" class="ssfa-barra" style="font-size:12px"><input type="hidden" name="action" value="ssfa_gls_bordero">%2$s<strong>Tariffa contratto</strong> fino a 3 kg <input name="tariffa[f3]" value="%3$s" style="width:56px"> € · fino a 5 kg <input name="tariffa[f5]" value="%4$s" style="width:56px"> € · oltre, per kg <input name="tariffa[kg]" value="%5$s" style="width:56px"> € · ZTL <input name="tariffa[ztl]" value="%6$s" style="width:56px"> € · carburante <input name="tariffa[carb]" value="%7$s" style="width:44px"> %%<button class="button">Salva tariffa</button></form>',
-			esc_url( admin_url( 'admin-post.php' ) ),
-			wp_nonce_field( 'ssfa_gls_bordero', '_wpnonce', true, false ), // phpcs:ignore
-			esc_attr( number_format( (float) $t['f3'], 2, ',', '' ) ),
-			esc_attr( number_format( (float) $t['f5'], 2, ',', '' ) ),
-			esc_attr( number_format( (float) $t['kg'], 2, ',', '' ) ),
-			esc_attr( number_format( (float) $t['ztl'], 2, ',', '' ) ),
-			esc_attr( number_format( (float) $t['carb'], 1, ',', '' ) )
-		);
+		echo '<p class="ssfa-sotto">Le tariffe per il confronto si impostano nella scheda <a href="' . esc_url( admin_url( 'admin.php?page=ssfa-etichette&vista=corrieri' ) ) . '">⚙️ Corrieri</a>.</p>';
 		if ( ! $tutti ) {
 			echo '<p class="ssfa-sotto">Nessun bordero caricato.</p>';
 			return;
@@ -477,8 +452,8 @@ class SSFA_Gls {
 			esc_html( number_format_i18n( $tot['SUPPLEMENTO ZTL'] ?? $ztl, 2 ) ),
 			esc_html( number_format_i18n( $tot['SUPPLEMENTO CARBURANTE'] ?? 0, 2 ) )
 		);
-		if ( ! $t['f3'] ) {
-			echo '<p class="ssfa-sotto">Inserisci la tariffa del contratto qui sopra per il confronto riga per riga.</p>';
+		if ( null === self::nolo( 1 ) ) {
+			echo '<p class="ssfa-sotto">Imposta le tariffe GLS nella scheda ⚙️ Corrieri per il confronto riga per riga.</p>';
 		}
 		if ( $fuori ) {
 			$tel = (array) get_option( SSFA_Etichette::TEL, array() );
