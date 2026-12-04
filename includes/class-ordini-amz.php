@@ -20,6 +20,51 @@ class SSFA_Ordini_Amz {
 		add_action( 'admin_post_ssfa_riordino_csv', array( __CLASS__, 'csv_riordino' ) );
 		// Un rimborso totale di un ordine Amazon non lo sposta tra i "Rimborsati" del sito.
 		add_filter( 'woocommerce_order_fully_refunded_status', array( __CLASS__, 'rimborsato' ), 10, 2 );
+		add_action( 'wp_dashboard_setup', array( __CLASS__, 'widget_oggi' ) );
+		// La scheda "Ordini di oggi" resta sempre visibile (non si nasconde dalle Impostazioni schermata).
+		add_filter( 'get_user_option_metaboxhidden_dashboard', fn( $h ) => is_array( $h ) ? array_values( array_diff( $h, array( 'ssfa_oggi' ) ) ) : $h );
+	}
+
+	/** Scheda discreta in Bacheca: ordini di oggi (Amazon e sito). */
+	public static function widget_oggi() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		wp_add_dashboard_widget( 'ssfa_oggi', '📦 Ordini di oggi', array( __CLASS__, 'mostra_oggi' ) );
+		global $wp_meta_boxes; // in cima alla colonna
+		$n = $wp_meta_boxes['dashboard']['normal']['core'] ?? array();
+		if ( isset( $n['ssfa_oggi'] ) ) {
+			$wp_meta_boxes['dashboard']['normal']['core'] = array( 'ssfa_oggi' => $n['ssfa_oggi'] ) + $n; // phpcs:ignore
+		}
+	}
+
+	public static function mostra_oggi() {
+		global $wpdb;
+		$da  = current_time( 'Y-m-d' ) . ' 00:00:00';
+		$sql = "SELECT COALESCE(via.meta_value,'') via, COUNT(*) n, SUM(tot.meta_value) t FROM {$wpdb->posts} p
+			LEFT JOIN {$wpdb->postmeta} via ON via.post_id = p.ID AND via.meta_key = '_created_via'
+			LEFT JOIN {$wpdb->postmeta} tot ON tot.post_id = p.ID AND tot.meta_key = '_order_total'
+			WHERE p.post_type = 'shop_order' AND p.post_date >= %s
+			AND p.post_status NOT IN ('wc-cancelled','wc-amz-annullato','wc-failed','wc-refunded','wc-pending','trash','auto-draft','wc-checkout-draft')
+			GROUP BY via.meta_value = 'amazon'";
+		$c = array( 'amz' => array( 'n' => 0, 't' => 0.0 ), 'sit' => array( 'n' => 0, 't' => 0.0 ) );
+		foreach ( $wpdb->get_results( $wpdb->prepare( $sql, $da ) ) as $r ) { // phpcs:ignore
+			$k        = 'amazon' === $r->via ? 'amz' : 'sit';
+			$c[ $k ]['n'] += (int) $r->n;
+			$c[ $k ]['t'] += (float) $r->t;
+		}
+		list( $amz, $sit ) = array( $c['amz'], $c['sit'] );
+		$eur = fn( $v ) => number_format_i18n( $v, 2 ) . ' €';
+		printf(
+			'<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;font-size:13px"><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> Amazon <span style="color:#888">%s</span></a><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> sito <span style="color:#888">%s</span></a><span style="color:#888;margin-left:auto">tot. %s</span></div>',
+			esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&dal=' . current_time( 'Y-m-d' ) ) ),
+			(int) $amz['n'],
+			esc_html( $eur( $amz['t'] ) ),
+			esc_url( admin_url( 'edit.php?post_type=shop_order' ) ),
+			(int) $sit['n'],
+			esc_html( $eur( $sit['t'] ) ),
+			esc_html( $eur( $amz['t'] + $sit['t'] ) )
+		);
 	}
 
 	public static function stato_annullato() {

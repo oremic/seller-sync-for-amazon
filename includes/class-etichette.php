@@ -23,6 +23,7 @@ class SSFA_Etichette {
 		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
 		add_action( 'admin_post_ssfa_distinta', array( __CLASS__, 'distinta' ) );
 		add_action( 'ssfa_cron_scarica', array( __CLASS__, 'giro_scarica' ) );
+		add_action( 'ssfa_cron_gls_sera', array( __CLASS__, 'giro_sda_sera' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
@@ -605,18 +606,22 @@ class SSFA_Etichette {
 	}
 
 	private static function ritiro( $ids ) {
-		$corpo = array( 'ids' => $ids );
-		$data  = sanitize_text_field( wp_unslash( $_POST['data'] ?? '' ) ); // phpcs:ignore
+		$r = self::prenota_ritiro( $ids, sanitize_text_field( wp_unslash( $_POST['data'] ?? '' ) ), sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) ) ); // phpcs:ignore
+		is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
+	}
+
+	/** Prenota il ritiro SDA delle spedizioni indicate (pulsante e giro serale). Testo dell'esito o WP_Error. */
+	public static function prenota_ritiro( $ids, $data = '', $note = '' ) {
+		$corpo = array( 'ids' => array_values( array_map( 'intval', $ids ) ) );
 		if ( preg_match( '/^\d{4}-\d\d-\d\d$/', $data ) ) {
 			$corpo['data'] = $data;
 		}
-		$note = sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) ); // phpcs:ignore
 		if ( '' !== $note ) {
 			$corpo['note'] = mb_substr( $note, 0, 200 );
 		}
 		$b = self::api( 'POST', '/ritiri', $corpo, 60 );
 		if ( is_wp_error( $b ) ) {
-			wp_send_json_error( $b->get_error_message() );
+			return $b;
 		}
 		$quando = (string) ( $b['data'] ?? $b['ritiro']['data'] ?? $data );
 		$pronte = (array) get_option( self::PRONTE, array() );
@@ -627,8 +632,32 @@ class SSFA_Etichette {
 		}
 		update_option( self::PRONTE, $pronte, false );
 		$cod = $b['codice'] ?? $b['codiceRitiro'] ?? $b['ritiro']['codice'] ?? '';
-		wp_send_json_success( 'Ritiro prenotato' . ( '' !== $quando ? ' per il ' . $quando : '' ) . ( $cod ? ' (codice ' . $cod . ')' : '' ) . '.' );
+		return 'Ritiro SDA prenotato' . ( '' !== $quando ? ' per il ' . $quando : '' ) . ( $cod ? ' (codice ' . $cod . ')' : '' ) . '.';
 	}
+
+	/** Giro serale (stessa ora dell'invio GLS): prenota il ritiro SDA delle etichette stampate senza ritiro. */
+	public static function giro_sda_sera() {
+		$a = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::auto() : array();
+		if ( empty( $a['sda_sera'] ) || ! self::attivo() ) {
+			return;
+		}
+		$pr  = array_filter( self::pronte(), fn( $p ) => '' === $p['ritiro'] && ! empty( $p['stampata'] ) );
+		$non = count( array_filter( self::pronte(), fn( $p ) => '' === $p['ritiro'] && empty( $p['stampata'] ) ) );
+		if ( ! $pr && ! $non ) {
+			return;
+		}
+		$r   = $pr ? self::prenota_ritiro( array_keys( $pr ) ) : 'Nessuna etichetta SDA stampata in attesa di ritiro.';
+		$msg = is_wp_error( $r ) ? '❌ Ritiro SDA non prenotato: ' . $r->get_error_message() : $r . ' Spedizioni: ' . count( $pr ) . '.';
+		if ( $non ) {
+			$msg .= "\n\nAttenzione: " . $non . ' LDV SDA generate ma non stampate sono rimaste senza ritiro.';
+		}
+		update_option( 'ssfa_auto_sda_ultimo', array( 'data' => current_time( 'mysql' ), 'msg' => $msg ), false );
+		$to = (string) ( ssfa_settings()['alert_email'] ?? '' );
+		if ( '' !== trim( $to ) ) {
+			wp_mail( $to, '[' . get_bloginfo( 'name' ) . '] Ritiro SDA automatico della sera', $msg . "\n\n" . self::url( array( 'vista' => 'affidate' ) ) );
+		}
+	}
+
 
 	/** Etichette delle spedizioni scelte: un PDF unico, oppure ZPL per stampante termica. */
 	public static function file() {
@@ -803,7 +832,7 @@ class SSFA_Etichette {
 		if ( class_exists( 'SSFA_Gls' ) ) {
 			$au  = (array) wp_unslash( $_POST['auto'] ?? array() ); // phpcs:ignore
 			$ora = preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', (string) ( $au['ora'] ?? '' ) ) ? $au['ora'] : '19:00';
-			update_option( SSFA_Gls::AUTO, array( 'gls_sera' => empty( $au['gls_sera'] ) ? 0 : 1, 'ora' => $ora, 'anche_non_stampate' => empty( $au['anche_non_stampate'] ) ? 0 : 1 ), false );
+			update_option( SSFA_Gls::AUTO, array( 'gls_sera' => empty( $au['gls_sera'] ) ? 0 : 1, 'sda_sera' => empty( $au['sda_sera'] ) ? 0 : 1, 'ora' => $ora, 'anche_non_stampate' => empty( $au['anche_non_stampate'] ) ? 0 : 1 ), false );
 			SSFA_Gls::pianifica_sera();
 		}
 		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'salvato' => 1 ) ) );
@@ -856,10 +885,11 @@ class SSFA_Etichette {
 			$pro = wp_next_scheduled( 'ssfa_cron_gls_sera' );
 			$sca = get_option( 'ssfa_scarica_ultimo' );
 			printf(
-				'<div class="ssfa-box" style="margin-top:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 8px">⏱️ Automatismi</h3><p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS e conferma gli ordini su Amazon. Ti arriva un\'email con l\'esito. Il pulsante manuale resta come prima.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea) e aggiorna gli ordini Amazon.%s Funziona anche a computer spento: lo fa il server.</p></div>',
+				'<div class="ssfa-box" style="margin-top:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 8px">⏱️ Automatismi</h3><p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS e conferma gli ordini su Amazon. Ti arriva un\'email con l\'esito. Il pulsante manuale resta come prima.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p><label><input type="checkbox" name="auto[sda_sera]" value="1"%s> <strong>Ritiro SDA automatico ogni sera</strong> alla stessa ora</label> — prenota il ritiro SDA (prima data utile) delle LDV stampate e non ancora affidate. Gli ordini Amazon con LDV SDA li conferma spedireonline.</p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea) e aggiorna gli ordini Amazon.%s Funziona anche a computer spento: lo fa il server.</p></div>',
 				checked( ! empty( $au['gls_sera'] ), true, false ),
 				esc_attr( $au['ora'] ),
 				checked( ! empty( $au['anche_non_stampate'] ), true, false ),
+				checked( ! empty( $au['sda_sera'] ), true, false ),
 				$pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ',
 				is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '',
 				is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : ''

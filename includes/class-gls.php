@@ -716,14 +716,14 @@ class SSFA_Gls {
 	const AUTO = 'ssfa_auto';
 
 	public static function auto() {
-		return wp_parse_args( (array) get_option( self::AUTO, array() ), array( 'gls_sera' => 0, 'ora' => '19:00', 'anche_non_stampate' => 0 ) );
+		return wp_parse_args( (array) get_option( self::AUTO, array() ), array( 'gls_sera' => 0, 'sda_sera' => 0, 'ora' => '19:00', 'anche_non_stampate' => 0 ) );
 	}
 
 	/** Pianifica (o toglie) il giro serale all'ora scelta, nel fuso del sito. */
 	public static function pianifica_sera() {
 		$a  = self::auto();
 		$ev = wp_get_scheduled_event( 'ssfa_cron_gls_sera' );
-		if ( empty( $a['gls_sera'] ) ) {
+		if ( empty( $a['gls_sera'] ) && empty( $a['sda_sera'] ) ) {
 			if ( $ev ) {
 				wp_clear_scheduled_hook( 'ssfa_cron_gls_sera' );
 			}
