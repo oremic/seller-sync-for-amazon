@@ -1482,7 +1482,7 @@ jQuery(function ($) {
 		$out = '';
 		if ( ! $js ) {
 			$js  = true;
-			$out = '<script>jQuery(function($){$(document).on("click",".ssfa-svincola",function(){$(this).next(".ssfa-svf").toggle();});'
+			$out = '<script>jQuery(function($){if(window.ssfaSvincolo){return;}window.ssfaSvincolo=1;$(document).on("click",".ssfa-svincola",function(){$(this).next(".ssfa-svf").toggle();});'
 				. '$(document).on("click",".ssfa-svinvia",function(){var $f=$(this).closest(".ssfa-svf"),t=$f.data("trk"),tipo=$f.find("select").val(),d=$f.find("input[type=date]").val();'
 				. 'if(tipo==="1"&&!d){alert("Scegli la data di riconsegna.");return;}'
 				. 'var txt={"1":"riconsegna allo stesso indirizzo"+(d?" il "+d:""),"7":"il cliente ritira in sede GLS","3":"reso al mittente"}[tipo];'
