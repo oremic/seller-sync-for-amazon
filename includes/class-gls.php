@@ -1546,7 +1546,7 @@ jQuery(function ($) {
 		krsort( $per );
 		foreach ( $per as $g => $gruppo ) {
 			printf(
-				'<tr style="background:#eef2fb"><td></td><td colspan="7"><strong style="font-size:14px">📅 %s</strong> — %d spedizioni · %d colli · %s kg <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>',
+				'<tr class="ssfa-giorno" data-g="gls-' . esc_attr( $g ) . '" style="background:#eef2fb;cursor:pointer"><td></td><td colspan="7"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli · %s kg <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>',
 				esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ),
 				count( $gruppo ),
 				array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ),
@@ -1554,12 +1554,13 @@ jQuery(function ($) {
 				esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=gls&giorno=' . $g . '&_wpnonce=' . $non ) )
 			);
 		foreach ( $gruppo as $t => $x ) {
+			$gr  = 'gls-' . $g;
 			$pdf = array();
 			foreach ( (array) $x['pdf'] as $k => $f ) {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
 			}
 			printf(
-				'<tr><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%9$s</td></tr>',
+				'<tr class="ssfa-gr" data-g="' . esc_attr( $gr ) . '" style="display:none"><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%9$s</td></tr>',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
 				esc_html( $t ),
 				esc_html( $x['rif'] ),

@@ -415,10 +415,10 @@ class SSFA_Etichette {
 		krsort( $per );
 		$non = wp_create_nonce( 'ssfa_etichette' );
 		foreach ( $per as $g => $gruppo ) {
-			printf( '<tr style="background:#eef6fc"><td colspan="6"><strong style="font-size:14px">📅 %s</strong> — %d spedizioni · %d colli <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $gruppo ), array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ), esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&giorno=' . $g . '&_wpnonce=' . $non ) ) );
+			printf( '<tr class="ssfa-giorno" data-g="sda-' . esc_attr( $g ) . '" style="background:#eef6fc;cursor:pointer"><td colspan="6"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $gruppo ), array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ), esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&giorno=' . $g . '&_wpnonce=' . $non ) ) );
 		foreach ( $gruppo as $x ) {
 			printf(
-				'<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a></td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
+				'<tr class="ssfa-gr" data-g="sda-' . esc_attr( $g ) . '" style="display:none"><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a></td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
 				esc_html( $x['rif'] ),
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
@@ -437,6 +437,8 @@ class SSFA_Etichette {
 		if ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ) {
 			SSFA_Gls::affidate();
 		}
+		// Giorni chiusi di default: clic sulla riga del giorno per aprirlo (il pulsante della distinta non chiude).
+		echo '<script>jQuery(function($){$(document).on("click","tr.ssfa-giorno",function(e){if($(e.target).closest("a,button,input").length)return;var g=$(this).data("g"),$r=$("tr.ssfa-gr").filter(function(){return $(this).data("g")===g;}),ap=!$r.first().is(":visible");$r.toggle(ap);$(this).find(".ssfa-fr").text(ap?"▾":"▸");});});</script>';
 	}
 
 	/** Telefono e nome del destinatario di una lettera di vettura generata da qui (per avvisare il cliente). */
