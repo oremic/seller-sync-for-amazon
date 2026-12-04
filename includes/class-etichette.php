@@ -974,6 +974,7 @@ class SSFA_Etichette {
 		}
 		if ( 'corrieri' === $vista ) {
 			self::sezione_corrieri();
+			SSFA_Spedizioni::sezione_sedi();
 			echo '</div></div>';
 			return;
 		}

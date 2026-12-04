@@ -22,6 +22,7 @@ class SSFA_Spedizioni {
 		add_action( 'ssfa_cron_recupero', array( __CLASS__, 'recupero_passo' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 		add_action( 'wp_ajax_ssfa_trk_det', array( __CLASS__, 'ajax_dettaglio' ) );
+		add_action( 'admin_post_ssfa_sedi_gls', array( __CLASS__, 'post_sedi' ) );
 		add_action( 'wp_ajax_ssfa_contatto', array( __CLASS__, 'ajax_contatto' ) );
 	}
 
@@ -1354,82 +1355,229 @@ jQuery(function ($) {
 		return '' === $n ? null : array( 'nome' => strtoupper( $n ), 'info' => $s );
 	}
 
-	/** Chiede al server di posta GLS quali indirizzi esistono (RCPT, senza inviare nulla). null = server non raggiungibile. */
-	private static function smtp_esiste( $indirizzi ) {
-		$s = @fsockopen( 'mx01.gls-italy.com', 25, $en, $es, 10 ); // phpcs:ignore
-		if ( ! $s ) {
-			return null;
-		}
-		stream_set_timeout( $s, 15 );
-		$leggi = function () use ( $s ) {
-			$o = '';
-			while ( false !== ( $l = fgets( $s, 1024 ) ) ) { // phpcs:ignore
-				$o .= $l;
-				if ( isset( $l[3] ) && ' ' === $l[3] ) {
-					break;
+	/**
+	 * Chiede al server di posta GLS quali indirizzi esistono (RCPT, senza inviare nulla).
+	 * Pochi tentativi per connessione: dopo troppi rifiuti il server chiude. Gli indirizzi a cui il server
+	 * non ha dato una risposta certa (250 o 5xx) finiscono in $incerti. null = server non raggiungibile.
+	 */
+	private static function smtp_esiste( $indirizzi, &$incerti = array() ) {
+		$trovato = array();
+		$incerti = array();
+		$aperta  = false;
+		foreach ( array_chunk( array_values( array_unique( $indirizzi ) ), 8 ) as $gruppo ) {
+			$s = @fsockopen( 'mx01.gls-italy.com', 25, $en, $es, 10 ); // phpcs:ignore
+			if ( ! $s ) {
+				$incerti = array_merge( $incerti, $gruppo );
+				continue;
+			}
+			$aperta = true;
+			stream_set_timeout( $s, 15 );
+			$leggi = function () use ( $s ) {
+				$o = '';
+				while ( false !== ( $l = fgets( $s, 1024 ) ) ) { // phpcs:ignore
+					$o .= $l;
+					if ( isset( $l[3] ) && ' ' === $l[3] ) {
+						break;
+					}
+				}
+				return $o;
+			};
+			$cmd = function ( $c ) use ( $s, $leggi ) {
+				fwrite( $s, $c . "\r\n" ); // phpcs:ignore
+				return $leggi();
+			};
+			$leggi();
+			$cmd( 'EHLO ' . wp_parse_url( home_url(), PHP_URL_HOST ) );
+			$cmd( 'MAIL FROM:<>' );
+			foreach ( $gruppo as $x ) {
+				$rx = $cmd( 'RCPT TO:<' . $x . '>' );
+				if ( 0 === strpos( $rx, '250' ) ) {
+					$trovato[] = $x;
+				} elseif ( 0 !== strpos( $rx, '5' ) ) {
+					$incerti[] = $x; // nessuna risposta o 4xx (rallenta): da riprovare
 				}
 			}
-			return $o;
-		};
-		$cmd = function ( $c ) use ( $s, $leggi ) {
-			fwrite( $s, $c . "\r\n" ); // phpcs:ignore
-			return $leggi();
-		};
-		$leggi();
-		$cmd( 'EHLO ' . wp_parse_url( home_url(), PHP_URL_HOST ) );
-		$cmd( 'MAIL FROM:<>' );
-		$trovato = array();
-		foreach ( $indirizzi as $x ) {
-			if ( 0 === strpos( $cmd( 'RCPT TO:<' . $x . '>' ), '250' ) ) {
-				$trovato[] = $x;
-			}
+			$cmd( 'QUIT' );
+			fclose( $s ); // phpcs:ignore
 		}
-		$cmd( 'QUIT' );
-		fclose( $s ); // phpcs:ignore
-		return $trovato;
+		return $aperta ? $trovato : null;
+	}
+
+	/** Indirizzi da provare per una sede: nomesede.customercare@ e nomesede@gls-italy.com (senza spazi, con punto o trattino). */
+	private static function candidati( $nome ) {
+		$b     = strtolower( remove_accents( $nome ) );
+		$cand  = array_unique( array_filter( array( preg_replace( '/[^a-z]/', '', $b ), trim( preg_replace( '/[^a-z]+/', '.', $b ), '.' ), trim( preg_replace( '/[^a-z]+/', '-', $b ), '-' ) ) ) );
+		$prova = array();
+		foreach ( $cand as $c ) {
+			$prova[] = $c . '.customercare@gls-italy.com';
+			$prova[] = $c . '@gls-italy.com';
+		}
+		return $prova;
+	}
+
+	/** Aggiorna una voce della rubrica tenendo i dati già presenti (indirizzo, telefono, pacchi). */
+	private static function metti_sede( $nome, $dati ) {
+		$r          = (array) get_option( self::SEDI, array() );
+		$r[ $nome ] = array_merge( (array) ( $r[ $nome ] ?? array() ), $dati );
+		update_option( self::SEDI, $r, false );
 	}
 
 	/**
 	 * Email della sede: dalla rubrica, oppure verificate sul server GLS (una volta ogni 60 giorni):
 	 * nomesede.customercare@gls-italy.com (assistenza consegne) e nomesede@gls-italy.com. Più indirizzi separati da virgola.
 	 */
-	public static function email_sede( $nome ) {
-		$r = (array) get_option( self::SEDI, array() );
-		$x = $r[ $nome ] ?? null;
-		if ( $x && ( ! empty( $x['man'] ) || ( 2 === ( $x['v'] ?? 0 ) && ( $x['quando'] ?? '' ) > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) ) ) {
+	public static function email_sede( $nome, $forza = false ) {
+		$x = ( (array) get_option( self::SEDI, array() ) )[ $nome ] ?? null;
+		if ( ! $forza && $x && ( ! empty( $x['man'] ) || ( 2 === ( $x['v'] ?? 0 ) && ( $x['quando'] ?? '' ) > gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) ) ) {
 			return (string) $x['email'];
 		}
-		$b    = strtolower( remove_accents( $nome ) );
-		$cand = array_unique( array_filter( array( preg_replace( '/[^a-z]/', '', $b ), trim( preg_replace( '/[^a-z]+/', '.', $b ), '.' ), trim( preg_replace( '/[^a-z]+/', '-', $b ), '-' ) ) ) );
-		$prova = array();
-		foreach ( $cand as $c ) {
-			$prova[] = $c . '.customercare@gls-italy.com';
-			$prova[] = $c . '@gls-italy.com';
-		}
-		$ok = self::smtp_esiste( $prova );
-		if ( null === $ok ) {
+		$ok = self::smtp_esiste( self::candidati( $nome ), $inc );
+		if ( null === $ok || ( ! $ok && $inc ) ) {
 			return (string) ( $x['email'] ?? '' ); // server non raggiungibile: riprova la prossima volta
 		}
-		$ok         = implode( ', ', $ok );
-		$r[ $nome ] = array( 'email' => $ok, 'quando' => gmdate( 'Y-m-d' ), 'man' => 0, 'v' => 2 );
-		update_option( self::SEDI, $r, false );
+		$ok = implode( ', ', $ok );
+		self::metti_sede( $nome, array( 'email' => $ok, 'quando' => gmdate( 'Y-m-d' ), 'man' => 0, 'v' => 2 ) );
 		return $ok;
 	}
 
 	/** Email della sede scritta a mano (vuota = torna alla ricerca automatica). */
 	public static function salva_sede( $nome, $email ) {
-		$r    = (array) get_option( self::SEDI, array() );
 		$nome = strtoupper( trim( $nome ) );
 		if ( '' === $nome ) {
 			return;
 		}
 		$lista = array_values( array_filter( array_map( 'sanitize_email', explode( ',', (string) $email ) ), 'is_email' ) );
 		if ( $lista ) {
-			$r[ $nome ] = array( 'email' => implode( ', ', $lista ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 1 );
+			self::metti_sede( $nome, array( 'email' => implode( ', ', $lista ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 1 ) );
 		} else {
-			unset( $r[ $nome ] );
+			self::metti_sede( $nome, array( 'email' => '', 'quando' => '', 'man' => 0, 'v' => 0 ) );
+			self::email_sede( $nome, true );
 		}
+	}
+
+	/**
+	 * Riempie la rubrica con le sedi delle spedizioni GLS recenti (indirizzo, telefono, n. pacchi)
+	 * e cerca in una sola connessione al server GLS le email che mancano.
+	 *
+	 * @return array( sedi, nuove email trovate, senza email )
+	 */
+	public static function riempi_sedi() {
+		$t0   = time();
+		$sedi = array();
+		foreach ( self::dati()['pacchi'] as $p ) {
+			if ( empty( $p['tracking'] ) || self::is_sda( $p['corriere'] ) || false !== stripos( (string) $p['corriere'], 'tnt' ) ) {
+				continue;
+			}
+			if ( time() - $t0 > 150 ) {
+				break; // il resto alla prossima volta
+			}
+			$sd = self::sede_di( $p['tracking'] );
+			if ( $sd ) {
+				$sedi[ $sd['nome'] ]['info'] = $sd['info'];
+				$sedi[ $sd['nome'] ]['n']    = ( $sedi[ $sd['nome'] ]['n'] ?? 0 ) + 1;
+			}
+		}
+		$r = (array) get_option( self::SEDI, array() );
+		foreach ( $sedi as $nome => $s ) {
+			$r[ $nome ] = array_merge( array( 'email' => '', 'quando' => '', 'man' => 0 ), (array) ( $r[ $nome ] ?? array() ), array( 'info' => $s['info'], 'pacchi' => $s['n'] ) );
+		}
+		// Email mancanti o da riverificare: tutti i candidati in una sola connessione.
+		$da   = array_filter( $r, fn( $x ) => empty( $x['man'] ) && ( 2 !== ( $x['v'] ?? 0 ) || ( $x['quando'] ?? '' ) <= gmdate( 'Y-m-d', time() - 60 * DAY_IN_SECONDS ) ) );
+		$tutti = array();
+		foreach ( array_keys( $da ) as $nome ) {
+			$tutti = array_merge( $tutti, self::candidati( $nome ) );
+		}
+		$inc   = array();
+		$trov  = $tutti ? self::smtp_esiste( $tutti, $inc ) : array();
+		$nuove = 0;
+		if ( null !== $trov ) {
+			foreach ( array_keys( $da ) as $nome ) {
+				$ok = array_values( array_intersect( self::candidati( $nome ), $trov ) );
+				if ( ! $ok && array_intersect( self::candidati( $nome ), $inc ) ) {
+					continue; // il server non ha risposto per questa sede: si riprova la prossima volta
+				}
+				$nuove       += $ok && '' === ( $r[ $nome ]['email'] ?? '' ) ? 1 : 0;
+				$r[ $nome ]   = array_merge( $r[ $nome ], array( 'email' => implode( ', ', $ok ), 'quando' => gmdate( 'Y-m-d' ), 'man' => 0, 'v' => 2 ) );
+			}
+		}
+		ksort( $r );
 		update_option( self::SEDI, $r, false );
+		return array( count( $r ), $nuove, count( array_filter( $r, fn( $x ) => '' === ( $x['email'] ?? '' ) ) ) );
+	}
+
+	/** Salvataggio dalla sezione "Sedi GLS" (scheda Corrieri): email modificate, riempi, verifica. */
+	public static function post_sedi() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_sedi_gls' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		@set_time_limit( 280 ); // phpcs:ignore
+		$op  = sanitize_text_field( wp_unslash( $_POST['op'] ?? 'salva' ) );
+		$r   = (array) get_option( self::SEDI, array() );
+		$msg = '';
+		if ( 'riempi' === $op ) {
+			list( $n, $nuove, $senza ) = self::riempi_sedi();
+			$msg = $n . ' sedi in rubrica, ' . $nuove . ' email nuove trovate' . ( $senza ? ', ' . $senza . ' senza email (cercala sul Trova sede GLS e scrivila)' : '' ) . '.';
+		} elseif ( 0 === strpos( $op, 'verifica:' ) ) {
+			$nome = strtoupper( substr( $op, 9 ) );
+			if ( ! empty( $r[ $nome ]['man'] ) ) {
+				$lista = array_map( 'trim', explode( ',', (string) $r[ $nome ]['email'] ) );
+				$ok    = self::smtp_esiste( $lista );
+				$msg   = null === $ok ? 'Server GLS non raggiungibile, riprova.' : $nome . ': ' . implode( ' · ', array_map( fn( $x ) => $x . ( in_array( $x, $ok, true ) ? ' ✅ esiste' : ' ❌ non esiste' ), $lista ) );
+			} else {
+				$em  = self::email_sede( $nome, true );
+				$msg = $nome . ': ' . ( '' !== $em ? $em . ' ✅' : 'nessuna email trovata con la regola nomesede@gls-italy.com' );
+			}
+		} else {
+			$n = 0;
+			foreach ( (array) wp_unslash( $_POST['email'] ?? array() ) as $nome => $email ) { // phpcs:ignore
+				$nome  = strtoupper( sanitize_text_field( $nome ) );
+				$email = sanitize_text_field( $email );
+				if ( isset( $r[ $nome ] ) && $email !== (string) ( $r[ $nome ]['email'] ?? '' ) ) {
+					self::salva_sede( $nome, $email );
+					++$n;
+				}
+			}
+			$msg = $n ? $n . ' email modificate (quelle scritte a mano restano fisse).' : 'Nessuna modifica.';
+		}
+		set_transient( 'ssfa_sedi_msg', $msg, 120 );
+		wp_safe_redirect( admin_url( 'admin.php?page=ssfa-etichette&vista=corrieri#ssfa-sedi-gls' ) );
+		exit;
+	}
+
+	/** Sezione "🏢 Sedi GLS" nella scheda Corrieri: rubrica delle sedi di destinazione con le email. */
+	public static function sezione_sedi() {
+		$r   = (array) get_option( self::SEDI, array() );
+		uasort( $r, fn( $a, $b ) => ( $b['pacchi'] ?? 0 ) <=> ( $a['pacchi'] ?? 0 ) );
+		$msg = get_transient( 'ssfa_sedi_msg' );
+		delete_transient( 'ssfa_sedi_msg' );
+		$sen = count( array_filter( $r, fn( $x ) => '' === ( $x['email'] ?? '' ) ) );
+		echo '<div class="ssfa-box" id="ssfa-sedi-gls" style="margin:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 4px">🏢 Sedi GLS di destinazione (' . count( $r ) . ( $sen ? ', ' . $sen . ' senza email' : '' ) . ')</h3>';
+		echo '<p class="ssfa-sotto" style="margin:0 0 8px">Servono per «🏢 Invia alle sedi» nel Tracking (giacenze e problemi alla sede che consegna, con la tua sede in copia). L\'email si trova da sola: <code>nomesede.customercare@gls-italy.com</code> e <code>nomesede@gls-italy.com</code>, verificate sul server di posta GLS senza inviare nulla. Se manca, cercala sul <a href="https://gls-group.com/IT/it/trova-sede-glspoint/" target="_blank" rel="noopener">Trova sede GLS</a> (per CAP) e scrivila: quelle scritte a mano (✍️) restano fisse.</p>';
+		if ( $msg ) {
+			echo '<div class="notice notice-info inline"><p>' . esc_html( $msg ) . '</p></div>';
+		}
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="ssfa_sedi_gls">';
+		wp_nonce_field( 'ssfa_sedi_gls' );
+		echo '<p style="margin:0 0 8px"><button class="button" name="op" value="riempi" onclick="this.textContent=\'⏳ Leggo le spedizioni (fino a 3 minuti)…\'">🔄 Riempi con le sedi delle spedizioni recenti</button></p>';
+		if ( $r ) {
+			echo '<table class="widefat striped" style="max-width:1200px"><thead><tr><th>Sede</th><th>Indirizzo e telefono</th><th style="width:70px">Pacchi</th><th>Email (più indirizzi separati da virgola)</th><th style="width:150px">Verificata</th><th></th></tr></thead><tbody>';
+			foreach ( $r as $nome => $x ) {
+				$info = (string) ( $x['info'] ?? '' );
+				$ind  = trim( (string) preg_replace( '/^[^,]*,\s*/', '', $info ) );
+				printf(
+					'<tr><td><strong>%1$s</strong></td><td><small>%2$s</small></td><td>%3$s</td><td><input type="text" name="email[%4$s]" value="%5$s" style="width:100%%%6$s" placeholder="email non trovata"></td><td><small>%7$s</small></td><td><button class="button button-small" name="op" value="verifica:%4$s" title="Controlla sul server GLS che l\'indirizzo esista">🔎 Verifica</button></td></tr>',
+					esc_html( $nome ),
+					esc_html( $ind ),
+					esc_html( (string) ( $x['pacchi'] ?? '' ) ),
+					esc_attr( $nome ),
+					esc_attr( (string) ( $x['email'] ?? '' ) ),
+					'' === ( $x['email'] ?? '' ) ? ';border-color:#b42318' : '',
+					! empty( $x['man'] ) ? '✍️ a mano ' . esc_html( mysql2date( 'd/m/Y', $x['quando'] ?? '' ) ) : ( ! empty( $x['quando'] ) ? '✅ ' . esc_html( mysql2date( 'd/m/Y', $x['quando'] ) ) : '—' )
+				);
+			}
+			echo '</tbody></table><p><button class="button button-primary" name="op" value="salva">💾 Salva email</button></p>';
+		}
+		echo '</form></div>';
 	}
 
 	/**
