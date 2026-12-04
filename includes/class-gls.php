@@ -1213,7 +1213,22 @@ class SSFA_Gls {
 			foreach ( $fix as $id => $f ) {
 				$d = $dest[ (int) $id ] ?? null;
 				if ( null === $d ) {
-					printf( '<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td colspan="2"><small>Non è più tra le spedizioni in attesa (già generata o tolta dal portale).</small></td><td><button type="button" class="button button-small ssfa-gls-sda" data-id="%d">Togli</button></td></tr>', esc_html( $f['rif'] ), esc_html( $f['nome'] ), esc_html( $f['loc'] ), (int) $id );
+					// Non più in attesa: cerca come è partita (pagina Spedizioni) e, se spedita, la toglie da qui.
+					$sped = null;
+					foreach ( (array) SSFA_Spedizioni::dati()['pacchi'] as $pp ) {
+						if ( (string) $pp['ordine'] === (string) $f['rif'] && ! empty( $pp['tracking'] ) ) {
+							$sped = $pp;
+						}
+					}
+					if ( $sped ) {
+						$msg = '✅ Già spedita con <strong>' . esc_html( $sped['corriere'] ?: 'altro corriere' ) . '</strong> – LDV <a href="' . esc_url( SSFA_Spedizioni::link( $sped['tracking'], $sped['corriere'] ) ) . '" target="_blank">' . esc_html( $sped['tracking'] ) . '</a>' . ( $sped['spedito'] ? ' del ' . esc_html( SSFA_Spedizioni::data( $sped['spedito'] ) ) : '' ) . '. Tolta da questo elenco.';
+						$tutte_fix = (array) get_option( self::FIX, array() );
+						unset( $tutte_fix[ $id ] );
+						update_option( self::FIX, $tutte_fix, false );
+					} else {
+						$msg = 'Non è più tra le spedizioni in attesa e non risulta ancora spedita: è stata tolta dal portale spedireonline? Se non serve più premi Togli.';
+					}
+					printf( '<tr><td><strong>%s</strong></td><td>%s <small>%s</small></td><td colspan="2"><small>%s</small></td><td>%s</td></tr>', esc_html( $f['rif'] ), esc_html( $f['nome'] ), esc_html( $f['loc'] ), $msg, $sped ? '' : '<button type="button" class="button button-small ssfa-gls-sda" data-id="' . (int) $id . '">Togli</button>' ); // phpcs:ignore
 					continue;
 				}
 				$v     = self::verifica( $d );
