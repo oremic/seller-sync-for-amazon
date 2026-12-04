@@ -22,6 +22,7 @@ class SSFA_Spedizioni {
 		add_action( 'ssfa_cron_recupero', array( __CLASS__, 'recupero_passo' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 		add_action( 'wp_ajax_ssfa_trk_det', array( __CLASS__, 'ajax_dettaglio' ) );
+		add_action( 'wp_ajax_ssfa_contatto', array( __CLASS__, 'ajax_contatto' ) );
 	}
 
 	public static function intervalli( $s ) {
@@ -1176,7 +1177,63 @@ jQuery(function ($) {
 			esc_attr( $testo ),
 			esc_attr( 'Ordine ' . $p['ordine'] )
 		);
-		return $out . '</div>' . ( class_exists( 'SSFA_Gls' ) ? SSFA_Gls::bottone_svincolo( $p ) : '' ) . '</div>';
+		$out .= '</div>' . self::stato_contatto( $p );
+		return $out . ( class_exists( 'SSFA_Gls' ) ? SSFA_Gls::bottone_svincolo( $p ) : '' ) . '</div>';
+	}
+
+	/* ---------- Registro contatti col cliente (per non ricontattarlo inutilmente) ---------- */
+
+	const CONTATTI = 'ssfa_contatti';
+
+	public static function contatto( $ordine ) {
+		return ( (array) get_option( self::CONTATTI, array() ) )[ (string) $ordine ] ?? null;
+	}
+
+	/** Riga sotto i pulsanti: contattato / ha risposto, con promemoria dopo 3 giorni. */
+	private static function stato_contatto( $p ) {
+		$c   = self::contatto( $p['ordine'] );
+		$ord = esc_attr( $p['ordine'] );
+		if ( ! $c ) {
+			return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px;color:#8c8f94">non ancora contattato · <a href="#" class="ssfa-cont-risp">✅ ha risposto</a></div>';
+		}
+		$giorni = (int) floor( ( current_time( 'timestamp' ) - strtotime( $c['data'] ) ) / DAY_IN_SECONDS );
+		$quando = wp_date( 'd/m H:i', strtotime( $c['data'] ) );
+		if ( 'risposto' === $c['esito'] ) {
+			$t = '<span class="ssfa-pill verde">✅ ha risposto ' . esc_html( $quando ) . '</span>' . ( ! empty( $c['nota'] ) ? ' <small>' . esc_html( $c['nota'] ) . '</small>' : '' );
+		} else {
+			$t = '<span class="ssfa-pill blu">💬 contattato ' . esc_html( $quando ) . '</span> <a href="#" class="ssfa-cont-risp">✅ ha risposto</a>';
+		}
+		if ( $giorni >= 3 && 'consegnato' !== ( $p['stato'] ?? '' ) ) {
+			$t .= ' <span class="ssfa-pill rosso" title="Sono passati ' . $giorni . ' giorni e il pacco non è ancora consegnato">⏰ ricontatta</span>';
+		}
+		return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px">' . $t . ' <a href="#" class="ssfa-cont-annulla" title="Cancella" style="color:#8c8f94">✕</a></div>';
+	}
+
+	public static function ajax_contatto() {
+		check_ajax_referer( 'ssfa_ajax' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( 'Permesso negato.' );
+		}
+		$o   = sanitize_text_field( wp_unslash( $_POST['o'] ?? '' ) );
+		$op  = sanitize_key( $_POST['op'] ?? '' );
+		$all = (array) get_option( self::CONTATTI, array() );
+		if ( '' === $o ) {
+			wp_send_json_error( 'Ordine mancante.' );
+		}
+		if ( 'annulla' === $op ) {
+			unset( $all[ $o ] );
+		} elseif ( 'contattato' === $op ) {
+			if ( 'risposto' !== ( $all[ $o ]['esito'] ?? '' ) ) {
+				$all[ $o ] = array( 'esito' => 'contattato', 'data' => current_time( 'mysql' ) );
+			}
+		} elseif ( 'risposto' === $op ) {
+			$all[ $o ] = array( 'esito' => 'risposto', 'data' => current_time( 'mysql' ), 'nota' => mb_substr( sanitize_text_field( wp_unslash( $_POST['nota'] ?? '' ) ), 0, 120 ) );
+		}
+		// Tenuti 60 giorni.
+		$limite = gmdate( 'Y-m-d', current_time( 'timestamp' ) - 60 * DAY_IN_SECONDS );
+		$all    = array_filter( $all, fn( $x ) => substr( $x['data'], 0, 10 ) >= $limite );
+		update_option( self::CONTATTI, $all, false );
+		wp_send_json_success();
 	}
 
 	/** Script (una volta per pagina) dei pulsanti Copia e Condividi. */
@@ -1191,6 +1248,10 @@ jQuery(function ($) {
 			. 'function copia(t,$b){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){ok($b,"✅ Copiato");});}else{var a=$("<textarea>").val(t).appendTo("body").select();document.execCommand("copy");a.remove();ok($b,"✅ Copiato");}}'
 			. '$(document).on("click",".ssfa-cp",function(e){e.preventDefault();copia(String($(this).data("testo")),$(this));});'
 			. 'var tel=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);'
+			. 'var nn=' . wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ) . ';function reg($el,op,nota){var $c=$el.closest(".ssfa-avvisa").find(".ssfa-contatto");if(!$c.length)return;$.post(ajaxurl,{action:"ssfa_contatto",_ajax_nonce:nn,o:$c.data("o"),op:op,nota:nota||""},function(r){if(r&&r.success&&op!=="contattato"){location.reload();}});}'
+			. '$(document).on("click",".ssfa-avvisa .ssfa-wa,.ssfa-avvisa .ssfa-azioni .ssfa-cp,.ssfa-avvisa .ssfa-condividi",function(){reg($(this),"contattato");});'
+			. '$(document).on("click",".ssfa-cont-risp",function(e){e.preventDefault();var n=prompt("Il cliente ha risposto. Nota (facoltativa, es. ritira lunedì):","");if(n===null)return;reg($(this),"risposto",n);});'
+			. '$(document).on("click",".ssfa-cont-annulla",function(e){e.preventDefault();if(confirm("Cancellare lo stato del contatto?"))reg($(this),"annulla");});'
 			. 'var ultimo=0;$(document).on("click",".ssfa-wa",function(e){e.preventDefault();e.stopImmediatePropagation();if(Date.now()-ultimo<1500){return;}ultimo=Date.now();if($(this).hasClass("ssfa-wa-amz")&&!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();return;}'
 			. 'window.open(tel?$(this).attr("href"):$(this).data("web"),"ssfa-whatsapp");});'
 			. '$(document).on("click",".ssfa-condividi",function(e){e.preventDefault();var $b=$(this),t=String($b.data("testo"));if(navigator.share){navigator.share({title:String($b.data("titolo")),text:t}).catch(function(){});}else{copia(t,$b);}});'
