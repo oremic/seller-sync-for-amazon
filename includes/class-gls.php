@@ -393,6 +393,20 @@ class SSFA_Gls {
 		exit;
 	}
 
+	/** Spiegazione di una riga fuori tariffa: cerca un supplemento del contratto con lo stesso importo. */
+	private static function spiega( $r, $dif ) {
+		$cerca = 'Partenza' !== $r['tipo'] ? $r['nolo'] : ( null !== $dif ? round( $dif, 2 ) : 0 );
+		foreach ( (array) ( SSFA_Etichette::corrieri()['gls']['supp'] ?? array() ) as $su ) {
+			if ( 'eur' === ( $su['tipo'] ?? '' ) && $cerca > 0 && abs( (float) $su['valore'] - $cerca ) < 0.01 ) {
+				return 'probabile "' . $su['nome'] . '" (' . number_format_i18n( (float) $su['valore'], 2 ) . ' € da contratto)';
+			}
+		}
+		if ( 'Partenza' !== $r['tipo'] ) {
+			return 'addebito separato (es. reso o giacenza)';
+		}
+		return $r['altro'] > 0 ? 'altri addebiti ' . number_format_i18n( $r['altro'], 2 ) . ' €' : 'nolo diverso dalla tariffa: chiedi alla sede GLS';
+	}
+
 	/** Riquadro "Controllo bordero GLS" nella scheda Affidate. */
 	public static function bordero_sezione() {
 		$tutti = (array) get_option( self::BORDERO, array() );
@@ -472,7 +486,7 @@ class SSFA_Gls {
 					null === $r['atteso'] ? '—' : esc_html( number_format_i18n( $r['atteso'], 2 ) . ' €' ),
 					null !== $dif && $dif > 0.01 ? 'color:#d63638;font-weight:600' : '',
 					null === $dif ? '—' : esc_html( ( $dif > 0 ? '+' : '' ) . number_format_i18n( $dif, 2 ) . ' €' ),
-					esc_html( 'Partenza' !== $r['tipo'] ? 'addebito separato (es. reso o giacenza)' : ( $r['altro'] > 0 ? 'altri addebiti ' . number_format_i18n( $r['altro'], 2 ) . ' €' : 'nolo diverso dalla tariffa: chiedi alla sede GLS' ) )
+					esc_html( self::spiega( $r, $dif ) )
 				);
 			}
 			echo '</tbody></table>';
