@@ -1402,8 +1402,28 @@ jQuery(function ($) {
 			}
 			$h .= '<h3 style="margin:20px 0 2px;font-size:16px;color:' . $t[2] . ';">' . $e( $t[0] ) . ' (' . count( $gruppi[ $k ] ) . ')</h3><p style="margin:0 0 8px;font-size:13px;color:#475467;">' . $e( $t[1] ) . '</p>';
 			$h .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinazione</th><th style="' . $th . '">Situazione</th></tr>';
+			$arch = (array) get_option( 'ssfa_so_tel', array() );
 			foreach ( $gruppi[ $k ] as $p ) {
-				$h .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . $e( $p['citta'] ?? '' ) . '</td><td style="' . $td . '">' . $e( $p['nota'] ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
+				// Giacenze e problemi: indirizzo completo dell'ordine e telefono, per la riconsegna.
+				$dest = $e( $p['citta'] ?? '' );
+				if ( in_array( $k, array( 'giacenza', 'problema' ), true ) ) {
+					$a = $arch[ $p['tracking'] ] ?? array();
+					if ( $a ) {
+						$dest = '<b>' . $e( $a['nome'] ?? '' ) . '</b><br>' . $e( $a['ind'] ?? '' ) . '<br>' . $e( trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ) );
+					} else {
+						// Etichetta fatta fuori dal plugin (es. Sell&Send): indirizzo dai dati GLS della spedizione.
+						$g = self::eventi_gls( $p['tracking'] );
+						$g = is_wp_error( $g ) ? array() : (array) ( $g['prova'] ?? array() );
+						if ( ! empty( $g['Indirizzo'] ) ) {
+							$dest = '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $g['Indirizzo'] ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) );
+						}
+					}
+					$tel = $a['tel'] ?? ( $p['tel_cli'] ?? '' );
+					if ( '' !== (string) $tel ) {
+						$dest .= '<br>Tel. ' . $e( self::numero( $tel )['vis'] );
+					}
+				}
+				$h .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . $dest . '</td><td style="' . $td . '">' . $e( $p['nota'] ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td></tr>';
 			}
 			$h .= '</table>';
 		}
