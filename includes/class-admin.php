@@ -25,6 +25,7 @@ class SSFA_Admin {
 		add_action( 'wp_ajax_ssfa_ignora', array( __CLASS__, 'ajax_ignora' ) );
 		add_action( 'wp_ajax_ssfa_costo', array( __CLASS__, 'ajax_costo' ) );
 		add_action( 'wp_ajax_ssfa_qta', array( __CLASS__, 'ajax_qta' ) );
+		add_action( 'wp_ajax_ssfa_eol', array( __CLASS__, 'ajax_eol' ) );
 		add_action( 'wp_ajax_ssfa_articoli', array( __CLASS__, 'ajax_articoli' ) );
 		add_action( 'wp_ajax_ssfa_proponi', array( __CLASS__, 'ajax_proponi' ) );
 		add_action( 'wp_ajax_ssfa_logistica', array( __CLASS__, 'ajax_logistica' ) );
@@ -813,12 +814,13 @@ class SSFA_Admin {
 			}
 			$con_qta = in_array( $g, array( 'esaurito', 'scorta' ), true );
 			printf( '<details %s style="margin:6px 0"><summary style="cursor:pointer;font-size:14px"><strong>%s</strong> (%d)</summary>', 'err' === $g || 'venditori' === $g ? '' : 'open', esc_html( $nome ), count( $per[ $g ] ) );
-			echo '<table class="widefat striped ssfa-ord" style="margin-top:6px"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Dettaglio</th>' . ( $con_qta ? '<th style="width:170px">Quantità su Amazon</th>' : '' ) . '</tr></thead><tbody>';
+			echo '<table class="widefat striped ssfa-ord" style="margin-top:6px"><thead><tr><th style="width:110px">ASIN</th><th style="width:170px">SKU</th><th>Prodotto</th><th>Dettaglio</th>' . ( $con_qta ? '<th style="width:170px">Quantità su Amazon</th><th style="width:120px"></th>' : '' ) . '</tr></thead><tbody>';
 			foreach ( $per[ $g ] as $av ) {
 				echo '<tr>' . self::celle_id( $av['asin'], $av['sku'], $av['fba_riga'] ); // phpcs:ignore
 				printf( '<td>%s</td><td>%s</td>', esc_html( mb_strimwidth( $av['titolo'], 0, 80, '…' ) ), esc_html( $av['dettaglio'] ) );
 				if ( $con_qta ) {
 					echo self::cella_qta( $av['sku'], $av['scorta'] ?? null, $av['fba_riga'] ); // phpcs:ignore
+					printf( '<td><button type="button" class="button button-small ssfa-eol" data-sku="%s" data-si="1" title="Non più reperibile: toglilo da esauriti e scorte">🚫 Fuori produzione</button></td>', esc_attr( $av['sku'] ) );
 				}
 				echo '</tr>';
 			}
@@ -827,6 +829,7 @@ class SSFA_Admin {
 
 		// Scorte e vendite, divise per canale.
 		$sc     = SSFA_Monitor::scorte();
+		$eol    = SSFA_Monitor::eol();
 		$giorni = (int) ssfa_settings()['alert_days'];
 		$asin_di = array_column( array_values( get_option( 'ssfa_listings', array() ) ), 'asin', 'sku' );
 		echo '<h2 id="ssfa-scorte">Scorte e vendite (ultimi 30 giorni)</h2><p class="description">Finisce tra = scorta attuale ÷ pezzi venduti al giorno (sito + Amazon). In alto i prodotti che finiscono prima; in rosso quelli sotto ' . (int) $giorni . ' giorni. Per i prodotti spediti da te puoi <strong>cambiare la quantità e premere «Aggiorna»</strong>: si aggiorna subito su Amazon (e sul sito).</p>';
@@ -834,7 +837,7 @@ class SSFA_Admin {
 			if ( ( 'fba' === $f['canale'] && ! $fba ) || ( 'venditore' === $f['canale'] && $fba ) ) {
 				continue;
 			}
-			$righe = array_filter( $sc, fn( $r ) => $r['fba'] === (bool) $fba && self::passa( $r['sku'], $r['fba'], $f ) );
+			$righe = array_filter( $sc, fn( $r ) => $r['fba'] === (bool) $fba && ! in_array( $r['sku'], $eol, true ) && self::passa( $r['sku'], $r['fba'], $f ) );
 			printf( '<h3>%s (%d)</h3>', esc_html( $nome ), count( $righe ) );
 			if ( ! $righe ) {
 				echo '<p>Nessun prodotto.</p>';
@@ -855,6 +858,14 @@ class SSFA_Admin {
 				echo self::cella_qta( $r['sku'], $r['scorta'], $r['fba'] ) . '</tr>'; // phpcs:ignore
 			}
 			echo '</tbody></table>';
+		}
+		if ( $eol ) {
+			$tit = array_column( array_values( get_option( 'ssfa_listings', array() ) ), 'title', 'sku' );
+			printf( '<details style="margin:10px 0"><summary style="cursor:pointer"><strong>🚫 Fuori produzione</strong> (%d) — esclusi da esauriti e scorte</summary><table class="widefat striped" style="margin-top:6px"><tbody>', count( $eol ) );
+			foreach ( $eol as $k ) {
+				printf( '<tr><td style="width:170px"><code>%s</code></td><td>%s</td><td style="width:140px"><button type="button" class="button button-small ssfa-eol" data-sku="%s" data-si="">↺ Torna a controllare</button></td></tr>', esc_html( $k ), esc_html( mb_strimwidth( (string) ( $tit[ $k ] ?? '' ), 0, 80, '…' ) ), esc_attr( $k ) );
+			}
+			echo '</tbody></table></details>';
 		}
 		$top = array_filter( $sc, fn( $r ) => $r['venduti'] > 0 && self::passa( $r['sku'], $r['fba'], $f ) );
 		usort( $top, fn( $a, $b ) => $b['venduti'] <=> $a['venduti'] );
@@ -1456,6 +1467,17 @@ class SSFA_Admin {
 	}
 
 	/** Quantità scritta a mano → Amazon (e sito). */
+	/** Segna (o toglie) un prodotto come fuori produzione. */
+	public static function ajax_eol() {
+		self::ajax_guard();
+		$sku = sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) );
+		if ( '' === $sku ) {
+			wp_send_json_error( 'SKU mancante' );
+		}
+		SSFA_Monitor::segna_eol( $sku, ! empty( $_POST['si'] ) );
+		wp_send_json_success( ! empty( $_POST['si'] ) ? 'Segnato fuori produzione' : 'Tornato tra i prodotti controllati' );
+	}
+
 	public static function ajax_qta() {
 		self::ajax_guard();
 		$r = SSFA_Stock::imposta( sanitize_text_field( wp_unslash( $_POST['sku'] ?? '' ) ), (int) ( $_POST['qta'] ?? 0 ) );

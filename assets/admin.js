@@ -62,6 +62,16 @@ jQuery(function ($) {
 		if (confirm('Inviare ad Amazon ' + righe.length + ' A+ con differenze?')) { inSequenza(righe, 'invia'); }
 	});
 
+	/* ---------- Prodotti fuori produzione (EOL) ---------- */
+	$(document).on('click', '.ssfa-eol', function () {
+		var $b = $(this), si = $b.data('si') ? 1 : '';
+		if (si && !confirm('Segnare ' + $b.data('sku') + ' come fuori produzione? Non comparirà più tra esauriti e scorte (lo puoi ripristinare).')) { return; }
+		$b.prop('disabled', true);
+		$.post(SSFA.ajax, { action: 'ssfa_eol', _ajax_nonce: SSFA.nonce, sku: $b.data('sku'), si: si }, function (r) {
+			if (r && r.success) { $b.closest('tr').fadeOut(300); } else { $b.prop('disabled', false); alert(r && r.data ? r.data : 'errore'); }
+		}).fail(function () { $b.prop('disabled', false); alert('errore di rete'); });
+	});
+
 	/* ---------- Spedizioni: aggiorna ora, un lotto di pacchi alla volta ---------- */
 	$('#ssfa-sped-aggiorna').on('click', function () {
 		var $b = $(this).prop('disabled', true), $st = $('#ssfa-sped-stato').text('Leggo gli ordini…');

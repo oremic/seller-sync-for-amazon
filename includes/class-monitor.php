@@ -1075,6 +1075,19 @@ class SSFA_Monitor {
 		return $out;
 	}
 
+	/** SKU segnati "fuori produzione": esclusi da esauriti e scorte. */
+	public static function eol() {
+		return array_map( 'strval', (array) get_option( 'ssfa_eol', array() ) );
+	}
+
+	public static function segna_eol( $sku, $si = true ) {
+		$l = array_diff( self::eol(), array( $sku ) );
+		if ( $si ) {
+			$l[] = $sku;
+		}
+		update_option( 'ssfa_eol', array_values( $l ), false );
+	}
+
 	/** Avvisi attuali: chiave => testo. */
 	public static function avvisi() {
 		$s      = ssfa_settings();
@@ -1094,7 +1107,11 @@ class SSFA_Monitor {
 			'dettaglio' => $dett,
 			'testo'     => $titolo . ' (' . ( $sku ? $sku : $asin ) . '): ' . $dett,
 		) + $extra;
+		$eol = array_flip( self::eol() );
 		foreach ( self::scorte() as $r ) {
+			if ( isset( $eol[ $r['sku'] ] ) ) {
+				continue; // fuori produzione: niente avvisi di scorta
+			}
 			$ex = array(
 				'scorta' => $r['scorta'],
 				'fba'    => $r['fba'],
