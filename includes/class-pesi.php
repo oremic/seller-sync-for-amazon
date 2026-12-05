@@ -39,7 +39,7 @@ class SSFA_Pesi {
 			array(
 				'teglie'   => array(),
 				'imballo'  => 0.3,   // kg di cartone e riempitivo per pacco
-				'kgm3'     => array( 'gls' => 300, 'sda' => 300 ), // 300 kg/m³ = L×L×H ÷ 3333 (da verificare nel contratto)
+				'kgm3'     => array( 'gls' => 300, 'sda' => 200 ), // kg/m³: GLS ÷3333 (da verificare), SDA ÷5000 (indicato dall'utente il 05/12/2026)
 				'prodotti' => array(), // sku => array( comp, box ) scritti a mano
 			)
 		);
@@ -252,11 +252,12 @@ class SSFA_Pesi {
 			echo '<div class="notice notice-success inline"><p>' . esc_html( 'schede' === $_GET['pesi'] ? 'Peso e misure scritti nelle schede prodotto.' : 'Pesi salvati.' ) . '</p></div>'; // phpcs:ignore
 		}
 		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_pesi">%s', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_pesi', '_wpnonce', true, false ) ); // phpcs:ignore
-		echo '<details class="ssfa-det" data-k="pesi-reg"><summary>⚖️ Regole di calcolo<small>imballo ' . esc_html( $v( $o['imballo'] ) ) . ' kg · GLS ' . (int) $o['kgm3']['gls'] . ' kg/m³ · SDA ' . (int) $o['kgm3']['sda'] . ' kg/m³</small></summary><div class="in">';
+		$div = fn( $k ) => (int) round( 1000000 / max( 1, (float) $o['kgm3'][ $k ] ) );
+		echo '<details class="ssfa-det" data-k="pesi-reg"><summary>⚖️ Regole di calcolo<small>imballo ' . esc_html( $v( $o['imballo'] ) ) . ' kg · GLS ÷' . (int) $div( 'gls' ) . ' · SDA ÷' . (int) $div( 'sda' ) . '</small></summary><div class="in">';
 		printf(
-			'<p>Il corriere fa pagare il <strong>maggiore</strong> tra il <strong>peso reale</strong> (teglie + imballo) e il <strong>peso volume</strong> (lunghezza × larghezza × altezza della scatola in cm × coefficiente). Coefficiente: <label>GLS <input name="kgm3[gls]" value="%d" style="width:60px"> kg/m³</label> <label>SDA <input name="kgm3[sda]" value="%d" style="width:60px"> kg/m³</label> — 300 kg/m³ (÷3333) è il più usato in Italia: controlla il numero nel contratto. <label>Imballo <input name="imballo" value="%s" style="width:55px"> kg per pacco</label></p>',
-			(int) $o['kgm3']['gls'],
-			(int) $o['kgm3']['sda'],
+			'<p>Il corriere fa pagare il <strong>maggiore</strong> tra il <strong>peso reale</strong> (teglie + imballo) e il <strong>peso volume</strong> = lunghezza × larghezza × altezza della scatola in cm ÷ divisore del corriere. Divisore: <label>GLS ÷ <input name="div[gls]" value="%d" style="width:65px"></label> <label>SDA ÷ <input name="div[sda]" value="%d" style="width:65px"></label> (es. ÷5000 = 200 kg/m³, ÷3333 = 300 kg/m³). <label>Imballo <input name="imballo" value="%s" style="width:55px"> kg per pacco</label></p>',
+			(int) $div( 'gls' ),
+			(int) $div( 'sda' ),
 			esc_attr( $v( $o['imballo'] ) )
 		);
 		echo '<p class="ssfa-sotto">Peso delle singole teglie in grammi. Quelle in giallo sono stimate dall\'area: scrivi il peso vero e salva.</p><div style="display:flex;flex-wrap:wrap;gap:6px 14px">';
@@ -313,7 +314,8 @@ class SSFA_Pesi {
 		$o            = (array) get_option( self::OPZ, array() );
 		$o['imballo'] = max( 0, min( 5, $num( $_POST['imballo'] ?? 0.3 ) ) );
 		foreach ( array( 'gls', 'sda' ) as $k ) {
-			$o['kgm3'][ $k ] = max( 100, min( 500, (int) ( $_POST['kgm3'][ $k ] ?? 300 ) ) );
+			$d               = max( 2000, min( 10000, (int) ( $_POST['div'][ $k ] ?? 3333 ) ) ); // divisore cm³ → kg
+			$o['kgm3'][ $k ] = round( 1000000 / $d, 2 );
 		}
 		$t = array();
 		foreach ( (array) wp_unslash( $_POST['teglie'] ?? array() ) as $f => $g ) { // phpcs:ignore
