@@ -202,6 +202,7 @@ class SSFA_Pesi {
 		$tl    = array( 0, 0 ); // lati della teglia più grande
 		$altri  = 0;            // volume della scatola degli articoli non teglia (cm³)
 		$box_al = array( 0, 0, 0 );
+		$pinza  = '';
 		if ( '' !== $tx && ! is_numeric( str_replace( ',', '.', $tx ) ) ) {
 			foreach ( SSFA_Monitor::composizione( $tx ) as $cod => $q ) {
 				$a      = $art[ $cod ] ?? array();
@@ -213,7 +214,9 @@ class SSFA_Pesi {
 					$stima = $stima || ! empty( $a['stima'] );
 				}
 				$lt = self::lati_teglia( $cod );
-				if ( $lt && empty( $a['box'] ) ) {
+				if ( 'PINZA' === $cod ) {
+					$pinza = ! empty( $a['box'] ) ? $a['box'] : '40x10x5'; // con le teglie entra nella loro scatola
+				} elseif ( $lt && empty( $a['box'] ) ) {
 					$tl = $lt[0] * $lt[1] > $tl[0] * $tl[1] ? $lt : $tl;
 				} elseif ( ! empty( $a['box'] ) && preg_match( '/^([\d.]+)x([\d.]+)x([\d.]+)$/', $a['box'], $b ) ) {
 					// Articoli non teglia: vanno nella stessa scatola, quella del più grande.
@@ -221,9 +224,13 @@ class SSFA_Pesi {
 						$altri  = (float) $b[1] * (float) $b[2] * (float) $b[3];
 						$box_al = array( (float) $b[1], (float) $b[2], (float) $b[3] );
 					}
-				} elseif ( 'PINZA' !== $cod ) {
+				} else {
 					$manca[] = $cod . ' (scatola)';
 				}
+			}
+			if ( '' !== $pinza && ! $tl[0] && preg_match( '/^([\d.]+)x([\d.]+)x([\d.]+)$/', $pinza, $b ) && (float) $b[1] * (float) $b[2] * (float) $b[3] > $altri ) {
+				$altri  = (float) $b[1] * (float) $b[2] * (float) $b[3];
+				$box_al = array( (float) $b[1], (float) $b[2], (float) $b[3] );
 			}
 			$box = $tl[0] ? self::scatola_teglie( $tl[0], $tl[1] ) : array( 0, 0, 0 );
 			if ( ! $tl[0] && $altri ) {
@@ -375,7 +382,7 @@ class SSFA_Pesi {
 		echo '<details class="ssfa-det" data-k="pesi-prod"><summary>📦 Peso di spedizione dei prodotti<small>' . (int) $nok . ' su ' . (int) $n . ' calcolati</small></summary><div class="in"><p class="ssfa-sotto">Righe rosse = manca il peso o la scatola di un articolo in Costi; gialle = c\'è un peso stimato. La scatola si può forzare per un singolo prodotto (es. <code>42x36x8</code>); vuoto = automatica. Il tassabile serve per il costo stimato; sull\'etichetta GLS va il peso reale.</p>';
 		echo '<div class="ssfa-barra" style="margin:0 0 8px;gap:8px;flex-wrap:wrap"><input type="search" id="ssfa-pesi-cerca" placeholder="🔍 Cerca SKU, nome o articolo (es. T40X30, shelly)" style="width:300px"><select id="ssfa-pesi-orig"><option value="">Tutti i prodotti</option><option value="sito">Nel sito</option><option value="amz">Solo Amazon</option></select><select id="ssfa-pesi-stato"><option value="">Tutti gli stati</option><option value="ok">✅ Completi</option><option value="stima">🟡 Con stime</option><option value="manca">🔴 Mancano dati</option></select><select id="ssfa-pesi-box"><option value="">Tutte le scatole</option></select><span id="ssfa-pesi-conta" class="ssfa-sotto" style="margin:0"></span></div>';
 		echo '<table class="widefat striped" id="ssfa-pesi-tab" style="font-size:12px"><thead><tr><th data-s="t">SKU ↕</th><th data-s="t">Composizione (Costi) ↕</th><th data-s="t">Scatola cm ↕</th><th class="num" data-s="n">Reale kg ↕</th><th class="num" data-s="n">Volume GLS / SDA ↕</th><th class="num" data-s="n">Tassabile GLS / SDA ↕</th><th data-s="t">Ora nella scheda del sito ↕</th></tr></thead><tbody>' . $righe . '</tbody></table>'; // phpcs:ignore
-		echo '<style>#ssfa-pesi-tab th[data-s]{cursor:pointer;user-select:none}#ssfa-pesi-tab th[data-s]:hover{color:#2271b1}</style><script>jQuery(function($){var $t=$("#ssfa-pesi-tab"),$b=$t.find("tbody"),bx={};$b.find("tr").each(function(){var x=$(this).data("box");if(x)bx[x]=(bx[x]||0)+1;});Object.keys(bx).sort().forEach(function(x){$("#ssfa-pesi-box").append($("<option>").val(x).text(x+" ("+bx[x]+")"));});function filtra(){var q=$("#ssfa-pesi-cerca").val().toLowerCase(),o=$("#ssfa-pesi-orig").val(),s=$("#ssfa-pesi-stato").val(),x=$("#ssfa-pesi-box").val(),n=0,tot=0;$b.find("tr").each(function(){var $r=$(this),txt=($r.text()+" "+$r.find("input").val()).toLowerCase(),vis=(!q||txt.indexOf(q)>-1)&&(!o||$r.data("orig")===o)&&(!s||$r.data("stato")===s)&&(!x||$r.data("box")===x);$r.toggle(vis);tot++;if(vis)n++;});$("#ssfa-pesi-conta").text(n+" di "+tot);}$("#ssfa-pesi-cerca").on("input",filtra);$("#ssfa-pesi-orig,#ssfa-pesi-stato,#ssfa-pesi-box").on("change",filtra);filtra();$t.find("th[data-s]").on("click",function(){var i=$(this).index(),num=$(this).data("s")==="n",dir=$(this).data("dir")===1?-1:1;$(this).data("dir",dir);var v=function(r){var c=$(r).children().eq(i),t=(c.find("input").val()||c.text()).trim();if(num){var m=t.replace(/\./g,"").replace(",",".").match(/[\d.]+/);return m?parseFloat(m[0]):-1;}return t.toLowerCase();};var rr=$b.find("tr").get().sort(function(a,b){var A=v(a),B=v(b);return (A>B?1:A<B?-1:0)*dir;});$b.append(rr);});});</script>';
+		echo '<style>#ssfa-pesi-tab th[data-s]{cursor:pointer;user-select:none}#ssfa-pesi-tab th[data-s]:hover{color:#2271b1}</style><script>jQuery(function($){var $t=$("#ssfa-pesi-tab"),$b=$t.find("tbody"),bx={};$b.find("tr").each(function(){var x=$(this).data("box");if(x)bx[x]=(bx[x]||0)+1;});Object.keys(bx).sort().forEach(function(x){$("#ssfa-pesi-box").append($("<option>").val(x).text(x+" ("+bx[x]+")"));});function filtra(){var q=$("#ssfa-pesi-cerca").val().toLowerCase(),o=$("#ssfa-pesi-orig").val(),s=$("#ssfa-pesi-stato").val(),x=$("#ssfa-pesi-box").val(),n=0,tot=0;$b.find("tr").each(function(){var $r=$(this),txt=($r.text()+" "+$r.find("input").val()).toLowerCase(),vis=(!q||txt.indexOf(q)>-1)&&(!o||$r.data("orig")===o)&&(!s||$r.data("stato")===s)&&(!x||$r.data("box")===x);$r.toggle(vis);tot++;if(vis)n++;});$("#ssfa-pesi-conta").text(n+" di "+tot);}$("#ssfa-pesi-cerca").on("input",filtra);$("#ssfa-pesi-orig,#ssfa-pesi-stato,#ssfa-pesi-box").on("change",filtra);filtra();$t.find("th[data-s]").on("click",function(){var i=$(this).index(),num=$(this).data("s")==="n",dir=$(this).data("dir")===1?-1:1;$(this).data("dir",dir);var v=function(r){var c=$(r).children().eq(i),t=(c.find("input").val()||c.text()).trim();if(num&&$(r).data("stato")==="manca")return -1;if(num){var m=t.replace(/\./g,"").replace(",",".").match(/[\d.]+/);return m?parseFloat(m[0]):-1;}return t.toLowerCase();};var rr=$b.find("tr").get().sort(function(a,b){var A=v(a),B=v(b);return (A>B?1:A<B?-1:0)*dir;});$b.append(rr);});});</script>';
 		echo '<p style="margin-top:10px"><button class="button button-primary" name="op" value="salva">💾 Salva</button> <button class="button" name="op" value="schede" onclick="return confirm(\'Scrivo nelle schede prodotto del sito il peso reale (kg) e le misure della scatola (cm)? I valori attuali vengono sostituiti. La spedizione sul sito è a tariffa fissa: il prezzo per il cliente non cambia.\')">📝 Scrivi peso e misure nelle schede prodotto</button></p></div></details></form>';
 	}
 
