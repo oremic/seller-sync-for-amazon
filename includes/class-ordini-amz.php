@@ -67,14 +67,16 @@ class SSFA_Ordini_Amz {
 		}
 		list( $amz, $sit ) = array( $c['amz'], $c['sit'] );
 		$eur = fn( $v ) => number_format_i18n( $v, 2 ) . ' €';
+		list( $pn, $pt ) = class_exists( 'SSFA_Vendite' ) ? SSFA_Vendite::in_attesa( current_time( 'Y-m-d' ), current_time( 'Y-m-d' ) ) : array( 0, 0 );
 		printf(
-			'<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;font-size:13px"><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> Amazon <span style="color:#888">%s</span></a><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> sito <span style="color:#888">%s</span></a><span style="color:#888;margin-left:auto">tot. %s</span></div>',
+			'<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;font-size:13px"><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> Amazon <span style="color:#888">%s</span></a><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> sito <span style="color:#888">%s</span></a>%s<span style="color:#888;margin-left:auto">tot. %s</span></div>',
 			esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&dal=' . current_time( 'Y-m-d' ) ) ),
 			(int) $amz['n'],
 			esc_html( $eur( $amz['t'] ) ),
 			esc_url( admin_url( 'edit.php?post_type=shop_order' ) ),
 			(int) $sit['n'],
 			esc_html( $eur( $sit['t'] ) ),
+			$pn ? '<span style="color:#996800" title="Ordini Amazon fatti oggi ma non ancora pagati: l\'app Amazon li conta già">⏳ +' . esc_html( $eur( $pt ) ) . ' in attesa (' . (int) $pn . ')</span>' : '',
 			esc_html( $eur( $amz['t'] + $sit['t'] ) )
 		);
 	}
@@ -473,7 +475,9 @@ class SSFA_Ordini_Amz {
 		$avviso  = array_filter( array( $sum['stimati'] ? number_format_i18n( $sum['stimati'] ) . ' ordini con commissioni stimate (non ancora pagati)' : '', $sum['senza_costo'] ? number_format_i18n( $sum['senza_costo'] ) . ' senza costo' : '' ) );
 		echo '<div class="ssfa-kpi">';
 		echo self::box( 'Ordini', number_format_i18n( count( $ids ) ), '', self::confronti( $conf, 'n', $attuale ) ); // phpcs:ignore
-		echo self::box( 'Venduto', $eur( $sum['_order_total'] ), 'IVA inclusa', self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
+		list( $pn, $pt ) = class_exists( 'SSFA_Vendite' ) ? SSFA_Vendite::in_attesa( $f['dal'], $f['al'], $f['log'] ) : array( 0, 0 );
+		$attesa          = $pn ? '<div class="det avv" title="Ordini fatti ma non ancora pagati: Amazon li conta già nelle vendite, qui entrano appena il pagamento è confermato (possono ancora essere annullati).">⏳ +' . esc_html( $eur( $pt ) ) . ' in attesa di pagamento (' . (int) $pn . ( 1 === $pn ? ' ordine' : ' ordini' ) . ') · con questi ' . esc_html( $eur( $sum['_order_total'] + $pt ) ) . '</div>' : '';
+		echo self::box( 'Venduto', $eur( $sum['_order_total'] ), 'IVA inclusa', $attesa . self::confronti( $conf, '_order_total', $attuale ) ); // phpcs:ignore
 		echo self::box( 'Commissioni Amazon', $eur( $sum['_ssfa_commissioni'] ), $pc( $sum['_ssfa_commissioni'] ) . ( $pc( $sum['_ssfa_commissioni'] ) ? ' del venduto · ' : '' ) . 'IVA inclusa', $parti . self::confronti( $conf, '_ssfa_commissioni', $attuale, true ) ); // phpcs:ignore
 		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', ( $sum['stimati'] ? '<div class="det avv">⏳ ' . esc_html( number_format_i18n( $sum['stimati'] ) ) . ' ordini non ancora pagati da Amazon</div>' : '' ) . self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
 		echo self::box( 'Utile netto', $eur( $sum['utile'] ), trim( 'senza IVA · ' . $margine, ' ·' ), ( $avviso ? '<div class="det avv">⚠ ' . esc_html( implode( ', ', $avviso ) ) . '</div>' : '' ) . self::confronti( $conf, 'utile', $attuale ), true ); // phpcs:ignore

@@ -152,8 +152,19 @@ class SSFA_Vendite {
 			$d['pendenti'] = array_values( array_diff( $d['pendenti'], array( $id ) ) );
 			if ( 'PENDING' === $stato ) {
 				$d['pendenti'][] = $id;
+				$lordo           = 0.0;
+				foreach ( (array) ( $o['orderItems'] ?? array() ) as $it ) {
+					$lordo += (float) ( $it['product']['price']['unitPrice']['amount'] ?? 0 ) * (int) ( $it['quantityOrdered'] ?? 0 );
+				}
+				// Importo e data per mostrarli nel cruscotto come "in attesa di pagamento" (come l'app Amazon).
+				$d['pend_info'][ $id ] = array(
+					'data' => get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( (string) ( $o['createdTime'] ?? 'now' ) ) ) ),
+					'tot'  => round( $lordo, 2 ),
+					'fba'  => 'AMAZON' === ( $o['fulfillment']['fulfilledBy'] ?? '' ) ? 1 : 0,
+				);
 				continue;
 			}
+			unset( $d['pend_info'][ $id ] );
 			if ( isset( $gia[ $id ] ) ) {
 				if ( 'CANCELLED' === $stato ) {
 					$w = wc_get_order( $gia[ $id ] );
@@ -174,6 +185,7 @@ class SSFA_Vendite {
 				++$d['creati'];
 			}
 		}
+		$d['pend_info'] = array_intersect_key( (array) ( $d['pend_info'] ?? array() ), array_flip( $d['pendenti'] ) );
 		if ( $pagina ) {
 			// Gli ordini arrivano dal più vecchio al più nuovo: il cursore avanza all'ultimo letto.
 			$d['cur_ordini'] = gmdate( 'Y-m-d\TH:i:s\Z', strtotime( end( $pagina )['createdTime'] ) );
@@ -181,6 +193,24 @@ class SSFA_Vendite {
 		$d['ordini_finiti'] = empty( $r['body']['pagination']['nextToken'] );
 		$d['messaggio']     = sprintf( 'Ordini Amazon importati: %d (letti fino al %s).', $d['creati'], get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $d['cur_ordini'] ) ), 'd/m/Y H:i' ) );
 		return $d;
+	}
+
+	/**
+	 * Ordini Amazon in attesa di pagamento (non ancora importati) creati tra $dal e $al (Y-m-d, ora del sito):
+	 * array( numero, importo IVA inclusa ). $log: '' tutti, 'fba' o 'diretto'.
+	 */
+	public static function in_attesa( $dal = '', $al = '', $log = '' ) {
+		$n   = 0;
+		$tot = 0.0;
+		foreach ( (array) ( get_option( self::OPZ, array() )['pend_info'] ?? array() ) as $x ) {
+			$g = substr( (string) $x['data'], 0, 10 );
+			if ( ( $dal && $g < substr( $dal, 0, 10 ) ) || ( $al && $g > substr( $al, 0, 10 ) ) || ( 'fba' === $log && empty( $x['fba'] ) ) || ( 'diretto' === $log && ! empty( $x['fba'] ) ) ) {
+				continue;
+			}
+			++$n;
+			$tot += (float) $x['tot'];
+		}
+		return array( $n, round( $tot, 2 ) );
 	}
 
 	/** Numero Amazon => id ordine WooCommerce. */
