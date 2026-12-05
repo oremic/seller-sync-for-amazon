@@ -681,6 +681,7 @@ class SSFA_Gls {
 			'avviso' => $avviso,
 			'prod'   => (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ),
 			'ind'    => (string) ( $d['indirizzo'] ?? '' ),
+			'wc'     => (int) ( $s['sito'] ?? 0 ), // ordine del sito: alla trasmissione diventa Completato
 		);
 		update_option( self::OPZ, $tutte, false );
 		// Telefono e indirizzo restano salvati con il numero di spedizione, come per SDA (avvisi e resi).
@@ -760,7 +761,17 @@ class SSFA_Gls {
 			usleep( 500000 );
 		}
 		update_option( self::OPZ, $tutte, false );
-		$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
+		// Ordini del sito: Completato con nota al cliente e link al tracking (come faceva Sell&Send).
+		$sito = 0;
+		foreach ( $amz as $t ) {
+			$w = ! empty( $tutte[ $t ]['wc'] ) && function_exists( 'wc_get_order' ) ? wc_get_order( (int) $tutte[ $t ]['wc'] ) : null;
+			if ( $w && $w->has_status( array( 'processing', 'on-hold' ) ) ) {
+				$w->add_order_note( 'Spedito con GLS, tracking ' . $t . ': ' . SSFA_Spedizioni::link( $t, 'GLS' ), 1 );
+				$w->update_status( 'completed', 'Affidato a GLS (' . $t . ').' );
+				++$sito;
+			}
+		}
+		$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $sito ? sprintf( ' %d ordini del sito segnati Completati con il tracking.', $sito ) : '' ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
 		return array( $ok, $msg );
 	}
 
