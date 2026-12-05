@@ -306,6 +306,10 @@ class SSFA_Etichette {
 				$sku[]  = $q . '× ' . ( $p && $p->get_sku() ? $p->get_sku() : $it->get_name() );
 				$peso  += $p ? (float) $p->get_weight() * $q : 0;
 			}
+			$ps = class_exists( 'SSFA_Pesi' ) ? SSFA_Pesi::di_sku( implode( ', ', $sku ) ) : null;
+			if ( $ps ) {
+				$peso = $ps['reale'];
+			}
 			$out[] = array(
 				'id'           => self::SITO + $o->get_id(),
 				'sito'         => $o->get_id(),
@@ -969,7 +973,7 @@ class SSFA_Etichette {
 			update_option( SSFA_Gls::AUTO, array( 'gls_sera' => empty( $au['gls_sera'] ) ? 0 : 1, 'sda_sera' => empty( $au['sda_sera'] ) ? 0 : 1, 'ora' => $ora, 'anche_non_stampate' => empty( $au['anche_non_stampate'] ) ? 0 : 1 ), false );
 			SSFA_Gls::pianifica_sera();
 		}
-		$sub = in_array( $_POST['c_sub'] ?? '', array( 'gls', 'sda', 'altri' ), true ) ? $_POST['c_sub'] : 'gls'; // phpcs:ignore
+		$sub = in_array( $_POST['c_sub'] ?? '', array( 'gls', 'sda', 'pesi', 'altri' ), true ) ? $_POST['c_sub'] : 'gls'; // phpcs:ignore
 		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'c' => $sub, 'salvato' => 1 ) ) );
 		exit;
 	}
@@ -979,7 +983,8 @@ class SSFA_Etichette {
 		$c   = self::corrieri();
 		$q   = self::quando();
 		$s   = ssfa_settings();
-		$sub = in_array( $_GET['c'] ?? '', array( 'gls', 'sda', 'altri' ), true ) ? $_GET['c'] : 'gls'; // phpcs:ignore
+		$sub = in_array( $_GET['c'] ?? '', array( 'gls', 'sda', 'pesi', 'altri' ), true ) ? $_GET['c'] : 'gls'; // phpcs:ignore
+		echo self::CSS_PROD; // phpcs:ignore
 		// I pulsanti "Salva e prova" degli accessi sono in admin.js (come in Amazon Sync).
 		wp_enqueue_script( 'ssfa-admin', SSFA_URL . 'assets/admin.js', array( 'jquery' ), SSFA_VERSION, true );
 		wp_localize_script( 'ssfa-admin', 'SSFA', array( 'ajax' => admin_url( 'admin-ajax.php' ), 'nonce' => wp_create_nonce( 'ssfa_ajax' ) ) );
@@ -989,7 +994,7 @@ class SSFA_Etichette {
 			echo '<div class="notice notice-success inline"><p>Impostazioni dei corrieri salvate.</p></div>';
 		}
 		echo '<div class="ssfa-barra" style="margin:0 0 12px">';
-		foreach ( array( 'gls' => '🟡 GLS', 'sda' => '🔵 SDA · spedireonline', 'altri' => '➕ Altri corrieri' ) as $k => $n ) {
+		foreach ( array( 'gls' => '🟡 GLS', 'sda' => '🔵 SDA · spedireonline', 'pesi' => '📦 Pesi e volumi', 'altri' => '➕ Altri corrieri' ) as $k => $n ) {
 			printf( '<a href="#" class="ssfa-chip ssfa-csub%s" data-c="%s">%s</a>', $sub === $k ? ' on' : '', esc_attr( $k ), esc_html( $n ) );
 		}
 		echo '</div>';
@@ -1060,14 +1065,19 @@ class SSFA_Etichette {
 		// ---- Altri ----
 		echo '<div class="ssfa-cp" data-c="altri"><div class="ssfa-box" style="margin:0 0 12px"><h3 style="margin:0 0 6px">➕ Altri corrieri (BRT, TNT, Poste…)</h3><p>Non ancora collegati. Quando hai un contratto, chiedi al corriere i dati del <strong>web service etichette</strong> (codice cliente, utente/password o chiave API, codice contratto): li aggiungo qui come sotto-scheda, con accesso, tariffe e automatismi come per GLS e SDA.</p></div></div>';
 
-		echo '<p><button class="button button-primary">💾 Salva</button></p></form>';
+		echo '<p class="ssfa-csalva"><button class="button button-primary">💾 Salva</button></p></form>';
+		echo '<div class="ssfa-cp" data-c="pesi">';
+		if ( class_exists( 'SSFA_Pesi' ) ) {
+			SSFA_Pesi::sezione();
+		}
+		echo '</div>';
 		// Sedi GLS (moduli propri, fuori dal modulo dei corrieri).
 		echo '<div class="ssfa-cp" data-c="gls">';
 		if ( class_exists( 'SSFA_Spedizioni' ) ) {
 			SSFA_Spedizioni::sezione_sedi();
 		}
 		echo '</div></div>';
-		echo '<script>jQuery(function($){function vai(c){$(".ssfa-cp").removeClass("on").filter("[data-c="+c+"]").addClass("on");$(".ssfa-csub").removeClass("on").filter("[data-c="+c+"]").addClass("on");$("#ssfa-c-sub").val(c);try{localStorage.setItem("ssfaCorrSub",c)}catch(e){}var u=new URL(location.href);u.searchParams.set("c",c);history.replaceState(null,"",u);}$(document).on("click",".ssfa-csub",function(e){e.preventDefault();vai($(this).data("c"));});var c=new URLSearchParams(location.search).get("c");try{c=c||localStorage.getItem("ssfaCorrSub")}catch(e){}vai(c||"gls");$("details.ssfa-det").each(function(){var k="ssfaDet_"+$(this).data("k");try{if(localStorage.getItem(k)==="1")this.open=true;}catch(e){}$(this).on("toggle",function(){try{localStorage.setItem(k,this.open?"1":"0")}catch(e){}});});});</script>';
+		echo '<script>jQuery(function($){function vai(c){$(".ssfa-cp").removeClass("on").filter("[data-c="+c+"]").addClass("on");$(".ssfa-csub").removeClass("on").filter("[data-c="+c+"]").addClass("on");$("#ssfa-c-sub").val(c);$(".ssfa-csalva").toggle(c!=="pesi");try{localStorage.setItem("ssfaCorrSub",c)}catch(e){}var u=new URL(location.href);u.searchParams.set("c",c);history.replaceState(null,"",u);}$(document).on("click",".ssfa-csub",function(e){e.preventDefault();vai($(this).data("c"));});var c=new URLSearchParams(location.search).get("c");try{c=c||localStorage.getItem("ssfaCorrSub")}catch(e){}vai(c||"gls");$("details.ssfa-det").each(function(){var k="ssfaDet_"+$(this).data("k");try{if(localStorage.getItem(k)==="1")this.open=true;}catch(e){}$(this).on("toggle",function(){try{localStorage.setItem(k,this.open?"1":"0")}catch(e){}});});});</script>';
 	}
 
 	/* ---------- Pagina: schede GLS · SDA · Tracking · Affidate (stile Sell&Send) ---------- */
@@ -1229,10 +1239,12 @@ class SSFA_Etichette {
 		$st = '';
 		if ( ! $css ) {
 			$css = true;
-			$st  = '<style>.ssfa-prod{position:relative;display:inline-block;cursor:help;font-family:monospace;font-size:12px;background:#f0f0f1;border-radius:4px;padding:2px 6px;white-space:nowrap}.ssfa-prod .ssfa-prod-tip{display:none;position:absolute;z-index:50;left:0;top:100%;margin-top:4px;width:360px;white-space:normal;font-family:inherit;font-size:12px;background:#fff;border:1px solid #c3c4c7;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;color:#1d2327}.ssfa-prod:hover .ssfa-prod-tip{display:block}</style>';
+			$st  = self::CSS_PROD;
 		}
 		return $st . '<span class="ssfa-prod">' . esc_html( $sku ) . '<span class="ssfa-prod-tip">' . esc_html( $tutto ) . '</span></span>';
 	}
+
+	const CSS_PROD = '<style>.ssfa-prod{position:relative;display:inline-block;cursor:help;font-family:monospace;font-size:12px;background:#f0f0f1;border-radius:4px;padding:2px 6px;white-space:nowrap}.ssfa-prod .ssfa-prod-tip{display:none;position:absolute;z-index:50;left:0;top:100%;margin-top:4px;width:360px;white-space:normal;font-family:inherit;font-size:12px;background:#fff;border:1px solid #c3c4c7;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;color:#1d2327}.ssfa-prod:hover .ssfa-prod-tip{display:block}</style>';
 
 	private static function tabella_attesa( $att, $amz, $modo ) {
 		$gls_on  = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo();
@@ -1264,7 +1276,8 @@ class SSFA_Etichette {
 		if ( $vedi_c ) {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th>Località</th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Costo ' . ( 'gls' === $modo ? 'GLS' : 'SDA' ) . '</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
+		echo '<style>#ssfa-et-att{--ssfa-loc:clamp(200px,26vw,560px)}#ssfa-et-att .ssfa-loc{max-width:var(--ssfa-loc);display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px}#ssfa-et-att .ssfa-ind{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ssfa-et-att .ssfa-th-res{resize:horizontal;overflow:hidden;width:var(--ssfa-loc);min-width:120px;max-width:70vw}</style><script>jQuery(function($){var t=document.getElementById("ssfa-et-att"),h=t&&t.querySelector(".ssfa-th-res");if(!h)return;try{var w=localStorage.getItem("ssfaLocW");if(w)t.style.setProperty("--ssfa-loc",w+"px");}catch(e){}if(window.ResizeObserver){var p=0;new ResizeObserver(function(){var w=Math.round(h.getBoundingClientRect().width);if(!p){p=w;return;}if(Math.abs(w-p)<2)return;p=w;t.style.setProperty("--ssfa-loc",w+"px");try{localStorage.setItem("ssfaLocW",w)}catch(e){}}).observe(h);}$(h).on("dblclick",function(){t.style.removeProperty("--ssfa-loc");try{localStorage.removeItem("ssfaLocW")}catch(e){}});});</script>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Costo ' . ( 'gls' === $modo ? 'GLS' : 'SDA' ) . '</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $righe as $s ) {
 			$id    = (int) $s['id'];
 			$d     = (array) ( $s['destinatario'] ?? array() );
@@ -1275,7 +1288,10 @@ class SSFA_Etichette {
 			$v     = $gls_on && 'gls' === $modo ? SSFA_Gls::verifica( $d ) : array();
 			$dots  = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata (GLS)"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
 			$colli = max( 1, (int) ( $s['colli'] ?? 1 ) );
-			$peso  = (float) ( $s['peso'] ?? 0 ) ?: $peso_d * $colli;
+			$ps    = class_exists( 'SSFA_Pesi' ) ? SSFA_Pesi::di( $s, $amz ) : null;
+			$reale = (float) ( $s['peso'] ?? 0 ) ?: ( $ps ? $ps['reale'] : 0 );
+			$peso  = $ps ? max( $reale, $ps[ 'gls' === $modo ? 'gls' : 'sda' ] ) : ( $reale ?: $peso_d * $colli ); // tassabile per il costo
+			$kg    = $ps || $reale ? '<span title="' . esc_attr( 'Peso reale ' . number_format_i18n( $reale, 2 ) . ' kg' . ( $ps ? ' · volume ' . number_format_i18n( $ps[ 'gls' === $modo ? 'vgls' : 'vsda' ], 2 ) . ' kg · tassabile ' . number_format_i18n( $peso, 2 ) . ' kg' : '' ) ) . '">' . esc_html( $colli . ' / ' . number_format_i18n( $peso, 1 ) ) . ( $ps && $peso > $reale ? ' <small style="color:#996800">vol</small>' : '' ) . '</span>' : '<span style="color:#8c8f94" title="Peso non noto: si usa quello scritto in alto (kg per collo se manca)">' . esc_html( $colli . ' / ≈' . number_format_i18n( $peso, 1 ) ) . '</span>';
 			$costo = self::costo( $modo, $peso / $colli, $colli, array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) ) );
 			$no    = 'gls' === $modo && '' !== $isola;
 			printf(
@@ -1286,9 +1302,9 @@ class SSFA_Etichette {
 				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
 				esc_html( (string) ( $s['riferimento'] ?? $id ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ),
 				'<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>', // phpcs:ignore
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
+				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
-				esc_html( $colli . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
+				$kg, // phpcs:ignore
 				null === $costo ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €', // phpcs:ignore
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),

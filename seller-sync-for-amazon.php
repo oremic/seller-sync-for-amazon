@@ -3,7 +3,7 @@
  * Plugin Name: Seller Sync for Amazon
  * Plugin URI: https://github.com/oremic/seller-sync-for-amazon
  * Description: Sincronizza prezzi e quantità tra Amazon (Seller Central, SP-API) e WooCommerce, crea prodotti da Amazon al sito e dal sito ad Amazon, genera contenuti A+.
- * Version: 1.48.0
+ * Version: 1.49.0
  * Author: oremic
  * Author URI: https://github.com/oremic
  * Requires PHP: 8.0
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSFA_VERSION', '1.48.0' );
+define( 'SSFA_VERSION', '1.49.0' );
 define( 'SSFA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SSFA_URL', plugin_dir_url( __FILE__ ) );
 
@@ -37,6 +37,7 @@ require_once SSFA_DIR . 'includes/class-vendite.php';
 require_once SSFA_DIR . 'includes/class-ordini-amz.php';
 require_once SSFA_DIR . 'includes/class-fatture.php';
 require_once SSFA_DIR . 'includes/class-etichette.php';
+require_once SSFA_DIR . 'includes/class-pesi.php';
 require_once SSFA_DIR . 'includes/class-resi.php';
 require_once SSFA_DIR . 'includes/class-gls.php';
 require_once SSFA_DIR . 'includes/class-admin.php';
@@ -173,6 +174,7 @@ SSFA_Vendite::init();
 SSFA_Ordini_Amz::init();
 SSFA_Fatture::init();
 SSFA_Etichette::init();
+SSFA_Pesi::init();
 SSFA_Resi::init();
 SSFA_Gls::init();
 

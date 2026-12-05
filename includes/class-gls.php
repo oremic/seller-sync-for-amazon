@@ -993,6 +993,12 @@ class SSFA_Gls {
 				$err[] = $rif . ': ' . $sc . ', lasciata per SDA';
 				continue;
 			}
+			if ( ! (float) ( $s['peso'] ?? 0 ) && class_exists( 'SSFA_Pesi' ) ) {
+				$ps = SSFA_Pesi::di( $s, $amz );
+				if ( $ps ) {
+					$s['peso'] = $ps['reale']; // sull'etichetta il peso reale (teglie + imballo)
+				}
+			}
 			$r = self::crea( $s, $peso );
 			if ( is_wp_error( $r ) && 'ssfa_gls_stradario' === $r->get_error_code() ) {
 				$d                   = (array) ( $s['destinatario'] ?? array() );
