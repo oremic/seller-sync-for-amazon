@@ -107,13 +107,18 @@ class SSFA_Admin {
 		}
 		echo '<p class="ssfa-sotto">I pezzi singoli che compri dal fornitore, con il costo <strong>senza IVA</strong>. Scrivi il costo una volta qui: tutti i prodotti che li contengono (singoli, confezioni, kit) si aggiornano. «Proponi composizioni» compila da solo il costo dei prodotti che non ce l\'hanno, leggendo misure e pezzi dal titolo.</p>';
 		echo '<p style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="search" id="ssfa-art-cerca" placeholder="Cerca codice o descrizione" style="width:260px"> <button type="button" class="button" id="ssfa-art-riga">+ Nuovo articolo</button> <button type="button" class="button button-primary" id="ssfa-art-salva">Salva costi</button> <span id="ssfa-art-esito"></span> <button type="button" class="button" id="ssfa-proponi" style="margin-left:auto">Proponi composizioni</button> <span id="ssfa-proponi-esito"></span></p>';
-		echo '<table class="widefat striped" id="ssfa-articoli-tab" style="max-width:900px"><thead><tr><th style="width:170px">Codice</th><th>Descrizione</th><th style="width:150px">Costo € <small>(senza IVA)</small></th><th style="width:100px">Usato in</th></tr></thead><tbody>';
+		echo '<table class="widefat striped" id="ssfa-articoli-tab" style="max-width:1100px"><thead><tr><th style="width:170px">Codice</th><th>Descrizione</th><th style="width:150px">Costo € <small>(senza IVA)</small></th><th style="width:90px" title="Peso del pezzo senza imballo">Peso kg</th><th style="width:110px" title="Scatola di spedizione in cm (LxPxH). Vuoto per le teglie: si usa la scatola standard 40x20, 40x34 o 60x40">Scatola cm</th><th style="width:100px">Usato in</th></tr></thead><tbody>';
 		foreach ( $art + array( '' => array( 'nome' => '', 'costo' => null ) ) as $cod => $a ) {
 			printf(
-				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:150px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" inputmode="decimal" value="%s" style="width:110px" placeholder="€ senza IVA"></td><td>%s</td></tr>',
+				'<tr><td><input class="ssfa-art-cod" value="%s" style="width:150px" placeholder="es. T40X30"></td><td><input class="ssfa-art-nome" value="%s" style="width:100%%" placeholder="es. Teglia ferro blu 40x30"></td><td><input class="ssfa-art-costo" type="text" inputmode="decimal" value="%s" style="width:110px" placeholder="€ senza IVA"></td><td><input class="ssfa-art-peso" type="text" inputmode="decimal" value="%s" style="width:70px;%s" placeholder="kg"%s></td><td><input class="ssfa-art-box" value="%s" style="width:95px;font-family:monospace;font-size:12px" placeholder="%s"></td><td>%s</td></tr>',
 				esc_attr( $cod ),
 				esc_attr( $a['nome'] ),
 				esc_attr( null === $a['costo'] ? '' : $a['costo'] ),
+				esc_attr( isset( $a['peso'] ) && null !== $a['peso'] ? $a['peso'] : '' ),
+				! empty( $a['stima'] ) ? 'background:#fcf9e8' : '',
+				! empty( $a['stima'] ) ? ' title="Peso stimato: scrivi quello vero"' : '',
+				esc_attr( $a['box'] ?? '' ),
+				preg_match( '/^[TA]\d+X\d+$/', (string) $cod ) ? 'teglia: auto' : 'LxPxH',
 				$cod && isset( $uso[ $cod ] ) ? (int) $uso[ $cod ] . ( 1 === $uso[ $cod ] ? ' prodotto' : ' prodotti' ) : ''
 			);
 		}
@@ -137,7 +142,7 @@ class SSFA_Admin {
 	});
 	$('#ssfa-art-salva').on('click', function () {
 		var righe = $('#ssfa-articoli-tab tbody tr').map(function () {
-			return { codice: $(this).find('.ssfa-art-cod').val(), nome: $(this).find('.ssfa-art-nome').val(), costo: $(this).find('.ssfa-art-costo').val() };
+			return { codice: $(this).find('.ssfa-art-cod').val(), nome: $(this).find('.ssfa-art-nome').val(), costo: $(this).find('.ssfa-art-costo').val(), peso: $(this).find('.ssfa-art-peso').val(), box: $(this).find('.ssfa-art-box').val() };
 		}).get();
 		$('#ssfa-art-esito').text('Salvataggio…');
 		$.post(ajaxurl, { action: 'ssfa_articoli', _ajax_nonce: nonce, righe: JSON.stringify(righe) }, function (r) {

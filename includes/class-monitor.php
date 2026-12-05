@@ -598,6 +598,7 @@ class SSFA_Monitor {
 	}
 
 	public static function salva_articoli( $righe ) {
+		$old = self::articoli();
 		$out = array();
 		foreach ( (array) $righe as $r ) {
 			$cod = strtoupper( preg_replace( '/[^A-Za-z0-9_.\-]/', '', (string) ( $r['codice'] ?? '' ) ) );
@@ -609,6 +610,19 @@ class SSFA_Monitor {
 				'nome'  => sanitize_text_field( (string) ( $r['nome'] ?? '' ) ),
 				'costo' => '' === $c ? null : round( max( 0, (float) $c ), 2 ),
 			);
+			// Peso (kg) e scatola (cm, LxPxH) per la spedizione: se la riga non li porta restano quelli salvati.
+			if ( array_key_exists( 'peso', $r ) ) {
+				$p                     = trim( str_replace( ',', '.', (string) $r['peso'] ) );
+				$out[ $cod ]['peso']   = '' === $p ? null : round( max( 0, (float) $p ), 3 );
+				$out[ $cod ]['box']    = preg_match( '/^\d+(\.\d+)?x\d+(\.\d+)?x\d+(\.\d+)?$/', strtolower( str_replace( array( ' ', ',' ), array( '', '.' ), (string) ( $r['box'] ?? '' ) ) ) ) ? strtolower( str_replace( array( ' ', ',' ), array( '', '.' ), (string) $r['box'] ) ) : '';
+				$out[ $cod ]['stima']  = ! empty( $old[ $cod ]['stima'] ) && (string) ( $old[ $cod ]['peso'] ?? '' ) === (string) $out[ $cod ]['peso'] ? 1 : 0;
+			} else {
+				foreach ( array( 'peso', 'box', 'stima' ) as $k ) {
+					if ( isset( $old[ $cod ][ $k ] ) ) {
+						$out[ $cod ][ $k ] = $old[ $cod ][ $k ];
+					}
+				}
+			}
 		}
 		ksort( $out, SORT_NATURAL );
 		update_option( 'ssfa_articoli', $out, false );
