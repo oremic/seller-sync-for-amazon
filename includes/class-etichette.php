@@ -253,7 +253,19 @@ class SSFA_Etichette {
 			if ( is_wp_error( $b ) ) {
 				return $b;
 			}
-			$tutte = array_merge( $tutte, (array) ( $b['spedizioni'] ?? array() ) );
+			foreach ( (array) ( $b['spedizioni'] ?? array() ) as $s ) {
+				// Provincia dal comune + CAP (stradario GLS); se non si trova, dal nome scritto dal cliente ("Padova" → PD).
+				$pv = (string) ( $s['destinatario']['provincia'] ?? '' );
+				$sg = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::provincia_da_comune( $s['destinatario']['localita'] ?? '', $s['destinatario']['cap'] ?? '' ) : '';
+				if ( ! $sg && ! self::provincia_ok( $pv ) ) {
+					$sg = self::sigla_provincia( $pv );
+				}
+				if ( $sg && strtoupper( trim( $pv ) ) !== $sg ) {
+					$s['destinatario']['provincia']      = $sg;
+					$s['destinatario']['provincia_orig'] = '' === trim( $pv ) ? '(vuota)' : $pv;
+				}
+				$tutte[] = $s;
+			}
 			if ( count( $tutte ) >= (int) ( $b['totale'] ?? 0 ) || empty( $b['spedizioni'] ) ) {
 				break;
 			}
@@ -262,6 +274,59 @@ class SSFA_Etichette {
 	}
 
 	const SIGLE = 'AG,AL,AN,AO,AP,AQ,AR,AT,AV,BA,BG,BI,BL,BN,BO,BR,BS,BT,BZ,CA,CB,CE,CH,CL,CN,CO,CR,CS,CT,CZ,EN,FC,FE,FG,FI,FM,FR,GE,GO,GR,IM,IS,KR,LC,LE,LI,LO,LT,LU,MB,MC,ME,MI,MN,MO,MS,MT,NA,NO,NU,OR,PA,PC,PD,PE,PG,PI,PN,PO,PR,PT,PU,PV,PZ,RA,RC,RE,RG,RI,RM,RN,RO,SA,SI,SO,SP,SR,SS,SU,SV,TA,TE,TN,TO,TP,TR,TS,TV,UD,VA,VB,VC,VE,VI,VR,VT,VV';
+
+	/**
+	 * Sigla della provincia da come l'ha scritta il cliente: "Padova" → PD, "monza brianza" → MB,
+	 * "Forli Cesena" → FC, "pd." → PD. Nomi dall'elenco province italiane di WooCommerce. '' se non si capisce.
+	 */
+	public static function sigla_provincia( $p ) {
+		$p = trim( (string) $p );
+		if ( '' === $p ) {
+			return '';
+		}
+		$up = strtoupper( preg_replace( '/[^a-z]/i', '', $p ) );
+		if ( self::provincia_ok( $up ) ) {
+			return $up; // "pd." / "(PD)" / "P.D."
+		}
+		$pulisci = function ( $t ) {
+			$t = strtolower( remove_accents( (string) $t ) );
+			$t = preg_replace( '/\b(provincia|prov|citta|metropolitana|di|del|della|dell|e|ed|the|province|of)\b/', ' ', preg_replace( '/[^a-z]+/', ' ', $t ) );
+			return preg_replace( '/\s+/', '', $t );
+		};
+		$x     = $pulisci( $p );
+		$nomi  = function_exists( 'WC' ) && WC()->countries ? (array) WC()->countries->get_states( 'IT' ) : array();
+		$alias = array( 'monza' => 'MB', 'brianza' => 'MB', 'bozen' => 'BZ', 'altoadige' => 'BZ', 'sudtirol' => 'BZ', 'sudtirolo' => 'BZ', 'forli' => 'FC', 'cesena' => 'FC', 'pesaro' => 'PU', 'urbino' => 'PU', 'massa' => 'MS', 'carrara' => 'MS', 'barletta' => 'BT', 'andria' => 'BT', 'trani' => 'BT', 'valledaosta' => 'AO', 'vallee' => 'AO', 'verbania' => 'VB', 'verbano' => 'VB', 'ossola' => 'VB', 'carbonia' => 'SU', 'iglesias' => 'SU', 'medio campidano' => 'SU', 'laquila' => 'AQ', 'aquila' => 'AQ', 'spezia' => 'SP', 'reggiodicalabria' => 'RC', 'reggionellemilia' => 'RE', 'rome' => 'RM', 'milan' => 'MI', 'naples' => 'NA', 'turin' => 'TO', 'florence' => 'FI', 'venice' => 'VE', 'genoa' => 'GE' );
+		if ( '' === $x ) {
+			return '';
+		}
+		foreach ( $nomi as $sg => $n ) {
+			if ( $pulisci( $n ) === $x ) {
+				return $sg; // nome esatto
+			}
+		}
+		if ( isset( $alias[ $x ] ) ) {
+			return $alias[ $x ];
+		}
+		foreach ( $alias as $a => $sg ) {
+			if ( strlen( $a ) >= 5 && false !== strpos( $x, $a ) ) {
+				return $sg; // "monzaebrianza", "provinciadiforlicesena"
+			}
+		}
+		$best = '';
+		$top  = 0;
+		foreach ( $nomi as $sg => $n ) {
+			$nn = $pulisci( $n );
+			if ( strlen( $x ) >= 4 && ( false !== strpos( $x, $nn ) || false !== strpos( $nn, $x ) ) ) {
+				return $sg; // "padovapd", "reggioemiliare"
+			}
+			similar_text( $x, $nn, $pc );
+			if ( $pc > $top ) {
+				$top  = $pc;
+				$best = $sg;
+			}
+		}
+		return $top >= 80 ? $best : ''; // refusi: "Padva", "Trevso"
+	}
 
 	/** La provincia è una sigla italiana valida? */
 	public static function provincia_ok( $p ) {
@@ -1099,7 +1164,7 @@ class SSFA_Etichette {
 				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
 				esc_html( (string) ( $s['riferimento'] ?? $id ) ),
 				$dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ), // phpcs:ignore
-				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
+				esc_html( trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? ' <span class="ssfa-pill rosso">⚠️ da sistemare</span>' : ' <a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false">✏️</a>' ) : '' ), // phpcs:ignore
 				esc_html( (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ) ),
 				esc_html( $colli . ' / ' . number_format_i18n( (float) ( $s['peso'] ?? 0 ), 1 ) ),
 				null === $costo ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €', // phpcs:ignore

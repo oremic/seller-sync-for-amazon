@@ -176,6 +176,43 @@ class SSFA_Gls {
 		return array( $ind, '' );
 	}
 
+	/**
+	 * Provincia del comune dallo stradario GLS (elenco ufficiale di comuni e frazioni con CAP).
+	 * Vale solo se GLS risponde con lo stesso CAP. Cache 60 giorni. '' se non si sa; null se oggi non si chiede più (limite).
+	 */
+	public static function provincia_da_comune( $loc, $cap ) {
+		$loc = trim( (string) $loc );
+		$cap = preg_replace( '/\D/', '', (string) $cap );
+		if ( '' === $loc || 5 !== strlen( $cap ) || ! self::attivo() ) {
+			return '';
+		}
+		$k = 'ssfa_prov_' . md5( strtolower( $loc ) . '|' . $cap );
+		$v = get_transient( $k );
+		if ( false !== $v ) {
+			return 'x' === $v ? '' : $v;
+		}
+		static $chieste = 0;
+		if ( ++$chieste > 15 ) {
+			return null; // le altre al prossimo caricamento
+		}
+		$c = self::cred();
+		$r = wp_remote_post( 'https://checkaddress.gls-italy.com/wsCheckAddress.asmx/CheckAddress', array( 'timeout' => 20, 'body' => array( 'SedeGls' => $c['sede'], 'CodiceClienteGls' => $c['cliente'], 'PasswordClienteGls' => $c['pass'], 'SiglaProvincia' => '', 'Cap' => $cap, 'Localita' => $loc, 'Indirizzo' => '' ) ) );
+		if ( is_wp_error( $r ) || 200 !== wp_remote_retrieve_response_code( $r ) ) {
+			return '';
+		}
+		$sig = array();
+		if ( preg_match_all( '/<Address>(.*?)<\/Address>/s', (string) wp_remote_retrieve_body( $r ), $m ) ) {
+			foreach ( $m[1] as $a ) {
+				if ( preg_match( '/<Cap>(\d{5})<\/Cap>/', $a, $cc ) && $cc[1] === $cap && preg_match( '/<SiglaProvincia>([A-Z]{2})<\/SiglaProvincia>/', $a, $sp ) ) {
+					$sig[ $sp[1] ] = true;
+				}
+			}
+		}
+		$v = 1 === count( $sig ) ? array_key_first( $sig ) : '';
+		set_transient( $k, '' === $v ? 'x' : $v, 60 * DAY_IN_SECONDS );
+		return $v;
+	}
+
 	public static function verifica( $d ) {
 		$d['indirizzo'] = self::dividi( $d['indirizzo'] ?? '' )[0];
 		$c    = self::cred();
