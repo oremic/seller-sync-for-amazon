@@ -959,13 +959,18 @@ class SSFA_Etichette {
 			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
 		}
 		update_option( self::CORRIERI, $c, false );
+		if ( isset( $_POST['gls_sede'], $_POST['so_email'], $_POST['ss_email'] ) && class_exists( 'SSFA_Admin' ) ) {
+			$old = (array) get_option( 'ssfa_settings', array() );
+			update_option( 'ssfa_settings', array_merge( $old, SSFA_Admin::corrieri_da_post( ssfa_settings() ) ), false );
+		}
 		if ( class_exists( 'SSFA_Gls' ) ) {
 			$au  = (array) wp_unslash( $_POST['auto'] ?? array() ); // phpcs:ignore
 			$ora = preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', (string) ( $au['ora'] ?? '' ) ) ? $au['ora'] : '19:00';
 			update_option( SSFA_Gls::AUTO, array( 'gls_sera' => empty( $au['gls_sera'] ) ? 0 : 1, 'sda_sera' => empty( $au['sda_sera'] ) ? 0 : 1, 'ora' => $ora, 'anche_non_stampate' => empty( $au['anche_non_stampate'] ) ? 0 : 1 ), false );
 			SSFA_Gls::pianifica_sera();
 		}
-		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'salvato' => 1 ) ) );
+		$sub = in_array( $_POST['c_sub'] ?? '', array( 'gls', 'sda', 'altri' ), true ) ? $_POST['c_sub'] : 'gls'; // phpcs:ignore
+		wp_safe_redirect( self::url( array( 'vista' => 'corrieri', 'c' => $sub, 'salvato' => 1 ) ) );
 		exit;
 	}
 
@@ -973,18 +978,31 @@ class SSFA_Etichette {
 	private static function sezione_corrieri() {
 		$c   = self::corrieri();
 		$q   = self::quando();
+		$s   = ssfa_settings();
+		$sub = in_array( $_GET['c'] ?? '', array( 'gls', 'sda', 'altri' ), true ) ? $_GET['c'] : 'gls'; // phpcs:ignore
+		// I pulsanti "Salva e prova" degli accessi sono in admin.js (come in Amazon Sync).
+		wp_enqueue_script( 'ssfa-admin', SSFA_URL . 'assets/admin.js', array( 'jquery' ), SSFA_VERSION, true );
+		wp_localize_script( 'ssfa-admin', 'SSFA', array( 'ajax' => admin_url( 'admin-ajax.php' ), 'nonce' => wp_create_nonce( 'ssfa_ajax' ) ) );
+		echo '<style>.ssfa-det{background:#fff;border:1px solid #dcdcde;border-radius:8px;margin:0 0 12px}.ssfa-det>summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:14px;list-style:none;display:flex;gap:8px;align-items:center}.ssfa-det>summary::-webkit-details-marker{display:none}.ssfa-det>summary:before{content:"▸";color:#787c82}.ssfa-det[open]>summary:before{content:"▾"}.ssfa-det>summary small{font-weight:400;color:#646970;margin-left:auto}.ssfa-det>.in{padding:0 14px 14px}.ssfa-det .form-table th{width:170px}.ssfa-cp{display:none}.ssfa-cp.on{display:block}</style>';
 		echo '<div style="padding:4px 16px 0">';
 		if ( ! empty( $_GET['salvato'] ) ) { // phpcs:ignore
-			echo '<div class="notice notice-success inline"><p>Tariffe salvate.</p></div>';
+			echo '<div class="notice notice-success inline"><p>Impostazioni dei corrieri salvate.</p></div>';
 		}
-		echo '<p class="ssfa-sotto">Le tue tariffe di contratto: servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong> GLS. Restano nel database del sito. Le fasce valgono per collo (fino a … kg); oltre l\'ultima fascia si aggiunge il prezzo per ogni kg in più. Il “suppl. fascia” è un importo fisso per collo che cambia con il peso (es. SCS di SDA). I supplementi in % si calcolano sui noli (es. carburante); quelli “a mano” sono solo un promemoria e non entrano nella stima.</p>';
-		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_corrieri">%s<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px">', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_corrieri', '_wpnonce', true, false ) ); // phpcs:ignore
-		foreach ( array( 'gls' => array( '🟡 GLS', '#061ab1' ), 'sda' => array( '🔵 SDA', '#0b5fa5' ) ) as $k => $info ) {
+		echo '<div class="ssfa-barra" style="margin:0 0 12px">';
+		foreach ( array( 'gls' => '🟡 GLS', 'sda' => '🔵 SDA · spedireonline', 'altri' => '➕ Altri corrieri' ) as $k => $n ) {
+			printf( '<a href="#" class="ssfa-chip ssfa-csub%s" data-c="%s">%s</a>', $sub === $k ? ' on' : '', esc_attr( $k ), esc_html( $n ) );
+		}
+		echo '</div>';
+		$det = function ( $id, $titolo, $nota, $html ) {
+			printf( '<details class="ssfa-det" data-k="%s"><summary>%s<small>%s</small></summary><div class="in">%s</div></details>', esc_attr( $id ), esc_html( $titolo ), esc_html( $nota ), $html ); // phpcs:ignore
+		};
+		$riga = fn( $t, $h ) => '<table class="form-table" role="presentation"><tr><th scope="row">' . esc_html( $t ) . '</th><td>' . $h . '</td></tr></table>';
+		$tariffe = function ( $k, $info ) use ( $c, $q ) {
 			$t     = $c[ $k ];
 			$fasce = array_pad( (array) $t['fasce'], max( 6, count( (array) $t['fasce'] ) + 2 ), array( '', '', '' ) );
 			$supp  = array_pad( (array) $t['supp'], max( 6, count( (array) $t['supp'] ) + 2 ), array( 'nome' => '', 'valore' => '', 'tipo' => 'eur', 'quando' => 'sempre' ) );
 			$v     = fn( $x, $dec = 2 ) => '' === $x ? '' : number_format( (float) $x, $dec, ',', '' );
-			printf( '<div class="ssfa-box" style="border-top:4px solid %s"><h3 style="margin:0 0 10px">%s</h3><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th><th>Suppl. fascia (€) <small>es. SCS</small></th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
+			printf( '<div class="ssfa-box" style="border-top:4px solid %s;margin:0"><span style="display:none">%s</span><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th><th>Suppl. fascia (€) <small>es. SCS</small></th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
 			foreach ( $fasce as $f ) {
 				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
@@ -1007,25 +1025,49 @@ class SSFA_Etichette {
 			}
 			$es = self::costo( $k, 2, 1 );
 			printf( '</tbody></table><p class="ssfa-sotto" style="margin:8px 0 0">Esempio: 1 collo da 2 kg = %s</p></div>', null === $es ? 'tariffa non impostata' : esc_html( number_format_i18n( $es, 2 ) . ' €' . ( ( $z = self::costo( $k, 2, 1, array( 'ztl' => true ) ) ) !== $es ? ' (con ZTL ' . number_format_i18n( $z, 2 ) . ' €)' : '' ) ) );
+		};
+		$buf = function ( $f ) {
+			ob_start();
+			$f();
+			return ob_get_clean();
+		};
+		$es  = fn( $k ) => self::costo( $k, 2, 1 );
+		$au  = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::auto() : array();
+		$ult = get_option( 'ssfa_auto_ultimo' );
+		$pro = wp_next_scheduled( 'ssfa_cron_gls_sera' );
+		$sca = get_option( 'ssfa_scarica_ultimo' );
+		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_corrieri"><input type="hidden" name="c_sub" value="%s" id="ssfa-c-sub">%s', esc_url( admin_url( 'admin-post.php' ) ), esc_attr( $sub ), wp_nonce_field( 'ssfa_corrieri', '_wpnonce', true, false ) ); // phpcs:ignore
+
+		// ---- GLS ----
+		echo '<div class="ssfa-cp" data-c="gls">';
+		$det( 'gls-acc', '🔑 Accesso GLS Italia', ! empty( $s['gls_ws_cliente'] ) ? '✅ etichette collegate (' . $s['gls_sede'] . ' ' . $s['gls_ws_cliente'] . ')' : 'etichette non collegate', $riga( 'GLS Italia', SSFA_Admin::campi_corriere( 'gls' ) ) );
+		$det( 'gls-ss', '🔗 GLS Sell&Send', '' !== (string) $s['ss_email'] ? '✅ accesso salvato' : 'non collegato', $riga( 'GLS Sell&Send', SSFA_Admin::campi_corriere( 'sellsend' ) ) );
+		$det( 'gls-tar', '💶 Tariffe GLS', null === $es( 'gls' ) ? 'da impostare' : '1 collo 2 kg ≈ ' . number_format_i18n( $es( 'gls' ), 2 ) . ' €', '<p class="ssfa-sotto">Servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong>. Fasce per collo (fino a … kg); oltre l\'ultima si aggiunge il prezzo per kg. Supplementi in % sui noli (es. carburante); quelli “a mano” sono solo promemoria.</p>' . $buf( fn() => $tariffe( 'gls', array( '🟡 GLS', '#061ab1' ) ) ) );
+		if ( $au ) {
+			$det( 'gls-auto', '⏱️ Automatismi GLS', ! empty( $au['gls_sera'] ) ? '✅ invio serale alle ' . $au['ora'] : 'invio serale spento', sprintf( '<p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS, conferma gli ordini su Amazon e completa quelli del sito. Ti arriva un\'email con l\'esito.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p>', checked( ! empty( $au['gls_sera'] ), true, false ), esc_attr( $au['ora'] ), checked( ! empty( $au['anche_non_stampate'] ), true, false ), $pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ', is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '' ) );
 		}
 		echo '</div>';
-		if ( class_exists( 'SSFA_Gls' ) ) {
-			$au  = SSFA_Gls::auto();
-			$ult = get_option( 'ssfa_auto_ultimo' );
-			$pro = wp_next_scheduled( 'ssfa_cron_gls_sera' );
-			$sca = get_option( 'ssfa_scarica_ultimo' );
-			printf(
-				'<div class="ssfa-box" style="margin-top:16px;border-top:4px solid #061ab1"><h3 style="margin:0 0 8px">⏱️ Automatismi</h3><p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS e conferma gli ordini su Amazon. Ti arriva un\'email con l\'esito. Il pulsante manuale resta come prima.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p><label><input type="checkbox" name="auto[sda_sera]" value="1"%s> <strong>Ritiro SDA automatico ogni sera</strong> alla stessa ora</label> — prenota il ritiro SDA (prima data utile) delle LDV stampate e non ancora affidate. Gli ordini Amazon con LDV SDA li conferma spedireonline.</p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea) e aggiorna gli ordini Amazon.%s Funziona anche a computer spento: lo fa il server.</p></div>',
-				checked( ! empty( $au['gls_sera'] ), true, false ),
-				esc_attr( $au['ora'] ),
-				checked( ! empty( $au['anche_non_stampate'] ), true, false ),
-				checked( ! empty( $au['sda_sera'] ), true, false ),
-				$pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ',
-				is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '',
-				is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : ''
-			);
+
+		// ---- SDA ----
+		echo '<div class="ssfa-cp" data-c="sda">';
+		$det( 'sda-acc', '🔑 Accesso spedireonline (SDA)', ! empty( $s['so_token'] ) ? '✅ token API salvato' . ( ! empty( $s['so_api_user'] ) ? ' · utente API salvato' : '' ) : 'token API mancante', $riga( 'spedireonline.net', SSFA_Admin::campi_corriere( 'sda' ) ) );
+		$det( 'sda-tar', '💶 Tariffe SDA', null === $es( 'sda' ) ? 'da impostare' : '1 collo 2 kg ≈ ' . number_format_i18n( $es( 'sda' ), 2 ) . ' €', $buf( fn() => $tariffe( 'sda', array( '🔵 SDA', '#0b5fa5' ) ) ) );
+		if ( $au ) {
+			$det( 'sda-auto', '⏱️ Automatismi SDA', ! empty( $au['sda_sera'] ) ? '✅ ritiro serale' : 'ritiro serale spento', sprintf( '<p><label><input type="checkbox" name="auto[sda_sera]" value="1"%s> <strong>Ritiro SDA automatico ogni sera</strong></label> alla stessa ora dell\'invio GLS (%s) — prenota il ritiro SDA (prima data utile) delle LDV stampate e non ancora affidate. Gli ordini Amazon con LDV SDA li conferma spedireonline.</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea).%s Funziona anche a computer spento: lo fa il server.</p>', checked( ! empty( $au['sda_sera'] ), true, false ), esc_html( $au['ora'] ), is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : '' ) );
 		}
-		echo '<p><button class="button button-primary">💾 Salva</button></p></form></div>';
+		echo '</div>';
+
+		// ---- Altri ----
+		echo '<div class="ssfa-cp" data-c="altri"><div class="ssfa-box" style="margin:0 0 12px"><h3 style="margin:0 0 6px">➕ Altri corrieri (BRT, TNT, Poste…)</h3><p>Non ancora collegati. Quando hai un contratto, chiedi al corriere i dati del <strong>web service etichette</strong> (codice cliente, utente/password o chiave API, codice contratto): li aggiungo qui come sotto-scheda, con accesso, tariffe e automatismi come per GLS e SDA.</p></div></div>';
+
+		echo '<p><button class="button button-primary">💾 Salva</button></p></form>';
+		// Sedi GLS (moduli propri, fuori dal modulo dei corrieri).
+		echo '<div class="ssfa-cp" data-c="gls">';
+		if ( class_exists( 'SSFA_Spedizioni' ) ) {
+			SSFA_Spedizioni::sezione_sedi();
+		}
+		echo '</div></div>';
+		echo '<script>jQuery(function($){function vai(c){$(".ssfa-cp").removeClass("on").filter("[data-c="+c+"]").addClass("on");$(".ssfa-csub").removeClass("on").filter("[data-c="+c+"]").addClass("on");$("#ssfa-c-sub").val(c);try{localStorage.setItem("ssfaCorrSub",c)}catch(e){}var u=new URL(location.href);u.searchParams.set("c",c);history.replaceState(null,"",u);}$(document).on("click",".ssfa-csub",function(e){e.preventDefault();vai($(this).data("c"));});var c=new URLSearchParams(location.search).get("c");try{c=c||localStorage.getItem("ssfaCorrSub")}catch(e){}vai(c||"gls");$("details.ssfa-det").each(function(){var k="ssfaDet_"+$(this).data("k");try{if(localStorage.getItem(k)==="1")this.open=true;}catch(e){}$(this).on("toggle",function(){try{localStorage.setItem(k,this.open?"1":"0")}catch(e){}});});});</script>';
 	}
 
 	/* ---------- Pagina: schede GLS · SDA · Tracking · Affidate (stile Sell&Send) ---------- */
@@ -1104,7 +1146,6 @@ class SSFA_Etichette {
 		}
 		if ( 'corrieri' === $vista ) {
 			self::sezione_corrieri();
-			SSFA_Spedizioni::sezione_sedi();
 			echo '</div></div>';
 			return;
 		}
