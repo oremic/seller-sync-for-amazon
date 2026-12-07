@@ -1531,7 +1531,7 @@ class SSFA_Gls {
 			echo '</tbody></table><p class="ssfa-sotto">Il pulsante giallo crea il PDF unico alla misura della stampante (con il foglio d\'ordine se spuntato): dopo la stampa le etichette passano al passo 3. Hai già stampato altrove? Usa <strong>✔️ Segna come stampate</strong>.</p>';
 		}
 		if ( 3 === $passo ) {
-			printf( '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button>%s<button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button>%s</div>', $opz, sprintf( $conf, '#ssfa-gls-tab2' ) ); // phpcs:ignore
+			printf( '<div class="ssfa-barra" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-gls-b" data-op="pdf">🖨️ Ristampa PDF</button>%s<button type="button" class="button ssfa-gls-b" data-op="dastampare">↺ Rimetti da stampare</button><button type="button" class="button ssfa-gls-b" data-op="elimina">↩️ Annulla etichetta</button>%s<button type="button" class="button button-primary" id="ssfa-gls-verifica" title="Elenco da stampare e spuntare pacco per pacco mentre il corriere carica, prima di trasmettere">📋 Elenco di verifica</button></div>', $opz, sprintf( $conf, '#ssfa-gls-tab2' ) ); // phpcs:ignore
 			echo '<table class="widefat striped ssfa-tab ssfa-gls-t" id="ssfa-gls-tab2">' . $testa; // phpcs:ignore
 			foreach ( $st as $t => $x ) {
 				$riga( $t, $x, true );
@@ -1547,6 +1547,10 @@ jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
 	var base = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=gls' ) ); ?>, oggi = <?php echo wp_json_encode( current_time( 'Y-m-d' ) ); ?>;
 	var dist = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=gls&_wpnonce=' . $non ) ); ?>, aff = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=affidate' ) ); ?>;
+	$('#ssfa-gls-verifica').on('click', function () {
+		var t = $('#ssfa-gls-tab2 tbody input:checked').map(function () { return this.value; }).get();
+		window.open(dist + '&prima=1' + (t.length ? '&trk=' + t.join(',') : ''), '_blank');
+	});
 	var nomi = { pdf: '🖨️ PDF unico', zpl: 'ZPL', stampate: '✔️ Segna come stampate', elimina: '↩️ Annulla etichetta', chiudi: '📤 Chiudi giornata', dastampare: '↺ Rimetti da stampare' };
 	function scelte(t) { return $(t).find('tbody input:checked').map(function () { return this.value; }).get(); }
 	function agg() {

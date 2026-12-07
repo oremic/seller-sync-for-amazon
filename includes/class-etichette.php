@@ -598,10 +598,15 @@ class SSFA_Etichette {
 		$cor = 'sda' === ( $_GET['corriere'] ?? '' ) ? 'sda' : 'gls'; // phpcs:ignore
 		$g   = preg_match( '/^\d{4}-\d\d-\d\d$/', (string) ( $_GET['giorno'] ?? '' ) ) ? $_GET['giorno'] : current_time( 'Y-m-d' ); // phpcs:ignore
 		$righe = array();
+		// Elenco di verifica prima della trasmissione: le etichette GLS stampate e ancora aperte (o quelle scelte).
+		$prima = 'gls' === $cor && ! empty( $_GET['prima'] ); // phpcs:ignore
+		$sel   = array_filter( array_map( fn( $t ) => strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', $t ) ), explode( ',', (string) ( $_GET['trk'] ?? '' ) ) ) ); // phpcs:ignore
 		if ( 'gls' === $cor && class_exists( 'SSFA_Gls' ) ) {
-			foreach ( SSFA_Gls::elenco() as $t => $x ) {
-				if ( 'aperta' !== $x['stato'] && SSFA_Gls::giorno_affido( $x ) === $g ) {
-					$righe[] = array( $t, $x['rif'], $x['nome'], $x['loc'], (int) $x['colli'], (float) $x['peso'] );
+			foreach ( array_reverse( SSFA_Gls::elenco(), true ) as $t => $x ) {
+				$ok = $prima ? ( 'aperta' === $x['stato'] && ( $sel ? in_array( (string) $t, $sel, true ) : ! empty( $x['stampata'] ) ) ) : ( 'aperta' !== $x['stato'] && SSFA_Gls::giorno_affido( $x ) === $g );
+				if ( $ok ) {
+					$rif = (string) $x['rif'] . ( ! empty( $x['extra'] ) ? ' + ' . implode( ' + ', array_column( (array) $x['extra'], 'rif' ) ) : '' );
+					$righe[] = array( $t, $rif, $x['nome'], $x['loc'], (int) $x['colli'], (float) $x['peso'] );
 				}
 			}
 		} else {
@@ -611,25 +616,49 @@ class SSFA_Etichette {
 				}
 			}
 		}
-		$s    = ssfa_settings();
-		$neg  = get_bloginfo( 'name' );
-		$ind  = trim( get_option( 'woocommerce_store_address', '' ) . ', ' . get_option( 'woocommerce_store_postcode', '' ) . ' ' . get_option( 'woocommerce_store_city', '' ), ', ' );
-		$cod  = 'gls' === $cor && ! empty( $s['gls_cliente'] ) ? 'Cliente GLS ' . $s['gls_cliente'] . ( ! empty( $s['gls_sede'] ) ? ' – sede ' . $s['gls_sede'] : '' ) : '';
+		if ( $prima ) {
+			$g = current_time( 'Y-m-d' );
+		}
+		$s     = ssfa_settings();
+		$neg   = get_bloginfo( 'name' );
+		$ind   = trim( get_option( 'woocommerce_store_address', '' ) . ', ' . get_option( 'woocommerce_store_postcode', '' ) . ' ' . get_option( 'woocommerce_store_city', '' ), ', ' );
+		$cod   = 'gls' === $cor && ! empty( $s['gls_cliente'] ) ? 'Cliente GLS ' . $s['gls_cliente'] . ( ! empty( $s['gls_sede'] ) ? ' – sede ' . $s['gls_sede'] : '' ) : '';
 		$colli = array_sum( array_column( $righe, 4 ) );
 		$kg    = array_sum( array_filter( array_column( $righe, 5 ) ) );
+		$gls   = 'gls' === $cor;
+		$tit   = ( $prima ? 'Elenco spedizioni da trasmettere' : 'Distinta di affidamento' ) . ' ' . ( $gls ? 'GLS' : 'SDA' );
+		// Una pagina A4 finché ci sta (carattere più piccolo con più righe); oltre, più pagine, ognuna da firmare.
+		$max   = 58;
+		$pag   = $righe ? array_chunk( $righe, $max, true ) : array( array() );
+		$np    = count( $pag );
+		$n1    = count( $pag[0] );
+		$fs    = $np > 1 || $n1 > 45 ? 9 : ( $n1 > 30 ? 10.5 : 12 );
+		$pad   = $fs < 10 ? 2 : ( $fs < 12 ? 3 : 5 );
 		header( 'Content-Type: text/html; charset=utf-8' );
-		echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><title>Distinta ' . esc_html( strtoupper( $cor ) . ' ' . wp_date( 'd-m-Y', strtotime( $g . ' 12:00' ) ) ) . '</title><style>body{font:12px Arial,sans-serif;margin:18px;color:#111}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #999;padding:5px 6px;text-align:left}th{background:#eee}td.n{text-align:right}.firme{display:flex;gap:30px;margin-top:28px}.firme div{flex:1;border-top:1px solid #000;padding-top:4px}.testa{display:flex;justify-content:space-between}@media print{button{display:none}body{margin:8mm}}</style></head><body>';
-		printf( '<div class="testa"><div><h1>Distinta di affidamento %s</h1><div><strong>%s</strong><br>%s<br>%s</div></div><div style="text-align:right"><div style="font-size:16px"><strong>%s</strong></div><div>%d spedizioni · %d colli%s</div><button onclick="window.print()" style="margin-top:8px;padding:6px 14px">🖨️ Stampa</button></div></div>', esc_html( 'gls' === $cor ? 'GLS' : 'SDA' ), esc_html( $neg ), esc_html( $ind ), esc_html( $cod ), esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $righe ), $colli, $kg ? ' · ' . esc_html( number_format_i18n( $kg, 1 ) ) . ' kg' : '' );
-		echo '<table><thead><tr><th>#</th><th>Spedizione</th><th>Rif. ordine</th><th>Destinatario</th><th>Località</th><th class="n">Colli</th>' . ( 'gls' === $cor ? '<th class="n">Peso kg</th>' : '' ) . '</tr></thead><tbody>';
-		foreach ( $righe as $i => $r ) {
-			printf( '<tr><td>%d</td><td><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="n">%d</td>%s</tr>', $i + 1, esc_html( $r[0] ), esc_html( $r[1] ), esc_html( $r[2] ), esc_html( $r[3] ), $r[4], 'gls' === $cor ? '<td class="n">' . esc_html( number_format_i18n( (float) $r[5], 1 ) ) . '</td>' : '' );
+		echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><title>' . esc_html( $tit . ' ' . wp_date( 'd-m-Y', strtotime( $g . ' 12:00' ) ) ) . '</title><style>@page{size:A4;margin:8mm}body{font:' . $fs . 'px Arial,sans-serif;margin:14px;color:#111}h1{font-size:16px;margin:0 0 2px}.pg{page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid #999;padding:' . $pad . 'px 5px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}th{background:#eee}td.n,th.n{text-align:right}td.v{width:22px}tr{page-break-inside:avoid}.firme{display:flex;gap:24px;margin-top:16px}.firme div{flex:1;border-top:1px solid #000;padding-top:3px}.testa{display:flex;justify-content:space-between;gap:10px}.ver{background:#fff3cd;border:1px solid #e0b100;padding:6px 8px;margin-top:6px}@media print{button{display:none}body{margin:0}}</style></head><body>';
+		$cum = 0;
+		foreach ( $pag as $i => $pp ) {
+			$pc = array_sum( array_column( $pp, 4 ) );
+			echo '<div class="pg">';
+			printf( '<div class="testa"><div><h1>%s</h1><div><strong>%s</strong> · %s%s</div></div><div style="text-align:right"><div style="font-size:14px"><strong>%s</strong></div><div>%d spedizioni · <strong>%d colli</strong>%s%s</div>%s</div></div>', esc_html( $tit ), esc_html( $neg ), esc_html( $ind ), $cod ? ' · ' . esc_html( $cod ) : '', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $righe ), $colli, $kg ? ' · ' . esc_html( number_format_i18n( $kg, 1 ) ) . ' kg' : '', $np > 1 ? ' · <strong>pagina ' . ( $i + 1 ) . ' di ' . $np . '</strong>' : '', 0 === $i ? '<button onclick="window.print()" style="margin-top:4px;padding:5px 12px">🖨️ Stampa</button>' : '' );
+			if ( $prima && 0 === $i ) {
+				echo '<div class="ver">Da controllare <strong>prima</strong> di premere 📤 Trasmetti: spunta ogni pacco caricato sul furgone. Se il corriere ne conta meno, la riga senza spunta è quella mancante (attenzione alle spedizioni con più colli).</div>';
+			}
+			echo '<table><thead><tr><th>#</th>' . ( $prima ? '<th>✓</th>' : '' ) . '<th>Spedizione</th><th>Rif. ordine</th><th>Destinatario</th><th>Località</th><th class="n">Colli</th>' . ( $gls ? '<th class="n">Peso kg</th>' : '' ) . '</tr></thead><tbody>';
+			foreach ( $pp as $k => $r ) {
+				printf( '<tr><td>%d</td>%s<td><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="n">%s</td>%s</tr>', $k + 1, $prima ? '<td class="v">☐</td>' : '', esc_html( $r[0] ), esc_html( $r[1] ), esc_html( $r[2] ), esc_html( $r[3] ), $r[4] > 1 ? '<strong>' . (int) $r[4] . '</strong>' : (int) $r[4], $gls ? '<td class="n">' . esc_html( number_format_i18n( (float) $r[5], 1 ) ) . '</td>' : '' );
+			}
+			if ( ! $pp ) {
+				echo '<tr><td colspan="8">' . ( $prima ? 'Nessuna etichetta da trasmettere.' : 'Nessuna spedizione affidata in questo giorno.' ) . '</td></tr>';
+			}
+			$cum += $pc;
+			printf( '<tr><th colspan="%d" style="text-align:right">%s</th><th class="n">%d</th>%s</tr></tbody></table>', $prima ? 6 : 5, $np > 1 ? 'Colli in questa pagina (fin qui ' . $cum . ' di ' . $colli . ')' : 'Totale', $pc, $gls ? '<th class="n">' . esc_html( number_format_i18n( array_sum( array_filter( array_column( $pp, 5 ) ) ), 1 ) ) . '</th>' : '' );
+			if ( ! $prima ) {
+				echo '<p style="margin:8px 0 0">Il corriere dichiara di aver ritirato i colli elencati in questa pagina, in numero di <strong>' . (int) $pc . '</strong>' . ( $np > 1 ? ' (totale distinta ' . (int) $colli . ' colli, ' . $np . ' pagine)' : '' ) . ', integri.</p>';
+			}
+			echo '<div class="firme"><div>Data e ora del ritiro</div><div>Nome e firma del corriere</div><div>Firma del mittente</div></div></div>';
 		}
-		if ( ! $righe ) {
-			echo '<tr><td colspan="7">Nessuna spedizione affidata in questo giorno.</td></tr>';
-		}
-		printf( '<tr><th colspan="5" style="text-align:right">Totale</th><th class="n">%d</th>%s</tr></tbody></table>', $colli, 'gls' === $cor ? '<th class="n">' . esc_html( number_format_i18n( $kg, 1 ) ) . '</th>' : '' );
-		echo '<p style="margin-top:14px">Il corriere dichiara di aver ritirato i colli sopra elencati, in numero di <strong>' . (int) $colli . '</strong>, integri.</p>';
-		echo '<div class="firme"><div>Data e ora del ritiro</div><div>Nome e firma del corriere</div><div>Firma del mittente</div></div></body></html>';
+		echo '</body></html>';
 		exit;
 	}
 
