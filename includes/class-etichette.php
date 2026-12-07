@@ -271,10 +271,92 @@ class SSFA_Etichette {
 				break;
 			}
 		}
-		return array_merge( $tutte, self::ordini_sito( $tutte ) );
+		$tutte = array_merge( $tutte, self::ordini_sito( $tutte ) );
+		return array_merge( $tutte, self::ordini_annullati( $tutte ) );
 	}
 
+	const ANN  = 'ssfa_gls_annullate'; // rif => dati delle etichette GLS annullate, per rimetterle in Crea
+	const RIPR = 800000000; // id delle righe "etichetta annullata" non più su spedireonline
 	const SITO = 900000000; // id delle righe "ordine del sito" = SITO + id ordine WooCommerce (non sono su spedireonline)
+
+	/**
+	 * Ordini con etichetta GLS annullata che spedireonline non elenca più: tornano in Crea
+	 * con l'indirizzo salvato all'etichetta (solo GLS: su spedireonline non ci sono).
+	 */
+	public static function ordini_annullati( $gia ) {
+		$ann = (array) get_option( self::ANN, array() );
+		if ( ! $ann ) {
+			return array();
+		}
+		$limite = gmdate( 'Y-m-d', strtotime( '-30 days' ) );
+		$rif    = array();
+		foreach ( (array) $gia as $s ) {
+			$rif[ (string) ( $s['riferimento'] ?? '' ) ]     = true;
+			$rif[ (string) ( $s['idOrdineNegozio'] ?? '' ) ] = true;
+		}
+		// Già rifatte con GLS (anche unite a un altro ordine).
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $x ) {
+				$rif[ (string) $x['rif'] ] = true;
+				foreach ( (array) ( $x['extra'] ?? array() ) as $ex ) {
+					$rif[ (string) $ex['rif'] ] = true;
+				}
+			}
+		}
+		$out   = array();
+		$tieni = array();
+		foreach ( $ann as $r => $a ) {
+			if ( ( $a['data'] ?? '' ) < $limite ) {
+				continue;
+			}
+			$tieni[ $r ] = $a;
+			if ( isset( $rif[ (string) $r ] ) ) {
+				continue;
+			}
+			$wc  = (int) ( $a['wc'] ?? 0 );
+			$num = $wc;
+			$sku = (string) ( $a['sku'] ?? '' );
+			if ( ! $wc && preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $r ) && function_exists( 'wc_get_orders' ) ) {
+				$os = wc_get_orders( array( 'limit' => 1, 'type' => 'shop_order', 'meta_key' => '_ssfa_amazon_id', 'meta_value' => (string) $r ) ); // phpcs:ignore
+				if ( $os ) {
+					$s2 = array();
+					foreach ( $os[0]->get_items() as $it ) {
+						$s2[] = $it->get_quantity() . '× ' . ( (string) $it->get_meta( 'SKU Amazon' ) ?: $it->get_name() );
+					}
+					$sku = $sku ?: implode( ', ', $s2 );
+					$num = $os[0]->get_id();
+				}
+			}
+			$out[] = array(
+				'id'           => self::RIPR + ( $num ?: crc32( (string) $r ) % 100000000 ),
+				'sito'         => (int) ( $a['sito'] ?? 0 ),
+				'annullata'    => 1,
+				'stato'        => 'IN_PREPARAZIONE',
+				'inserita'     => (string) ( $a['ora'] ?? '' ),
+				'riferimento'  => (string) $r,
+				'colli'        => max( 1, (int) ( $a['colli'] ?? 1 ) ),
+				'peso'         => (float) ( $a['peso'] ?? 0 ),
+				'contrassegno' => (float) ( $a['cod'] ?? 0 ),
+				'prodotto'     => (string) ( $a['prod'] ?? '' ),
+				'sku'          => $sku,
+				'destinatario' => array(
+					'ragioneSociale' => (string) ( $a['nome'] ?? '' ),
+					'indirizzo'      => (string) ( $a['ind'] ?? '' ),
+					'cap'            => (string) ( $a['cap'] ?? '' ),
+					'localita'       => (string) ( $a['loc'] ?? '' ),
+					'provincia'      => (string) ( $a['prov'] ?? '' ),
+					'nazione'        => 'IT',
+					'telefono'       => (string) ( $a['tel'] ?? '' ),
+					'cellulare'      => (string) ( $a['tel'] ?? '' ),
+					'email'          => (string) ( $a['email'] ?? '' ),
+				),
+			);
+		}
+		if ( count( $tieni ) !== count( $ann ) ) {
+			update_option( self::ANN, $tieni, false );
+		}
+		return $out;
+	}
 
 	/**
 	 * Ordini del sito "In lavorazione" non ancora su spedireonline, nello stesso formato delle spedizioni
@@ -1180,7 +1262,7 @@ class SSFA_Etichette {
 		$att = is_wp_error( $att ) ? array() : $att;
 		$amz = self::stato_amazon( $att );
 		$ces = self::cestino();
-		$lav = array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) && ( 'sda' !== $vista || empty( $s['sito'] ) ) );
+		$lav = array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) && ( 'sda' !== $vista || ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) ) );
 		$sda_ok = 'sda' === $vista;
 		if ( ! $sda_ok ) {
 			$lav_gls = array_filter( $lav, fn( $s ) => '' === SSFA_Gls::sconsigliata( (array) ( $s['destinatario'] ?? array() ) ) );
@@ -1265,10 +1347,24 @@ class SSFA_Etichette {
 				++$n_gia;
 				continue;
 			}
-			if ( $vedi_c !== isset( $ces[ $id ] ) || ( 'gls' !== $modo && ! empty( $s['sito'] ) ) ) {
+			if ( $vedi_c !== isset( $ces[ $id ] ) || ( 'gls' !== $modo && ( ! empty( $s['sito'] ) || ! empty( $s['annullata'] ) ) ) ) {
 				continue; // gli ordini del sito non sono su spedireonline: solo etichetta GLS
 			}
 			$righe[] = $s;
+		}
+		// Ordini dello stesso cliente (nome + località): da unire in una sola spedizione.
+		$doppi = array();
+		foreach ( $righe as $s ) {
+			$d = (array) ( $s['destinatario'] ?? array() );
+			$doppi[ self::chiave_cliente( $d['ragioneSociale'] ?? '', $d['localita'] ?? '' ) ][] = $s;
+		}
+		$aperte = array();
+		if ( $gls_on && ! $vedi_c ) {
+			foreach ( SSFA_Gls::elenco() as $t => $x ) {
+				if ( 'aperta' === $x['stato'] ) {
+					$aperte[ self::chiave_cliente( $x['nome'] ?? '', preg_replace( '/\s*\(.*$/', '', (string) ( $x['loc'] ?? '' ) ) ) ][] = array( 'trk' => $t ) + $x;
+				}
+			}
 		}
 		$url = self::url( array( 'vista' => $modo, 'passo' => 1 ) );
 		echo '<div class="ssfa-barra">';
@@ -1300,7 +1396,7 @@ class SSFA_Etichette {
 			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) );
 			$prezzi = array();
 			foreach ( array( 'gls', 'sda' ) as $cr ) {
-				if ( ( 'gls' === $cr && ( ! $gls_on || '' !== $isola ) ) || ( 'sda' === $cr && ! empty( $s['sito'] ) ) ) {
+				if ( ( 'gls' === $cr && ( ! $gls_on || '' !== $isola ) ) || ( 'sda' === $cr && ( ! empty( $s['sito'] ) || ! empty( $s['annullata'] ) ) ) ) {
 					continue; // isole minori: solo SDA · ordini del sito: solo GLS
 				}
 				$pc = $ps ? max( $reale, $ps[ $cr ] ) : ( $reale ?: $peso_d * $colli );
@@ -1317,8 +1413,8 @@ class SSFA_Etichette {
 				'' !== $isola ? '1' : '',
 				$id,
 				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
-				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ),
-				'<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>', // phpcs:ignore
+				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ) . ( empty( $s['annullata'] ) ? '' : ' <span class="ssfa-pill giallo" title="Etichetta GLS annullata: rimessa qui con l\'indirizzo dell\'etichetta (solo GLS)">annullata</span>' ),
+				'<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>' . self::cella_doppi( $s, $doppi, $aperte, 'gls' === $modo && $gls_on && '' === $isola ), // phpcs:ignore
 				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
 				$kg, // phpcs:ignore
@@ -1344,6 +1440,49 @@ class SSFA_Etichette {
 		}
 		$note[] = 'GLS / SDA = costo stimato di ciascun corriere (tariffe, supplementi e peso tassabile della scheda ⚙️ Corrieri): 👉 il più conveniente';
 		echo $note ? '<p class="ssfa-sotto">' . esc_html( ucfirst( implode( ' · ', $note ) ) ) . '.</p>' : ''; // phpcs:ignore
+	}
+
+	/** Chiave per riconoscere lo stesso cliente: parole del nome in ordine alfabetico + località. */
+	public static function chiave_cliente( $nome, $loc ) {
+		$p = preg_split( '/[^a-z0-9]+/', strtolower( remove_accents( (string) $nome ) ), -1, PREG_SPLIT_NO_EMPTY );
+		sort( $p );
+		return implode( ' ', $p ) . '|' . preg_replace( '/[^a-z0-9]/', '', strtolower( remove_accents( (string) $loc ) ) );
+	}
+
+	/** Avviso "stesso cliente" sotto il nome, con il pulsante per farne una spedizione sola (GLS). */
+	private static function cella_doppi( $s, $doppi, $aperte, $unisci ) {
+		$d    = (array) ( $s['destinatario'] ?? array() );
+		$k    = self::chiave_cliente( $d['ragioneSociale'] ?? '', $d['localita'] ?? '' );
+		$altri = array_values( array_filter( $doppi[ $k ] ?? array(), fn( $x ) => (int) $x['id'] !== (int) $s['id'] ) );
+		$etich = $aperte[ $k ] ?? array();
+		if ( ! $altri && ! $etich ) {
+			return '';
+		}
+		$h = '<div style="margin-top:3px;white-space:normal"><span class="ssfa-pill arancio" title="Stesso nome e stessa località: puoi spedire tutto in un solo pacco">👥 stesso cliente';
+		foreach ( $altri as $x ) {
+			$h .= ' · ' . esc_html( (string) ( $x['riferimento'] ?? $x['id'] ) );
+		}
+		foreach ( $etich as $x ) {
+			$h .= ' · etichetta ' . esc_html( $x['trk'] ) . ' (' . esc_html( (string) $x['rif'] ) . ')';
+		}
+		$h .= '</span>';
+		// Il pulsante solo sulla prima riga del gruppo, per non unire due volte.
+		$primo = $doppi[ $k ][0] ?? $s;
+		if ( $unisci && (int) $primo['id'] === (int) $s['id'] ) {
+			$ids = array_map( fn( $x ) => (int) $x['id'], $doppi[ $k ] );
+			$trk = array_map( fn( $x ) => (string) $x['trk'], $etich );
+			$so  = array_map( fn( $x ) => (int) $x['so'], $etich );
+			$n   = count( $ids ) + count( $trk );
+			$h  .= sprintf(
+				' <button type="button" class="button button-small ssfa-unisci" data-ids="%s" data-trk="%s" data-so="%s" title="%s">🔗 Unisci in 1 spedizione GLS (%d ordini)</button>',
+				esc_attr( implode( ',', $ids ) ),
+				esc_attr( implode( ',', $trk ) ),
+				esc_attr( implode( ',', $so ) ),
+				esc_attr( ( $trk ? 'Annulla l\'etichetta già fatta (' . implode( ', ', $trk ) . ') e ' : '' ) . 'crea una sola etichetta GLS con il peso di tutti gli ordini; alla trasmissione tutti gli ordini Amazon vengono confermati con lo stesso tracking' ),
+				$n
+			);
+		}
+		return $h . '</div>';
 	}
 
 	/** Cella "GLS / SDA": i due prezzi stimati, il più conveniente in verde con 👉. */

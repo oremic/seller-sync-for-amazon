@@ -566,6 +566,9 @@ class SSFA_Gls {
 			if ( ! empty( $x['so'] ) ) {
 				$m[ (int) $x['so'] ] = $trk;
 			}
+			foreach ( (array) ( $x['extra'] ?? array() ) as $e ) {
+				$m[ (int) $e['so'] ] = $trk . ' (unita)';
+			}
 		}
 		return $m;
 	}
@@ -703,6 +706,35 @@ class SSFA_Gls {
 		return array( $trk, $avviso );
 	}
 
+	/** Salva i dati di un'etichetta annullata: l'ordine torna in Crea anche se spedireonline non lo elenca più. */
+	public static function ricorda_annullata( $t, $x ) {
+		if ( empty( $x['rif'] ) ) {
+			return;
+		}
+		$tt   = (array) get_option( SSFA_Etichette::TEL, array() );
+		$tel  = (array) ( $tt[ $t ] ?? array() );
+		$ann  = (array) get_option( SSFA_Etichette::ANN, array() );
+		$loc  = (string) ( $x['loc'] ?? '' );
+		$dati = array(
+			'nome'  => (string) ( $tel['nome'] ?? $x['nome'] ?? '' ),
+			'ind'   => (string) ( $tel['ind'] ?? $x['ind'] ?? '' ),
+			'cap'   => (string) ( $tel['cap'] ?? '' ),
+			'loc'   => (string) ( $tel['loc'] ?? preg_replace( '/\s*\(.*$/', '', $loc ) ),
+			'prov'  => (string) ( $tel['prov'] ?? ( preg_match( '/\(([A-Z]{2})\)/', $loc, $m ) ? $m[1] : '' ) ),
+			'tel'   => (string) ( $tel['tel'] ?? '' ),
+			'email' => (string) ( $tel['email'] ?? '' ),
+			'data'  => current_time( 'Y-m-d' ),
+			'ora'   => current_time( 'Y-m-d\TH:i:s' ),
+		);
+		$ext = (array) ( $x['extra'] ?? array() );
+		// Spedizione unita: ogni ordine torna per conto suo (il peso si ricalcola dai prodotti).
+		$ann[ (string) $x['rif'] ] = $dati + array( 'colli' => (int) ( $x['colli'] ?? 1 ), 'peso' => $ext ? 0 : (float) ( $x['peso'] ?? 0 ), 'prod' => $ext ? '' : (string) ( $x['prod'] ?? '' ), 'sito' => (int) ( $x['wc'] ?? 0 ), 'wc' => (int) ( $x['wc'] ?? 0 ) );
+		foreach ( $ext as $e ) {
+			$ann[ (string) $e['rif'] ] = $dati + array( 'colli' => 1, 'peso' => 0, 'prod' => '', 'sito' => (int) ( $e['wc'] ?? 0 ), 'wc' => (int) ( $e['wc'] ?? 0 ) );
+		}
+		update_option( SSFA_Etichette::ANN, $ann, false );
+	}
+
 	/** Numero GLS senza la sigla sede ("FW660322437" → "660322437"). */
 	private static function numero( $trk ) {
 		return preg_replace( '/^[A-Z]{2}/', '', strtoupper( $trk ) );
@@ -764,11 +796,14 @@ class SSFA_Gls {
 		// Ordini del sito: Completato con nota al cliente e link al tracking (come faceva Sell&Send).
 		$sito = 0;
 		foreach ( $amz as $t ) {
-			$w = ! empty( $tutte[ $t ]['wc'] ) && function_exists( 'wc_get_order' ) ? wc_get_order( (int) $tutte[ $t ]['wc'] ) : null;
-			if ( $w && $w->has_status( array( 'processing', 'on-hold' ) ) ) {
-				$w->add_order_note( 'Spedito con GLS, tracking ' . $t . ': ' . SSFA_Spedizioni::link( $t, 'GLS' ), 1 );
-				$w->update_status( 'completed', 'Affidato a GLS (' . $t . ').' );
-				++$sito;
+			$wcs = array_merge( array( (int) ( $tutte[ $t ]['wc'] ?? 0 ) ), array_map( fn( $e ) => (int) ( $e['wc'] ?? 0 ), (array) ( $tutte[ $t ]['extra'] ?? array() ) ) );
+			foreach ( array_filter( $wcs ) as $wid ) {
+				$w = function_exists( 'wc_get_order' ) ? wc_get_order( $wid ) : null;
+				if ( $w && $w->has_status( array( 'processing', 'on-hold' ) ) ) {
+					$w->add_order_note( 'Spedito con GLS, tracking ' . $t . ': ' . SSFA_Spedizioni::link( $t, 'GLS' ), 1 );
+					$w->update_status( 'completed', 'Affidato a GLS (' . $t . ').' );
+					++$sito;
+				}
 			}
 		}
 		$msg = sprintf( '%d spedizioni affidate a GLS (giornata chiusa), %d confermate su Amazon con il tracking.', $ok, $conf ) . ( $sito ? sprintf( ' %d ordini del sito segnati Completati con il tracking.', $sito ) : '' ) . ( $noamz ? ' Amazon: ' . implode( ' · ', $noamz ) . ' (riprova dalla pagina Affidate).' : '' ) . ( $err ? ' Problemi: ' . implode( ' · ', $err ) : '' );
@@ -938,6 +973,7 @@ class SSFA_Gls {
 				);
 				$es = is_wp_error( $r ) ? $r->get_error_message() : trim( $r->textContent );
 				if ( ! is_wp_error( $r ) && preg_match( '/avvenuta|non presente/i', $es ) ) {
+					self::ricorda_annullata( $t, $tutte[ $t ] ?? array() );
 					foreach ( (array) ( $tutte[ $t ]['pdf'] ?? array() ) as $f ) {
 						wp_delete_file( self::cartella() . '/' . basename( $f ) );
 					}
@@ -972,6 +1008,43 @@ class SSFA_Gls {
 		}
 		$ok  = array();
 		$err = array();
+		// Unisci: più ordini dello stesso cliente in una sola spedizione (la prima fa da etichetta, le altre la seguono).
+		if ( ! empty( $_POST['unisci'] ) && count( $ids ) > 1 ) {
+			$sel = array_values( array_filter( $att, fn( $x ) => in_array( (int) $x['id'], $ids, true ) && ! isset( $gia[ (int) $x['id'] ] ) && '' === SSFA_Etichette::gia_spedito( $x, $amz ) ) );
+			if ( count( $sel ) < 2 ) {
+				wp_send_json_error( 'Da unire ne servono almeno 2 non ancora spedite (ricarica la pagina).' );
+			}
+			$base  = $sel[0];
+			$extra = array();
+			$tot   = 0.0;
+			$cod   = 0.0;
+			$prod  = array();
+			foreach ( $sel as $x ) {
+				$pk = (float) ( $x['peso'] ?? 0 );
+				if ( ! $pk && class_exists( 'SSFA_Pesi' ) ) {
+					$ps = SSFA_Pesi::di( $x, $amz );
+					$pk = $ps ? (float) $ps['reale'] : 0;
+				}
+				$tot   += $pk ? $pk : $peso;
+				$cod   += (float) ( $x['contrassegno'] ?? 0 );
+				$prod[] = (string) ( $x['prodotto'] ?? $x['contenuto'] ?? '' );
+				if ( $x !== $base ) {
+					$extra[] = array( 'so' => (int) $x['id'], 'rif' => (string) ( $x['riferimento'] ?? $x['id'] ), 'wc' => (int) ( $x['sito'] ?? 0 ) );
+				}
+			}
+			$base['colli']        = 1;
+			$base['peso']         = round( $tot, 1 );
+			$base['contrassegno'] = $cod;
+			$base['prodotto']     = implode( ' + ', $prod );
+			$r = self::crea( $base, $peso );
+			if ( is_wp_error( $r ) ) {
+				wp_send_json_error( 'Spedizione unita non creata: ' . $r->get_error_message() );
+			}
+			$tutte                    = (array) get_option( self::OPZ, array() );
+			$tutte[ $r[0] ]['extra']  = $extra;
+			update_option( self::OPZ, $tutte, false );
+			wp_send_json_success( sprintf( 'Creata 1 etichetta GLS %s per %d ordini (%s), %s kg.', $r[0], count( $sel ), implode( ', ', array_map( fn( $x ) => (string) ( $x['riferimento'] ?? $x['id'] ), $sel ) ), number_format_i18n( $base['peso'], 1 ) ) . ( $r[1] ? ' ' . $r[1] : '' ) );
+		}
 		foreach ( $att as $s ) {
 			if ( ! in_array( (int) $s['id'], $ids, true ) ) {
 				continue;
@@ -1418,7 +1491,7 @@ class SSFA_Gls {
 				esc_attr( $t ),
 				$sel ? ' checked' : '',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
-				SSFA_Etichette::link_ordine( $x['rif'], (int) ( $x['wc'] ?? 0 ) ), // phpcs:ignore
+				SSFA_Etichette::link_ordine( $x['rif'], (int) ( $x['wc'] ?? 0 ) ) . implode( '', array_map( fn( $e ) => '<br>+ ' . SSFA_Etichette::link_ordine( (string) $e['rif'], (int) ( $e['wc'] ?? 0 ) ), (array) ( $x['extra'] ?? array() ) ) ), // phpcs:ignore
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
@@ -1541,6 +1614,12 @@ jQuery(function ($) {
 	});
 	$(document).on('click', '.ssfa-et-modifica', function () { chiama({ op: 'sistema', id: $(this).data('id') }, $(this)); });
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
+	$(document).on('click', '.ssfa-unisci', function () {
+		var $b = $(this), ids = String($b.data('ids') || '').split(',').filter(Boolean), trk = String($b.data('trk') || '').split(',').filter(Boolean), so = String($b.data('so') || '').split(',').filter(Boolean);
+		if (!confirm('Fare una sola spedizione GLS per ' + (ids.length + trk.length) + ' ordini dello stesso cliente?' + (trk.length ? '\nPrima viene annullata l\'etichetta già fatta (' + trk.join(', ') + ').' : '') + '\nIl peso è la somma degli ordini; alla trasmissione tutti gli ordini Amazon vengono confermati con lo stesso tracking.')) { return; }
+		var unisci = function () { chiama({ op: 'genera', unisci: 1, ids: ids.concat(so), peso: $('#ssfa-et-peso').val() || 2 }, $b, function () { location.href = base + '&passo=2'; }); };
+		if (trk.length) { chiama({ op: 'elimina', trk: trk }, $b, unisci); } else { unisci(); }
+	});
 	$('#ssfa-et-gls').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
 		if (!ids.length) { return; }
@@ -1558,8 +1637,22 @@ jQuery(function ($) {
 	 * e lo salva nella spedizione ('amz'). Ordini non Amazon o già spediti: nessun invio.
 	 */
 	public static function conferma_amazon( $t, &$tutte ) {
+		$es = self::conferma_rif( $t, $tutte, (string) ( $tutte[ $t ]['rif'] ?? '' ), 'amz' );
+		foreach ( (array) ( $tutte[ $t ]['extra'] ?? array() ) as $i => $e ) {
+			if ( 0 === strpos( (string) ( $e['amz'] ?? '' ), 'confermato' ) || false !== strpos( (string) ( $e['amz'] ?? '' ), 'già' ) ) {
+				continue;
+			}
+			usleep( 500000 );
+			$x = self::conferma_rif( $t, $tutte, (string) $e['rif'], '' );
+			$tutte[ $t ]['extra'][ $i ]['amz'] = $x;
+			$es .= ' · ' . $e['rif'] . ': ' . $x;
+		}
+		return $es;
+	}
+
+	/** Conferma su Amazon di un ordine ($rif) con il tracking $t. $campo = dove salvare l'esito sulla spedizione ('' = non salvare). */
+	private static function conferma_rif( $t, &$tutte, $rif, $campo ) {
 		$x   = $tutte[ $t ] ?? array();
-		$rif = (string) ( $x['rif'] ?? '' );
 		if ( ! preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) || ! class_exists( 'SSFA_API' ) ) {
 			return 'non è un ordine Amazon';
 		}
@@ -1570,8 +1663,11 @@ jQuery(function ($) {
 		$o  = $g['body']['order'] ?? $g['body'];
 		$st = (string) ( $o['fulfillment']['fulfillmentStatus'] ?? '' );
 		if ( in_array( $st, array( 'SHIPPED', 'CANCELLED' ), true ) ) {
-			$tutte[ $t ]['amz'] = 'SHIPPED' === $st ? 'già spedito su Amazon' : 'ordine annullato';
-			return $tutte[ $t ]['amz'];
+			$es = 'SHIPPED' === $st ? 'già spedito su Amazon' : 'ordine annullato';
+			if ( $campo ) {
+				$tutte[ $t ][ $campo ] = $es;
+			}
+			return $es;
 		}
 		$art = array();
 		foreach ( (array) ( $o['orderItems'] ?? array() ) as $i ) {
@@ -1602,11 +1698,16 @@ jQuery(function ($) {
 			)
 		);
 		if ( ! is_wp_error( $r ) && in_array( $r['code'], array( 200, 204 ), true ) ) {
-			$tutte[ $t ]['amz'] = 'confermato ' . current_time( 'd/m H:i' );
-			return $tutte[ $t ]['amz'];
+			$es = 'confermato ' . current_time( 'd/m H:i' );
+			if ( $campo ) {
+				$tutte[ $t ][ $campo ] = $es;
+			}
+			return $es;
 		}
 		$e = 'conferma non riuscita: ' . SSFA_API::error_text( $r );
-		$tutte[ $t ]['amz_err'] = $e;
+		if ( $campo ) {
+			$tutte[ $t ]['amz_err'] = $e;
+		}
 		return $e;
 	}
 
