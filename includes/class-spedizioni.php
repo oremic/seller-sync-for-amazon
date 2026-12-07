@@ -1111,8 +1111,9 @@ jQuery(function ($) {
 	$(document).on('click', '.ssfa-pchiudi', function () { vis[$(this).data('p')] = 0; applica(); });
 	$(document).on('click', '.ssfa-pchiuso', function () { vis[$(this).data('p')] = 1; applica(); });
 	$(document).on('click', '.ssfa-trk-riga', function (e) {
+		// Clic su pulsanti, campi e svincolo: non aprono i dettagli e non riaprono il pannello.
+		if ($(e.target).closest('a,button,input,select,textarea,label,.ssfa-avvisa,.ssfa-svf').length) { return; }
 		if (!vis.dx) { vis.dx = 1; applica(); }
-		if ($(e.target).closest('a,button,input,.ssfa-avvisa').length) { return; }
 		var $r = $(this);
 		$('.ssfa-trk-riga').css('background', ''); $r.css('background', '#fdf6b2');
 		$('#ssfa-trk-kpi').hide(); $('#ssfa-trk-det').show().html('<div class="ssfa-box">Carico i dettagli dal corriere…</div>');
