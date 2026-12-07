@@ -852,6 +852,67 @@ class SSFA_Spedizioni {
 	 * Scheda Tracking nella pagina Etichette, come in Sell&Send: filtri con i conteggi a sinistra,
 	 * elenco al centro, riepilogo e grafico spedite/consegnate a destra.
 	 */
+	/** Nome e cognome dei destinatari: ordine Amazon/sito → nome, tracking → nome (etichette fatte da qui). */
+	private static function nomi( $tutti ) {
+		global $wpdb;
+		$m = array();
+		foreach ( (array) get_option( class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::TEL : 'ssfa_so_tel', array() ) as $t => $x ) {
+			if ( ! empty( $x['nome'] ) ) {
+				$m[ 't:' . strtoupper( (string) $t ) ] = (string) $x['nome'];
+				if ( ! empty( $x['rif'] ) ) {
+					$m[ 'o:' . $x['rif'] ] = (string) $x['nome'];
+				}
+			}
+		}
+		// Destinatario letto dal corriere (archivio dati di consegna) ed etichette GLS fatte da qui.
+		for ( $i = 0; $i <= self::MESI; $i++ ) {
+			foreach ( (array) get_option( self::chiave_mese( gmdate( 'Y-m-d', strtotime( "-$i months" ) ) ), array() ) as $t => $a ) {
+				$n = trim( (string) ( $a['prova']['Destinatario'] ?? '' ) );
+				if ( '' !== $n && ! isset( $m[ 't:' . strtoupper( (string) $t ) ] ) ) {
+					$m[ 't:' . strtoupper( (string) $t ) ] = $n;
+				}
+			}
+		}
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $t => $x ) {
+				if ( ! empty( $x['nome'] ) && ! isset( $m[ 't:' . strtoupper( (string) $t ) ] ) ) {
+					$m[ 't:' . strtoupper( (string) $t ) ] = (string) $x['nome'];
+				}
+			}
+		}
+		$az = array();
+		$id = array();
+		foreach ( $tutti as $p ) {
+			if ( ! empty( $p['prova']['Destinatario'] ) && ! empty( $p['tracking'] ) && ! isset( $m[ 't:' . strtoupper( (string) $p['tracking'] ) ] ) ) {
+				$m[ 't:' . strtoupper( (string) $p['tracking'] ) ] = trim( (string) $p['prova']['Destinatario'] );
+			}
+			if ( 'amazon' === $p['canale'] ) {
+				$az[] = (string) $p['ordine'];
+			} elseif ( ! empty( $p['id'] ) ) {
+				$id[] = (int) $p['id'];
+			}
+		}
+		foreach ( array_chunk( $az, 500 ) as $pz ) {
+			$in = "'" . implode( "','", array_map( 'esc_sql', $pz ) ) . "'";
+			foreach ( $wpdb->get_results( "SELECT a.meta_value az, f.meta_value fn, l.meta_value ln FROM {$wpdb->postmeta} a LEFT JOIN {$wpdb->postmeta} f ON f.post_id = a.post_id AND f.meta_key = '_shipping_first_name' LEFT JOIN {$wpdb->postmeta} l ON l.post_id = a.post_id AND l.meta_key = '_shipping_last_name' WHERE a.meta_key = '_ssfa_amazon_id' AND a.meta_value IN ($in)" ) as $r ) { // phpcs:ignore
+				$n = trim( $r->fn . ' ' . $r->ln );
+				if ( '' !== $n && ! isset( $m[ 'o:' . $r->az ] ) && false === stripos( $n, 'cliente amazon' ) ) {
+					$m[ 'o:' . $r->az ] = $n;
+				}
+			}
+		}
+		foreach ( array_chunk( $id, 500 ) as $pz ) {
+			$in = implode( ',', array_map( 'intval', $pz ) );
+			foreach ( $wpdb->get_results( "SELECT p.ID id, COALESCE(NULLIF(f.meta_value,''), bf.meta_value) fn, COALESCE(NULLIF(l.meta_value,''), bl.meta_value) ln FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_shipping_first_name' LEFT JOIN {$wpdb->postmeta} l ON l.post_id = p.ID AND l.meta_key = '_shipping_last_name' LEFT JOIN {$wpdb->postmeta} bf ON bf.post_id = p.ID AND bf.meta_key = '_billing_first_name' LEFT JOIN {$wpdb->postmeta} bl ON bl.post_id = p.ID AND bl.meta_key = '_billing_last_name' WHERE p.ID IN ($in)" ) as $r ) { // phpcs:ignore
+				$n = trim( $r->fn . ' ' . $r->ln );
+				if ( '' !== $n ) {
+					$m[ 's:' . $r->id ] = $n;
+				}
+			}
+		}
+		return $m;
+	}
+
 	public static function tracking() {
 		$d    = self::dati();
 		$g    = self::gruppi();
@@ -873,12 +934,32 @@ class SSFA_Spedizioni {
 		if ( ! isset( $filtri[ $f ] ) ) {
 			$f = $g['problemi'] ? 'attenzione' : ( $g['ritardo'] ? 'ritardo' : 'viaggio' );
 		}
+		// Ricerca: numero di spedizione, numero d'ordine, nome e cognome (anche in ordine inverso), città, prodotto.
+		$nomi = self::nomi( $tutti );
+		$nome = fn( $kp, $p ) => $nomi[ 't:' . strtoupper( (string) $p['tracking'] ) ] ?? ( $nomi[ 'o:' . $p['ordine'] ] ?? ( $nomi[ 's:' . ( $p['id'] ?? 0 ) ] ?? '' ) );
+		$q    = trim( sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ) ); // phpcs:ignore
+		if ( '' !== $q ) {
+			$parole = preg_split( '/\s+/', strtolower( $q ) );
+			$trovati = array();
+			foreach ( $tutti as $kp => $p ) {
+				$testo = strtolower( $p['tracking'] . ' ' . $p['ordine'] . ' ' . $nome( $kp, $p ) . ' ' . ( $p['citta'] ?? '' ) . ' ' . $p['prodotti'] );
+				$ok    = true;
+				foreach ( $parole as $w ) {
+					$ok = $ok && false !== strpos( $testo, $w );
+				}
+				if ( $ok ) {
+					$trovati[ $kp ] = $p;
+				}
+			}
+			$filtri['cerca'] = array( 'Ricerca «' . $q . '»', '#2271b1', $trovati );
+			$f               = 'cerca';
+		}
 		$riga_f = function ( $k ) use ( $filtri, $f, $base ) {
 			printf( '<a href="%s" style="display:flex;gap:8px;align-items:center;padding:4px 12px;text-decoration:none;color:#1d2327;%s"><span style="min-width:28px;text-align:center;border-radius:3px;font-size:11px;padding:1px 4px;color:#fff;background:%s">%d</span>%s</a>', esc_url( $base . '&f=' . $k ), $k === $f ? 'background:#c9def0;font-weight:600' : '', count( $filtri[ $k ][2] ) ? esc_attr( $filtri[ $k ][1] ) : '#9db3c8', count( $filtri[ $k ][2] ), esc_html( $filtri[ $k ][0] ) );
 		};
 		echo '<style>#ssfa-trk{display:grid;grid-template-columns:200px minmax(0,1fr) 380px;gap:12px;padding:14px}#ssfa-trk>div{position:relative;min-width:0}.ssfa-pchiudi{position:absolute;top:4px;right:4px;z-index:5;border:1px solid #c3c4c7;background:#fff;border-radius:3px;cursor:pointer;font-size:13px;line-height:18px;padding:0 6px;color:#50575e}.ssfa-pchiuso{display:none;cursor:pointer;background:#dbeaf6;border-radius:4px;height:100%;min-height:300px;writing-mode:vertical-rl;text-align:center;font-weight:600;color:#061ab1;padding:10px 0}.ssfa-pchiuso span:before{content:"» "}#ssfa-trk .chiuso>.ssfa-pchiuso{display:block}#ssfa-trk .chiuso>:not(.ssfa-pchiuso){display:none}#ssfa-trk-cx{overflow-x:auto}</style>';
 		echo '<div id="ssfa-trk">';
-		echo '<div id="ssfa-trk-sx"><div class="ssfa-pchiuso" data-p="sx" title="Riapri"><span>Filtri</span></div><div style="background:#dbeaf6;border-radius:4px;padding:6px 0;align-self:start"><button type="button" class="ssfa-pchiudi" data-p="sx" title="Nascondi questo pannello">«</button><h4 style="margin:6px 12px">Filtri rapidi</h4>';
+		echo '<div id="ssfa-trk-sx"><div class="ssfa-pchiuso" data-p="sx" title="Riapri"><span>Filtri</span></div><div style="background:#dbeaf6;border-radius:4px;padding:6px 0;align-self:start"><button type="button" class="ssfa-pchiudi" data-p="sx" title="Nascondi questo pannello">«</button><form method="get" style="margin:6px 10px 4px;display:flex;gap:4px"><input type="hidden" name="page" value="ssfa-etichette"><input type="hidden" name="vista" value="tracking"><input type="search" name="q" value="' . esc_attr( $q ) . '" placeholder="🔍 Spedizione, ordine, nome…" style="flex:1;min-width:0" title="Numero di spedizione, numero d\'ordine, nome e cognome del cliente, città o prodotto"><button class="button">Cerca</button></form>' . ( '' !== $q ? '<a href="' . esc_url( $base ) . '" style="display:block;margin:0 12px 4px;font-size:12px">✕ Togli la ricerca</a>' : '' ) . '<h4 style="margin:6px 12px">Filtri rapidi</h4>';
 		array_map( $riga_f, array( 'attenzione', 'ritardo' ) );
 		echo '<h4 style="margin:10px 12px 6px">Corriere</h4>';
 		array_map( $riga_f, array( 'gls', 'sda' ) );
@@ -900,7 +981,7 @@ class SSFA_Spedizioni {
 			printf(
 				'<tr class="ssfa-trk-riga" data-k="' . esc_attr( $kp ) . '" style="cursor:pointer"><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td class="ssfa-info">%s</td><td>%s</td>%s</tr>',
 				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' : '—', // phpcs:ignore
-				'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' : esc_html( 'n. ' . $p['ordine'] ), // phpcs:ignore
+				( class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::link_ordine( (string) $p['ordine'], (int) ( $p['id'] ?? 0 ) ) : esc_html( $p['ordine'] ) ) . ( '' !== $nome( $kp, $p ) ? ' <span style="color:#50575e">· ' . esc_html( $nome( $kp, $p ) ) . '</span>' : '' ), // phpcs:ignore
 				esc_html( $p['prodotti'] ),
 				esc_html( $p['tracking'] ? self::data( $p['spedito'] ) : 'entro ' . self::data( $p['spedire'] ) ),
 				$rit ? 'color:#d63638;font-weight:600' : '',
@@ -912,7 +993,7 @@ class SSFA_Spedizioni {
 			);
 		}
 		if ( ! $lista ) {
-			echo '<tr><td colspan="8">Nessuna spedizione.</td></tr>';
+			echo '<tr><td colspan="8">' . ( 'cerca' === $f ? 'Nessuna spedizione trovata negli ultimi ' . (int) self::GIORNI . ' giorni.' : 'Nessuna spedizione.' ) . '</td></tr>';
 		}
 		echo '</tbody></table></div></div>';
 

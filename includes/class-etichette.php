@@ -18,6 +18,7 @@ class SSFA_Etichette {
 
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_etichette', array( __CLASS__, 'ajax' ) );
+		add_action( 'wp_ajax_ssfa_et_ordine', array( __CLASS__, 'ajax_ordine' ) );
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
 		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
 		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
@@ -554,7 +555,7 @@ class SSFA_Etichette {
 		foreach ( $gruppo as $x ) {
 			printf(
 				'<tr class="ssfa-gr" data-g="sda-' . esc_attr( $g ) . '" style="display:none"><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a></td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
-				esc_html( $x['rif'] ),
+				self::link_ordine( $x['rif'] ), // phpcs:ignore
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
 				esc_url( SSFA_Spedizioni::link( $x['ldv'], 'SDA' ) ),
@@ -1150,6 +1151,7 @@ class SSFA_Etichette {
 		echo '</nav><div class="ssfa-pan">';
 
 		if ( 'tracking' === $vista ) {
+			self::anteprima_js();
 			SSFA_Spedizioni::tracking();
 			echo '</div></div>';
 			return;
@@ -1160,6 +1162,7 @@ class SSFA_Etichette {
 			return;
 		}
 		if ( 'affidate' === $vista ) {
+			self::anteprima_js();
 			echo '<div style="padding:4px 14px">';
 			self::affidate();
 			if ( $gls_on ) {
@@ -1225,6 +1228,7 @@ class SSFA_Etichette {
 		}
 		echo '</div></div>';
 		self::script();
+		self::anteprima_js();
 	}
 
 	/** Passo 1 (GLS e SDA): spedizioni in attesa da spedireonline, con pallini GLS, costo stimato e cestino. */
@@ -1313,7 +1317,7 @@ class SSFA_Etichette {
 				'' !== $isola ? '1' : '',
 				$id,
 				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
-				esc_html( (string) ( $s['riferimento'] ?? $id ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ),
+				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ),
 				'<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>', // phpcs:ignore
 				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
@@ -1362,6 +1366,90 @@ class SSFA_Etichette {
 		return implode( '<br>', $h ) . $pill;
 	}
 
+	/** Numero d'ordine cliccabile: apre l'anteprima dell'ordine. $wc = id ordine del sito, se noto. */
+	public static function link_ordine( $rif, $wc = 0 ) {
+		return sprintf( '<a href="#" class="ssfa-ord-prev" data-rif="%s" data-wc="%d" title="Anteprima ordine">%s</a>', esc_attr( $rif ), (int) $wc, esc_html( $rif ) );
+	}
+
+	/** Ordine WooCommerce da numero Amazon, numero ordine del sito o id. */
+	private static function trova_ordine( $rif, $wc = 0 ) {
+		if ( $wc && ( $o = wc_get_order( $wc ) ) instanceof WC_Order ) { // phpcs:ignore
+			return $o;
+		}
+		if ( preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) ) {
+			$os = wc_get_orders( array( 'limit' => 1, 'type' => 'shop_order', 'meta_key' => '_ssfa_amazon_id', 'meta_value' => $rif ) ); // phpcs:ignore
+			return $os[0] ?? null;
+		}
+		$os = wc_get_orders( array( 'limit' => 1, 'type' => 'shop_order', 'meta_key' => '_order_number', 'meta_value' => $rif ) ); // phpcs:ignore
+		if ( $os ) {
+			return $os[0];
+		}
+		$o = ctype_digit( $rif ) ? wc_get_order( (int) $rif ) : null;
+		return $o instanceof WC_Order ? $o : null;
+	}
+
+	/** Anteprima ordine (HTML) per la finestra delle Etichette. */
+	public static function ajax_ordine() {
+		check_ajax_referer( 'ssfa_et_ordine' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( 'Permesso negato.' );
+		}
+		$rif = sanitize_text_field( wp_unslash( $_POST['rif'] ?? '' ) );
+		$o   = self::trova_ordine( $rif, absint( $_POST['wc'] ?? 0 ) );
+		$amz = preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif );
+		$sc  = $amz ? '<a class="button" href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $rif ) . '" target="_blank">Apri su Seller Central</a>' : '';
+		if ( ! $o ) {
+			wp_send_json_success( '<h2>Ordine ' . esc_html( $rif ) . '</h2><p>Non è ancora tra gli ordini del sito' . ( $amz ? ' (si importa dopo il pagamento Amazon).' : '.' ) . '</p><p>' . $sc . '</p>' );
+		}
+		$eur  = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
+		$sp   = $o->get_address( 'shipping' );
+		$fa   = $o->get_address( 'billing' );
+		$ind  = array_filter( ! empty( $sp['address_1'] ) ? $sp : $fa );
+		$nome = trim( ( $ind['first_name'] ?? '' ) . ' ' . ( $ind['last_name'] ?? '' ) );
+		$riga = trim( ( $ind['address_1'] ?? '' ) . ' ' . ( $ind['address_2'] ?? '' ) );
+		$loc  = trim( ( $ind['postcode'] ?? '' ) . ' ' . ( $ind['city'] ?? '' ) . ( ! empty( $ind['state'] ) ? ' (' . $ind['state'] . ')' : '' ) );
+		$tel  = $o->get_shipping_phone() ?: $o->get_billing_phone();
+		// Ordini Amazon importati senza indirizzo: si usano i dati salvati con l'etichetta (GLS/SDA).
+		if ( '' === $riga || false !== stripos( $nome, 'cliente amazon' ) ) {
+			foreach ( (array) get_option( self::TEL, array() ) as $x ) {
+				if ( (string) ( $x['rif'] ?? '' ) === $rif ) {
+					$nome = (string) ( $x['nome'] ?? $nome );
+					$riga = (string) ( $x['ind'] ?? $riga );
+					$loc  = trim( ( $x['cap'] ?? '' ) . ' ' . ( $x['loc'] ?? '' ) . ( ! empty( $x['prov'] ) ? ' (' . $x['prov'] . ')' : '' ) ) ?: $loc;
+					$tel  = (string) ( $x['tel'] ?? '' ) ?: $tel;
+				}
+			}
+		}
+		$h    = '<h2 style="margin:0 0 4px">Ordine ' . esc_html( $amz ? $rif : $o->get_order_number() ) . ' <span class="ssfa-pill ' . ( $amz ? 'arancio">Amazon' : 'verde">sito' ) . '</span>' . ( 'Amazon' !== wc_get_order_status_name( $o->get_status() ) ? ' <span class="ssfa-pill">' . esc_html( wc_get_order_status_name( $o->get_status() ) ) . '</span>' : '' ) . '</h2>';
+		$h   .= '<p class="ssfa-sotto" style="margin:0 0 10px">' . esc_html( $o->get_date_created() ? $o->get_date_created()->date_i18n( 'd/m/Y H:i' ) : '' ) . ( $o->get_payment_method_title() ? ' · ' . esc_html( $o->get_payment_method_title() ) : '' ) . '</p>';
+		$h   .= '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:10px"><div><strong>Spedire a</strong><br>' . esc_html( $nome ) . ( ! empty( $ind['company'] ) ? '<br>' . esc_html( $ind['company'] ) : '' ) . '<br>' . esc_html( $riga ) . '<br>' . esc_html( $loc ) . '</div><div><strong>Contatti</strong><br>' . ( $tel ? '📞 <a href="tel:' . esc_attr( $tel ) . '">' . esc_html( $tel ) . '</a><br>' : '' ) . ( $o->get_billing_email() && ! $amz ? '✉️ ' . esc_html( $o->get_billing_email() ) : '' ) . '</div></div>';
+		$h   .= '<table class="widefat striped" style="margin-bottom:8px"><thead><tr><th class="num">Q.tà</th><th>Prodotto</th><th>SKU</th><th class="num">Totale</th></tr></thead><tbody>';
+		foreach ( $o->get_items() as $it ) {
+			$p    = $it->get_product();
+			$sku  = (string) $it->get_meta( 'SKU Amazon' ) ?: ( $p ? $p->get_sku() : '' );
+			$h   .= '<tr><td class="num">' . (int) $it->get_quantity() . '</td><td>' . esc_html( $it->get_name() ) . '</td><td><code>' . esc_html( $sku ) . '</code></td><td class="num">' . esc_html( $eur( $it->get_total() + $it->get_total_tax() ) ) . '</td></tr>';
+		}
+		$h .= '</tbody></table><p style="text-align:right;margin:0 0 8px">' . ( (float) $o->get_shipping_total() ? 'Spedizione ' . esc_html( $eur( (float) $o->get_shipping_total() + (float) $o->get_shipping_tax() ) ) . ' · ' : '' ) . '<strong>Totale ' . esc_html( $eur( $o->get_total() ) ) . '</strong></p>';
+		if ( $o->get_customer_note() ) {
+			$h .= '<p style="background:#fcf9e8;padding:6px 10px;border-left:3px solid #dba617">📝 ' . esc_html( $o->get_customer_note() ) . '</p>';
+		}
+		$h .= '<p style="display:flex;gap:8px;margin:10px 0 0"><a class="button button-primary" href="' . esc_url( $o->get_edit_order_url() ) . '" target="_blank">Apri ordine</a>' . $sc . '</p>';
+		wp_send_json_success( $h );
+	}
+
+	/** Finestra dell'anteprima ordine (una volta per pagina). */
+	private static function anteprima_js() {
+		static $fatto = false;
+		if ( $fatto ) {
+			return;
+		}
+		$fatto = true;
+		printf(
+			'<style>#ssfa-ordp{display:none;position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.45)}#ssfa-ordp .box{background:#fff;max-width:640px;margin:7vh auto;border-radius:8px;padding:18px 20px;max-height:84vh;overflow:auto;position:relative;box-shadow:0 10px 40px rgba(0,0,0,.3)}#ssfa-ordp .x{position:absolute;top:8px;right:10px;border:0;background:none;font-size:22px;cursor:pointer;color:#646970}a.ssfa-ord-prev{text-decoration:none;border-bottom:1px dashed currentColor}</style><div id="ssfa-ordp"><div class="box"><button type="button" class="x" title="Chiudi">×</button><div class="c"></div></div></div><script>jQuery(function($){var n=%s,$f=$("#ssfa-ordp");$(document).on("click","a.ssfa-ord-prev",function(e){e.preventDefault();e.stopPropagation();$f.find(".c").html("<p>Carico l\'ordine…</p>");$f.show();$.post(ajaxurl,{action:"ssfa_et_ordine",_ajax_nonce:n,rif:$(this).data("rif"),wc:$(this).data("wc")||0},function(r){$f.find(".c").html(r&&r.success?r.data:"<p>❌ "+$("<span>").text(r&&r.data?r.data:"errore").html()+"</p>");}).fail(function(){$f.find(".c").html("<p>❌ errore di rete</p>");});});$f.on("click",function(e){if(e.target===this||$(e.target).hasClass("x")){$f.hide();}});$(document).on("keydown",function(e){if(e.key==="Escape"){$f.hide();}});});</script>',
+			wp_json_encode( wp_create_nonce( 'ssfa_et_ordine' ) )
+		);
+	}
+
 	/** SDA passo 2 (stampa, con filtro Stampate) e passo 3 (ritiro). */
 	private static function sda_passo( $pronte, $passo ) {
 		$formato = 'zpl' === get_user_meta( get_current_user_id(), 'ssfa_formato_etichette', true ) ? 'zpl' : 'pdf';
@@ -1372,7 +1460,7 @@ class SSFA_Etichette {
 				'<tr><th class="check-column"><input type="checkbox" value="%d"%s></th><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a> <small>%s</small></td><td class="num">%d</td><td>%s</td><td>%s</td></tr>',
 				(int) $id,
 				$sel ? ' checked' : '',
-				esc_html( $p['rif'] ),
+				self::link_ordine( $p['rif'] ), // phpcs:ignore
 				esc_html( $p['nome'] ),
 				esc_html( $p['loc'] ),
 				esc_url( SSFA_Spedizioni::link( $p['ldv'], 'SDA' ) ),

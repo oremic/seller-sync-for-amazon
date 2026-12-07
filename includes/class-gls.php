@@ -1418,7 +1418,7 @@ class SSFA_Gls {
 				esc_attr( $t ),
 				$sel ? ' checked' : '',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
-				esc_html( $x['rif'] ),
+				SSFA_Etichette::link_ordine( $x['rif'], (int) ( $x['wc'] ?? 0 ) ), // phpcs:ignore
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
@@ -1652,7 +1652,7 @@ jQuery(function ($) {
 				'<tr class="ssfa-gr" data-g="' . esc_attr( $gr ) . '" style="display:none"><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%9$s</td></tr>',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
 				esc_html( $t ),
-				esc_html( $x['rif'] ),
+				SSFA_Etichette::link_ordine( $x['rif'], (int) ( $x['wc'] ?? 0 ) ), // phpcs:ignore
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
