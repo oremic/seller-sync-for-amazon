@@ -86,7 +86,7 @@ class SSFA_Etichette {
 			// Distinta di imballaggio ufficiale di Seller Central (si apre già pronta per la stampa).
 			$rif = array_values( array_unique( array_filter( array_column( $pagine, 'rif' ), fn( $r ) => preg_match( '/^\d{3}-\d{7}-\d{7}$/', $r ) ) ) );
 			if ( ! $rif ) {
-				wp_die( 'Nessun ordine Amazon tra quelli selezionati: per gli ordini del sito usa "Conferma A4 (sito)".' );
+				wp_die( 'Nessun ordine Amazon tra quelli selezionati: usa "Stampa conferme d’ordine".' );
 			}
 			wp_redirect( 'https://sellercentral.amazon.it/orders/packing-slip?orderId=' . implode( ',', array_slice( $rif, 0, 50 ) ) ); // phpcs:ignore
 			exit;
@@ -1670,7 +1670,7 @@ class SSFA_Etichette {
 		if ( 'gls' === $modo ) {
 			echo '<label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) $peso_d ) . '" style="width:44px"></label>';
 		}
-		echo '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-att">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att">📄 Conferma A4 (sito)</button><button type="button" class="button" id="ssfa-et-cestina" disabled>' . ( $vedi_c ? '♻️ Ripristina' : '🗑️ Nel cestino' ) . '</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener">🌐 Portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		echo '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att">🧾 Stampa conferme d’ordine</button><button type="button" class="button" id="ssfa-et-cestina" disabled>' . ( $vedi_c ? '♻️ Ripristina' : '🗑️ Nel cestino' ) . '</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener">🌐 Portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
 		if ( $vedi_c ) {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
@@ -1912,7 +1912,7 @@ class SSFA_Etichette {
 			$url   = self::url( array( 'vista' => 'sda', 'passo' => 2 ) );
 			$lista = array_filter( $pronte, fn( $p ) => '' === $p['ritiro'] && ( $filtro ? ! empty( $p['stampata'] ) : empty( $p['stampata'] ) ) );
 			printf(
-				'<div class="ssfa-barra"><select onchange="location.href=this.value"><option value="%s"%s>🖨️ Da stampare</option><option value="%s"%s>✅ Stampate (per ristampare)</option></select><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF unico</option><option value="zpl"%s>ZPL</option></select></label><button type="button" class="button ssfa-et-segna" data-op="%s" data-tab="#ssfa-et-pronte">%s</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-pronte">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">📄 Conferma A4 (sito)</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener">🌐 Annulla LDV nel portale</a><button type="button" class="button ssfa-et-segna" data-op="rimetti" data-tab="#ssfa-et-pronte" title="Dopo averle annullate nel portale">↩️ Rimetti in Genera LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+				'<div class="ssfa-barra"><select onchange="location.href=this.value"><option value="%s"%s>🖨️ Da stampare</option><option value="%s"%s>✅ Stampate (per ristampare)</option></select><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF unico</option><option value="zpl"%s>ZPL</option></select></label><button type="button" class="button ssfa-et-segna" data-op="%s" data-tab="#ssfa-et-pronte">%s</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">🧾 Stampa conferme d’ordine</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener">🌐 Annulla LDV nel portale</a><button type="button" class="button ssfa-et-segna" data-op="rimetti" data-tab="#ssfa-et-pronte" title="Dopo averle annullate nel portale">↩️ Rimetti in Genera LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 				esc_attr( $url ),
 				selected( $filtro, false, false ),
 				esc_attr( $url . '&filtro=stampate' ),

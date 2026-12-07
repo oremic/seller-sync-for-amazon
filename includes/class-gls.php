@@ -1506,7 +1506,7 @@ class SSFA_Gls {
 		};
 		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th><th></th></tr></thead><tbody>';
 
-		$conf = '<button type="button" class="button ssfa-conf" data-gls="1" data-amz="1" data-tab="%1$s">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-gls="1" data-tab="%1$s">📄 Conferma A4 (sito)</button>';
+		$conf = '<button type="button" class="button ssfa-conf" data-gls="1" data-tab="%1$s">🧾 Stampa conferme d’ordine</button>';
 		$opz  = '<label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label>';
 		if ( 2 === $passo ) {
 			$base  = admin_url( 'admin.php?page=ssfa-etichette&vista=gls&passo=2' );
