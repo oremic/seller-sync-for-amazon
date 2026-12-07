@@ -1651,7 +1651,13 @@ jQuery(function ($) {
 	}
 
 	/** Conferma su Amazon di un ordine ($rif) con il tracking $t. $campo = dove salvare l'esito sulla spedizione ('' = non salvare). */
-	private static function conferma_rif( $t, &$tutte, $rif, $campo ) {
+	/** Conferma su Amazon di un ordine spedito con SDA (LDV creata con l'API Basic): testo dell'esito. */
+	public static function conferma_sda( $rif, $ldv ) {
+		$tmp = array( $ldv => array( 'chiusa' => current_time( 'mysql', true ) ) );
+		return self::conferma_rif( $ldv, $tmp, $rif, '', 'SDA' );
+	}
+
+	private static function conferma_rif( $t, &$tutte, $rif, $campo, $corriere = 'GLS' ) {
 		$x   = $tutte[ $t ] ?? array();
 		if ( ! preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) || ! class_exists( 'SSFA_API' ) ) {
 			return 'non è un ordine Amazon';
@@ -1688,8 +1694,8 @@ jQuery(function ($) {
 				'marketplaceId' => ssfa_settings()['marketplace_id'],
 				'packageDetail' => array(
 					'packageReferenceId' => '1',
-					'carrierCode'        => 'GLS',
-					'carrierName'        => 'GLS',
+					'carrierCode'        => $corriere,
+					'carrierName'        => $corriere,
 					'shippingMethod'     => 'Standard',
 					'trackingNumber'     => $t,
 					'shipDate'           => gmdate( 'Y-m-d\TH:i:s\Z', min( time(), $ora ) ),

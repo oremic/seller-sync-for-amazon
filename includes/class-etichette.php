@@ -206,6 +206,16 @@ class SSFA_Etichette {
 		return class_exists( 'SSFA_Spedireonline' ) && SSFA_Spedireonline::api_attiva();
 	}
 
+	/** LDV SDA con l'API Basic (utente e password API salvati): si può indicare il servizio. */
+	public static function basic() {
+		return class_exists( 'SSFA_Resi' ) && SSFA_Resi::attivo();
+	}
+
+	/** Codice servizio SDA delle LDV create con l'API Basic. */
+	public static function servizio() {
+		return (string) get_option( 'ssfa_sda_servizio', 'EXTRALARGE' );
+	}
+
 	/* ---------- API area di preparazione ---------- */
 
 	/** Chiamata all'API: array decodificato, oppure array( raw, tipo, mancanti ) per i file; WP_Error se fallisce. */
@@ -271,6 +281,9 @@ class SSFA_Etichette {
 				break;
 			}
 		}
+		// LDV create con l'API Basic: la riga resta su spedireonline, qui non va più lavorata.
+		$basic = array_filter( (array) get_option( self::PRONTE, array() ), fn( $x ) => ! empty( $x['basic'] ) );
+		$tutte = array_values( array_filter( $tutte, fn( $s ) => ! isset( $basic[ (int) $s['id'] ] ) ) );
 		$tutte = array_merge( $tutte, self::ordini_sito( $tutte ) );
 		return array_merge( $tutte, self::ordini_annullati( $tutte ) );
 	}
@@ -732,6 +745,19 @@ class SSFA_Etichette {
 		if ( 'ritiro' === $op ) {
 			self::ritiro( $ids );
 		}
+		if ( 'rimetti' === $op ) {
+			// LDV annullata nel portale: la spedizione torna in "Genera LDV".
+			$pr = (array) get_option( self::PRONTE, array() );
+			$n  = 0;
+			foreach ( $ids as $id ) {
+				if ( ! empty( $pr[ $id ]['basic'] ) && '' === $pr[ $id ]['ritiro'] ) {
+					unset( $pr[ $id ] );
+					++$n;
+				}
+			}
+			update_option( self::PRONTE, $pr, false );
+			wp_send_json_success( $n . ' rimesse in "Genera LDV".' );
+		}
 		if ( 'stampate' === $op || 'dastampare' === $op ) {
 			$pr = (array) get_option( self::PRONTE, array() );
 			foreach ( $ids as $id ) {
@@ -768,6 +794,72 @@ class SSFA_Etichette {
 		$tel    = (array) get_option( self::TEL, array() );
 		$ok     = 0;
 		$err    = $tolti ? array( 'saltate perché ' . implode( ' · ', $tolti ) ) : array();
+		if ( self::basic() ) {
+			// API Basic: si indica il servizio (l'area di preparazione lo lascia vuoto e SDA rifiuta la LDV).
+			$noi = SSFA_Resi::noi();
+			if ( '' === (string) $noi['tel'] || 5 !== strlen( (string) $noi['cap'] ) || 2 !== strlen( (string) $noi['prov'] ) ) {
+				wp_send_json_error( 'Manca il tuo indirizzo completo di telefono (mittente SDA): compilalo una volta nel passo 3 → Resi → "Il tuo indirizzo" e premi 💾 Salva.' );
+			}
+			$serv  = self::servizio();
+			$peso_d = (float) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 );
+			foreach ( array_values( $ids ) as $n => $id ) {
+				$s = $info[ $id ] ?? null;
+				if ( ! $s ) {
+					$err[] = $id . ': non più tra le spedizioni in attesa';
+					continue;
+				}
+				$rif = (string) ( $s['riferimento'] ?? $id );
+				if ( ! empty( $s['contrassegno'] ) ) {
+					$err[] = $rif . ': ha il contrassegno, generala dal portale';
+					continue;
+				}
+				$d     = (array) ( $s['destinatario'] ?? array() );
+				$t     = preg_replace( '/[^\d+]/', '', (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ) );
+				$colli = max( 1, (int) ( $s['colli'] ?? 1 ) );
+				$ps    = class_exists( 'SSFA_Pesi' ) ? SSFA_Pesi::di( $s, $amz ) : null;
+				$peso  = (float) ( $s['peso'] ?? 0 ) ?: ( $ps ? (float) $ps['reale'] : 0 ) ?: $peso_d * $colli;
+				$dest  = array(
+					'nome'  => (string) ( $d['ragioneSociale'] ?? '' ),
+					'ind'   => (string) ( $d['indirizzo'] ?? '' ),
+					'cap'   => (string) ( $d['cap'] ?? '' ),
+					'loc'   => (string) ( $d['localita'] ?? '' ),
+					'prov'  => (string) ( $d['provincia'] ?? '' ),
+					'tel'   => $t,
+					'email' => (string) ( $d['email'] ?? '' ),
+				);
+				$n && usleep( 300000 );
+				$r = SSFA_Resi::crea_ldv( $dest, $colli, $peso, $rif, (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ), $serv );
+				if ( is_wp_error( $r ) ) {
+					$err[] = $rif . ': ' . $r->get_error_message();
+					continue;
+				}
+				$pdf = '';
+				if ( '' !== $r['pdf'] ) {
+					$pdf = 'sda-' . preg_replace( '/\W/', '', $r['ldv'] ) . '-' . wp_generate_password( 12, false ) . '.pdf';
+					file_put_contents( SSFA_Resi::cartella() . '/' . $pdf, $r['pdf'] ); // phpcs:ignore
+				}
+				$pronte[ $id ] = array(
+					'ldv'      => $r['ldv'],
+					'corriere' => 'SDA ' . $serv,
+					'rif'      => $rif,
+					'nome'     => $dest['nome'],
+					'loc'      => trim( $dest['loc'] . ' ' . ( '' !== $dest['prov'] ? '(' . $dest['prov'] . ')' : '' ) ),
+					'colli'    => $colli,
+					'peso'     => $peso,
+					'data'     => current_time( 'Y-m-d' ),
+					'ritiro'   => '',
+					'basic'    => 1,
+					'pdf'      => $pdf,
+				);
+				// Salvate subito: se la richiesta dopo va in errore questa LDV non si rifà.
+				update_option( self::PRONTE, $pronte, false );
+				if ( '' !== $t ) {
+					$tel[ $r['ldv'] ] = array( 'tel' => $t, 'data' => current_time( 'Y-m-d' ), 'rif' => $rif ) + $dest;
+				}
+				++$ok;
+			}
+			$ids = array();
+		}
 		foreach ( array_chunk( array_values( $ids ), 100 ) as $pezzo ) {
 			$b = self::api( 'POST', '/spedizioni/genera-ldv', array( 'ids' => $pezzo, 'includiPdf' => false ), 180 );
 			if ( is_wp_error( $b ) ) {
@@ -829,6 +921,64 @@ class SSFA_Etichette {
 
 	/** Prenota il ritiro SDA delle spedizioni indicate (pulsante e giro serale). Testo dell'esito o WP_Error. */
 	public static function prenota_ritiro( $ids, $data = '', $note = '' ) {
+		$pronte = (array) get_option( self::PRONTE, array() );
+		$bas    = array_values( array_filter( array_map( 'intval', $ids ), fn( $id ) => ! empty( $pronte[ $id ]['basic'] ) ) );
+		$ids    = array_values( array_diff( array_map( 'intval', $ids ), $bas ) );
+		$testi  = array();
+		if ( $bas ) {
+			$r = self::ritiro_basic( $bas, $data, $note );
+			if ( is_wp_error( $r ) && ! $ids ) {
+				return $r;
+			}
+			$testi[] = is_wp_error( $r ) ? '❌ ' . $r->get_error_message() : $r;
+		}
+		if ( ! $ids ) {
+			return implode( ' ', $testi );
+		}
+		$r = self::prenota_ritiro_prep( $ids, $data, $note );
+		if ( is_wp_error( $r ) && ! $testi ) {
+			return $r;
+		}
+		$testi[] = is_wp_error( $r ) ? '❌ ' . $r->get_error_message() : $r;
+		return implode( ' ', $testi );
+	}
+
+	/** Ritiro delle LDV create con l'API Basic (al nostro indirizzo) e conferma degli ordini su Amazon. */
+	private static function ritiro_basic( $ids, $data, $note ) {
+		$pronte = (array) get_option( self::PRONTE, array() );
+		if ( ! preg_match( '/^\d{4}-\d\d-\d\d$/', $data ) ) {
+			// Senza data (giro della sera): il prossimo giorno feriale.
+			$g = strtotime( current_time( 'Y-m-d' ) . ' 12:00 +1 day' );
+			while ( (int) gmdate( 'N', $g ) > 5 ) {
+				$g += DAY_IN_SECONDS;
+			}
+			$data = gmdate( 'Y-m-d', $g );
+		}
+		$colli = 0;
+		$peso  = 0;
+		foreach ( $ids as $id ) {
+			$colli += (int) $pronte[ $id ]['colli'];
+			$peso  += (float) ( $pronte[ $id ]['peso'] ?? 0 ) ?: 2 * (int) $pronte[ $id ]['colli'];
+		}
+		$cod = SSFA_Resi::ritiro_noi( $colli, $peso, $data, $note );
+		if ( is_wp_error( $cod ) ) {
+			return $cod;
+		}
+		$amz = array();
+		foreach ( $ids as $n => $id ) {
+			$pronte[ $id ]['ritiro'] = $data;
+			if ( class_exists( 'SSFA_Gls' ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $pronte[ $id ]['rif'] ) ) {
+				$n && usleep( 500000 );
+				$pronte[ $id ]['amz'] = SSFA_Gls::conferma_sda( $pronte[ $id ]['rif'], $pronte[ $id ]['ldv'] );
+				$amz[]                = $pronte[ $id ]['rif'] . ': ' . $pronte[ $id ]['amz'];
+			}
+		}
+		update_option( self::PRONTE, $pronte, false );
+		return 'Ritiro SDA prenotato per il ' . gmdate( 'd/m', strtotime( $data ) ) . ( '' !== $cod ? ' (codice ' . $cod . ')' : '' ) . ', ' . $colli . ' colli.' . ( $amz ? ' Amazon: ' . implode( ' · ', $amz ) . '.' : '' );
+	}
+
+	/** Ritiro delle LDV dell'area di preparazione. */
+	private static function prenota_ritiro_prep( $ids, $data = '', $note = '' ) {
 		$corpo = array( 'ids' => array_values( array_map( 'intval', $ids ) ) );
 		if ( preg_match( '/^\d{4}-\d\d-\d\d$/', $data ) ) {
 			$corpo['data'] = $data;
@@ -895,6 +1045,33 @@ class SSFA_Etichette {
 			}
 		}
 		update_option( self::PRONTE, $pr, false );
+		$bas = array_values( array_filter( $ids, fn( $id ) => ! empty( $pr[ $id ]['basic'] ) ) );
+		if ( $bas ) {
+			$ids = array_values( array_diff( $ids, $bas ) );
+			if ( 1 === count( $bas ) && ! $ids ) {
+				$file = SSFA_Resi::cartella() . '/' . basename( (string) $pr[ $bas[0] ]['pdf'] );
+				if ( empty( $pr[ $bas[0] ]['pdf'] ) || ! file_exists( $file ) ) {
+					wp_die( 'PDF dell\'etichetta non salvato: ristampala dal portale spedireonline (LDV ' . esc_html( $pr[ $bas[0] ]['ldv'] ) . ').' );
+				}
+				header( 'Content-Type: application/pdf' );
+				header( 'Content-Disposition: inline; filename="sda-' . esc_attr( $pr[ $bas[0] ]['ldv'] ) . '.pdf"' );
+				readfile( $file ); // phpcs:ignore
+				exit;
+			}
+			// Più etichette: una pagina con un PDF per spedizione (SDA le dà una per volta).
+			$non = wp_create_nonce( 'ssfa_etichette' );
+			$u   = fn( $l ) => admin_url( 'admin-post.php?action=ssfa_etichette_file&formato=pdf&ids=' . implode( ',', (array) $l ) . '&_wpnonce=' . $non );
+			header( 'Content-Type: text/html; charset=utf-8' );
+			echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><title>Etichette SDA</title><style>body{font:15px Arial,sans-serif;margin:24px}a.b{display:inline-block;margin:6px 0;padding:10px 16px;background:#0073aa;color:#fff;border-radius:6px;text-decoration:none}a.b:visited{background:#5a8fb0}</style></head><body><h2>🖨️ Etichette SDA</h2><p>Apri e stampa ogni etichetta (diventa più chiara dopo il clic).</p>';
+			foreach ( $bas as $id ) {
+				printf( '<div><a class="b" href="%s" target="_blank">%s · %s · %s</a></div>', esc_url( $u( $id ) ), esc_html( $pr[ $id ]['ldv'] ), esc_html( $pr[ $id ]['rif'] ), esc_html( $pr[ $id ]['nome'] ) );
+			}
+			if ( $ids ) {
+				printf( '<div><a class="b" href="%s" target="_blank">Altre %d etichette (PDF unico)</a></div>', esc_url( $u( $ids ) ), count( $ids ) );
+			}
+			echo '</body></html>';
+			exit;
+		}
 		if ( 'pdf' === $formato ) {
 			$f = self::api( 'POST', '/etichette', array( 'ids' => $ids ), 90, true );
 			if ( is_wp_error( $f ) ) {
@@ -1278,7 +1455,7 @@ class SSFA_Etichette {
 			$nomi = array( 1 => 'Genera LDV', 2 => 'Stampa', 3 => 'Ritiro' );
 		}
 		// Testata: logo, i tre passi, pulsante grande del passo.
-		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' : 'GLS Italia', $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
+		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' . ( self::basic() ? ' · API, servizio ' . self::servizio() : '' ) : 'GLS Italia', $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
 		foreach ( $nomi as $i => $nm ) {
 			printf( '<a href="%s" class="%s"><div class="c">%d</div><span>%s</span></a>', esc_url( self::url( array( 'vista' => $vista, 'passo' => $i ) ) ), $passo === $i ? 'on' : '', (int) $n[ $i ], esc_html( $nm ) );
 		}
@@ -1617,7 +1794,7 @@ class SSFA_Etichette {
 			$url   = self::url( array( 'vista' => 'sda', 'passo' => 2 ) );
 			$lista = array_filter( $pronte, fn( $p ) => '' === $p['ritiro'] && ( $filtro ? ! empty( $p['stampata'] ) : empty( $p['stampata'] ) ) );
 			printf(
-				'<div class="ssfa-barra"><select onchange="location.href=this.value"><option value="%s"%s>🖨️ Da stampare</option><option value="%s"%s>✅ Stampate (per ristampare)</option></select><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF unico</option><option value="zpl"%s>ZPL</option></select></label><button type="button" class="button ssfa-et-segna" data-op="%s" data-tab="#ssfa-et-pronte">%s</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-pronte">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">📄 Conferma A4 (sito)</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener">🌐 Annulla LDV nel portale</a><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
+				'<div class="ssfa-barra"><select onchange="location.href=this.value"><option value="%s"%s>🖨️ Da stampare</option><option value="%s"%s>✅ Stampate (per ristampare)</option></select><label>Formato <select id="ssfa-et-formato"><option value="pdf"%s>PDF unico</option><option value="zpl"%s>ZPL</option></select></label><button type="button" class="button ssfa-et-segna" data-op="%s" data-tab="#ssfa-et-pronte">%s</button><button type="button" class="button ssfa-conf" data-amz="1" data-tab="#ssfa-et-pronte">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-pronte">📄 Conferma A4 (sito)</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebForm6" target="_blank" rel="noopener">🌐 Annulla LDV nel portale</a><button type="button" class="button ssfa-et-segna" data-op="rimetti" data-tab="#ssfa-et-pronte" title="Dopo averle annullate nel portale">↩️ Rimetti in Genera LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
 				esc_attr( $url ),
 				selected( $filtro, false, false ),
 				esc_attr( $url . '&filtro=stampate' ),
@@ -1670,7 +1847,7 @@ jQuery(function ($) {
 		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
 		$('#ssfa-et-ristampa').prop('disabled', !m).text('🖨️ Ristampa (' + m + ')');
 		$('#ssfa-et-ritiro').prop('disabled', !m).text('🚚 Prenota ritiro (' + m + ')');
-		$('.ssfa-et-segna').each(function () { var k = scelti($(this).data('tab')).length; $(this).prop('disabled', !k).text(($(this).data('op') === 'stampate' ? '✔️ Segna come stampate' : '↺ Rimetti da stampare') + ' (' + k + ')'); });
+		$('.ssfa-et-segna').each(function () { var k = scelti($(this).data('tab')).length; $(this).prop('disabled', !k).text(({ stampate: '✔️ Segna come stampate', dastampare: '↺ Rimetti da stampare', rimetti: '↩️ Rimetti in Genera LDV' }[$(this).data('op')] + ' (' + k + ')')); });
 	}
 	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input, #ssfa-et-stampate input', function () {
 		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input:not(:disabled)').prop('checked', this.checked); }
@@ -1706,7 +1883,7 @@ jQuery(function ($) {
 		if (!v.length) { alert('Seleziona almeno un ordine nella tabella.'); return; }
 		window.open(conf + ($(this).data('amz') ? '&amz=1' : '') + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
 	});
-	$('.ssfa-et-segna').on('click', function () { chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
+	$('.ssfa-et-segna').on('click', function () { if ($(this).data('op') === 'rimetti' && !confirm('Rimettere in "Genera LDV" le spedizioni scelte? Fallo solo dopo aver annullato la LDV nel portale spedireonline, altrimenti ne crei una doppia.')) { return; } chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
 	$('#ssfa-et-ritiro').on('click', function () {
 		var ids = scelti('#ssfa-et-stampate'), d = $('#ssfa-et-data').val();
 		if (!confirm('Prenotare il ritiro SDA di ' + ids.length + ' spedizioni ' + (d ? 'per il ' + d : 'alla prima data utile') + '?')) { return; }

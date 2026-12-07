@@ -83,6 +83,92 @@ class SSFA_Resi {
 		return is_array( $b ) ? $b : new WP_Error( 'ssfa_resi', 'Risposta non valida da spedireonline (HTTP ' . $code . ').' );
 	}
 
+	/**
+	 * LDV SDA di una spedizione nostra (mittente noi) con il servizio indicato: l'area di preparazione
+	 * non permette di sceglierlo. array( ldv, pdf ) oppure WP_Error. Il riferimento è unico: se la
+	 * spedizione esiste già SDA la rifiuta, così non si creano doppioni.
+	 */
+	public static function crea_ldv( $dest, $colli, $peso, $rif, $contenuto, $serv ) {
+		$colli = max( 1, (int) $colli );
+		$per   = max( 0.1, round( (float) $peso / $colli, 2 ) );
+		$risp  = self::api(
+			self::SPED,
+			array(
+				'ldv'           => array(
+					'mittente'       => self::anagrafica( self::noi() ),
+					'destinatario'   => self::anagrafica( $dest ),
+					'datiSpedizione' => array(
+						'codiceServizio' => $serv,
+						'datiGenerali'   => array(
+							'dataSpedizione' => current_time( 'd/m/Y' ),
+							'numRifInterno'  => mb_substr( $rif, 0, 40 ),
+							'contenuto'      => mb_substr( '' !== trim( $contenuto ) ? $contenuto : 'Merce', 0, 60 ),
+						),
+						'accessori'      => new stdClass(),
+						'sezioneColli'   => array( 'colli' => array_fill( 0, $colli, array( 'peso' => $per ) ) ),
+					),
+				),
+				'formatoStampa' => 'A4',
+			)
+		);
+		if ( is_wp_error( $risp ) ) {
+			return $risp;
+		}
+		if ( 'OK' !== ( $risp['outcome'] ?? '' ) ) {
+			$m = $risp['messages']['messages'][0] ?? array();
+			return new WP_Error( 'ssfa_resi', trim( ( $m['code'] ?? '' ) . ' ' . ( $m['message'] ?? $m['description'] ?? 'errore' ) ) );
+		}
+		$ldv = (string) ( $risp['spedizioni'][0]['datiSpedizione']['datiGenerali']['shipNumber'] ?? '' );
+		if ( '' === $ldv ) {
+			return new WP_Error( 'ssfa_resi', 'SDA non ha restituito il numero di spedizione: controlla nel portale prima di riprovare.' );
+		}
+		return array(
+			'ldv' => $ldv,
+			'pdf' => ! empty( $risp['documentoDiStampa'] ) ? base64_decode( $risp['documentoDiStampa'] ) : '', // phpcs:ignore
+		);
+	}
+
+	/** Ritiro SDA al nostro indirizzo (spedizioni create con crea_ldv). Codice prenotazione ('' se non dato) o WP_Error. */
+	public static function ritiro_noi( $colli, $peso, $giorno, $note = '' ) {
+		$n  = self::noi();
+		$tz = wp_timezone();
+		$b  = self::api(
+			self::RITIRO,
+			array(
+				'mittente' => array(
+					'ragioneSociale' => $n['nome'],
+					'indirizzo'      => $n['ind'],
+					'cap'            => $n['cap'],
+					'localita'       => $n['loc'],
+					'provincia'      => $n['prov'],
+					'telefono'       => $n['tel'],
+				),
+				'ritiro'   => array_filter(
+					array(
+						'dataRichiesta' => ( new DateTime( 'now', $tz ) )->format( 'c' ),
+						'dataRitiro'    => ( new DateTime( $giorno . ' 09:00:00', $tz ) )->format( 'c' ),
+						'note1'         => mb_substr( $note, 0, 150 ),
+						'tiporitiro'    => array(
+							'servizio' => 'PF',
+							'buste'    => array(
+								'numeroColli' => max( 1, (int) $colli ),
+								'peso'        => max( 0.1, round( (float) $peso, 1 ) ),
+							),
+						),
+					)
+				),
+			)
+		);
+		if ( is_wp_error( $b ) ) {
+			return $b;
+		}
+		$ri = (array) ( $b['risposta'] ?? $b['response'] ?? array() );
+		if ( 'OK' !== ( $ri['result'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_resi', 'Ritiro non prenotato: ' . trim( ( $ri['code'] ?? '' ) . ' ' . ( $ri['description'] ?? 'errore' ) ) );
+		}
+		return (string) ( $b['ritiroPrenotato']['codicePrenotazione'] ?? '' );
+	}
+
 	/** Il nostro indirizzo (destinatario dei resi): salvato, altrimenti quello del negozio WooCommerce. */
 	public static function noi() {
 		$n = (array) get_option( self::NOI, array() );
@@ -119,7 +205,7 @@ class SSFA_Resi {
 		return $r;
 	}
 
-	private static function cartella() {
+	public static function cartella() {
 		$d = wp_upload_dir()['basedir'] . '/ssfa-resi';
 		if ( ! is_dir( $d ) ) {
 			wp_mkdir_p( $d );
@@ -266,6 +352,10 @@ class SSFA_Resi {
 		}
 		$resi = (array) get_option( self::OPZ, array() );
 		$id   = sanitize_key( $_POST['id'] ?? '' );
+		if ( 'noi' === $op ) {
+			self::noi_post();
+			wp_send_json_success( 'Indirizzo salvato: è il mittente delle LDV SDA e il destinatario dei resi.' );
+		}
 		if ( 'invia' === $op ) {
 			self::invia( $resi, $id );
 		}
@@ -420,10 +510,11 @@ class SSFA_Resi {
 		if ( is_wp_error( $b ) ) {
 			wp_send_json_error( $b->get_error_message() );
 		}
-		if ( 'OK' !== ( $b['response']['result'] ?? '' ) ) {
-			wp_send_json_error( 'Ritiro non prenotato: ' . trim( ( $b['response']['code'] ?? '' ) . ' ' . ( $b['response']['description'] ?? 'errore' ) ) );
+		$ri = (array) ( $b['risposta'] ?? $b['response'] ?? array() );
+		if ( 'OK' !== ( $ri['result'] ?? '' ) ) {
+			wp_send_json_error( 'Ritiro non prenotato: ' . trim( ( $ri['code'] ?? '' ) . ' ' . ( $ri['description'] ?? 'errore' ) ) );
 		}
-		$cod         = (string) ( $b['ritiro']['codPrenotazione'] ?? '' );
+		$cod         = (string) ( $b['ritiroPrenotato']['codicePrenotazione'] ?? $b['ritiro']['codPrenotazione'] ?? '' );
 		$r['ritiro'] = $giorno . ( '' !== $cod ? ' · ' . $cod : '' );
 		$resi        = (array) get_option( self::OPZ, array() );
 		$resi[ $id ] = $r;
@@ -523,9 +614,9 @@ class SSFA_Resi {
 		printf( '</datalist><label>Ritiro il <input type="date" data-k="data" min="%s"></label>', esc_attr( current_time( 'Y-m-d' ) ) );
 		echo '<label>Porto <select data-k="porto"><option value="PA">assegnato (paghi tu, destinatario)</option><option value="PF">franco</option></select></label>';
 		echo $f( 'note', '', 'note per l\'autista', 220, 'maxlength="150"' ) . '</div>'; // phpcs:ignore
-		echo '<details style="margin:8px 0"><summary>Il tuo indirizzo, dove arriva il reso: <strong>' . esc_html( $n['nome'] . ', ' . $n['ind'] . ', ' . $n['loc'] ) . '</strong>' . ( '' === $n['tel'] ? ' <span class="ssfa-pill giallo">manca il telefono</span>' : '' ) . '</summary><div class="ssfa-barra" style="margin-top:6px">';
+		echo '<details style="margin:8px 0"' . ( '' === $n['tel'] ? ' open' : '' ) . '><summary>Il tuo indirizzo (mittente delle LDV SDA, destinatario dei resi): <strong>' . esc_html( $n['nome'] . ', ' . $n['ind'] . ', ' . $n['loc'] ) . '</strong>' . ( '' === $n['tel'] ? ' <span class="ssfa-pill giallo">manca il telefono</span>' : '' ) . '</summary><div class="ssfa-barra" style="margin-top:6px">';
 		echo $f( 'n_nome', $n['nome'], 'ragione sociale', 200 ) . $f( 'n_ind', $n['ind'], 'indirizzo', 240 ) . $f( 'n_cap', $n['cap'], 'CAP', 70, 'maxlength="5"' ) . $f( 'n_loc', $n['loc'], 'località', 150 ) . $f( 'n_prov', $n['prov'], 'prov.', 50, 'maxlength="2"' ) . $f( 'n_tel', $n['tel'], 'telefono', 120 ) . $f( 'n_email', $n['email'], 'email', 200 ); // phpcs:ignore
-		echo '</div></details>';
+		echo '<button type="button" class="button" id="ssfa-reso-noi">💾 Salva il mio indirizzo</button><span class="ssfa-reso-esito-noi"></span></div></details>';
 		echo '<div class="ssfa-barra"><button type="button" class="button button-primary" id="ssfa-reso-etichetta">🏷️ Crea etichetta di reso</button><button type="button" class="button" id="ssfa-reso-ritiro">🚚 Prenota ritiro dal cliente</button><span class="ssfa-reso-esito"></span></div></div>';
 
 		$resi = self::elenco();
@@ -566,6 +657,7 @@ jQuery(function ($) {
 			if (r && r.success && ricarica) { setTimeout(function () { location.reload(); }, 1800); } else { $b.prop('disabled', false); }
 		}).fail(function () { $es.text('❌ errore di rete: ricarica la pagina per vedere cosa è stato fatto'); $b.prop('disabled', false); });
 	}
+	$('#ssfa-reso-noi').on('click', function () { chiama($.extend(dati(), { op: 'noi' }), $('.ssfa-reso-esito-noi'), $(this), true); });
 	$('#ssfa-reso-cerca').on('click', function () { chiama({ op: 'cerca', q: $('#ssfa-reso-q').val() }, $('.ssfa-reso-esito0'), $(this), false); });
 	$('#ssfa-reso-rec').on('change', function () { if (this.value) { chiama({ op: 'cerca', q: this.value }, $('.ssfa-reso-esito0'), $(this), false); } });
 	$('#ssfa-reso-etichetta').on('click', function () {
