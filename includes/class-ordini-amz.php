@@ -18,6 +18,7 @@ class SSFA_Ordini_Amz {
 		add_action( 'init', array( __CLASS__, 'stato_annullato' ) );
 		add_filter( 'wc_order_statuses', array( __CLASS__, 'stati' ) );
 		add_action( 'admin_post_ssfa_riordino_csv', array( __CLASS__, 'csv_riordino' ) );
+		add_action( 'wp_ajax_ssfa_ordini_righe', array( __CLASS__, 'ajax_righe' ) );
 		// Un rimborso totale di un ordine Amazon non lo sposta tra i "Rimborsati" del sito.
 		add_filter( 'woocommerce_order_fully_refunded_status', array( __CLASS__, 'rimborsato' ), 10, 2 );
 		add_action( 'wp_dashboard_setup', array( __CLASS__, 'widget_oggi' ) );
@@ -31,7 +32,7 @@ class SSFA_Ordini_Amz {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		wp_add_dashboard_widget( 'ssfa_oggi', '📦 Ordini di oggi', array( __CLASS__, 'mostra_oggi' ) );
+		wp_add_dashboard_widget( 'ssfa_oggi', '📦 Ordini di oggi e ieri', array( __CLASS__, 'mostra_oggi' ) );
 		global $wp_meta_boxes; // in cima alla colonna
 		$n = $wp_meta_boxes['dashboard']['normal']['core'] ?? array();
 		if ( isset( $n['ssfa_oggi'] ) ) {
@@ -45,40 +46,54 @@ class SSFA_Ordini_Amz {
 		if ( ! $s || ! in_array( $s->id, array( 'edit-shop_order', 'woocommerce_page_wc-orders' ), true ) || ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		echo '<div style="margin:12px 0 4px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi</span>';
+		echo '<div style="margin:12px 0 4px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi e ieri</span>';
 		self::mostra_oggi();
 		echo '</div>';
 	}
 
-	public static function mostra_oggi() {
+	/** Ordini Amazon e sito di un giorno (Y-m-d): array( amz => {n,t}, sit => {n,t} ). */
+	private static function conta_giorno( $g ) {
 		global $wpdb;
-		$da  = current_time( 'Y-m-d' ) . ' 00:00:00';
 		$sql = "SELECT COALESCE(via.meta_value,'') via, COUNT(*) n, SUM(tot.meta_value) t FROM {$wpdb->posts} p
 			LEFT JOIN {$wpdb->postmeta} via ON via.post_id = p.ID AND via.meta_key = '_created_via'
 			LEFT JOIN {$wpdb->postmeta} tot ON tot.post_id = p.ID AND tot.meta_key = '_order_total'
-			WHERE p.post_type = 'shop_order' AND p.post_date >= %s
+			WHERE p.post_type = 'shop_order' AND p.post_date >= %s AND p.post_date <= %s
 			AND p.post_status NOT IN ('wc-cancelled','wc-amz-annullato','wc-failed','wc-refunded','wc-pending','trash','auto-draft','wc-checkout-draft')
 			GROUP BY via.meta_value = 'amazon'";
 		$c = array( 'amz' => array( 'n' => 0, 't' => 0.0 ), 'sit' => array( 'n' => 0, 't' => 0.0 ) );
-		foreach ( $wpdb->get_results( $wpdb->prepare( $sql, $da ) ) as $r ) { // phpcs:ignore
-			$k        = 'amazon' === $r->via ? 'amz' : 'sit';
+		foreach ( $wpdb->get_results( $wpdb->prepare( $sql, $g . ' 00:00:00', $g . ' 23:59:59' ) ) as $r ) { // phpcs:ignore
+			$k             = 'amazon' === $r->via ? 'amz' : 'sit';
 			$c[ $k ]['n'] += (int) $r->n;
 			$c[ $k ]['t'] += (float) $r->t;
 		}
-		list( $amz, $sit ) = array( $c['amz'], $c['sit'] );
-		$eur = fn( $v ) => number_format_i18n( $v, 2 ) . ' €';
-		list( $pn, $pt ) = class_exists( 'SSFA_Vendite' ) ? SSFA_Vendite::in_attesa( current_time( 'Y-m-d' ), current_time( 'Y-m-d' ) ) : array( 0, 0 );
-		printf(
-			'<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;font-size:13px"><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> Amazon <span style="color:#888">%s</span></a><a href="%s" style="text-decoration:none"><b style="font-size:20px">%d</b> sito <span style="color:#888">%s</span></a>%s<span style="color:#888;margin-left:auto">tot. %s</span></div>',
-			esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&dal=' . current_time( 'Y-m-d' ) ) ),
-			(int) $amz['n'],
-			esc_html( $eur( $amz['t'] ) ),
-			esc_url( admin_url( 'edit.php?post_type=shop_order' ) ),
-			(int) $sit['n'],
-			esc_html( $eur( $sit['t'] ) ),
-			$pn ? '<span style="color:#996800" title="Ordini Amazon fatti oggi ma non ancora pagati: l\'app Amazon li conta già">⏳ +' . esc_html( $eur( $pt ) ) . ' in attesa (' . (int) $pn . ')</span>' : '',
-			esc_html( $eur( $amz['t'] + $sit['t'] ) )
-		);
+		return $c;
+	}
+
+	/** Riga "oggi" grande e, sotto, la riga "ieri" più piccola. */
+	public static function mostra_oggi() {
+		$eur  = fn( $v ) => number_format_i18n( $v, 2 ) . ' €';
+		$fmt  = '<div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;font-size:%1$s;%2$s"><span style="color:#888;min-width:34px">%3$s</span><a href="%4$s" style="text-decoration:none"><b style="font-size:%5$s">%6$d</b> Amazon <span style="color:#888">%7$s</span></a><a href="%8$s" style="text-decoration:none"><b style="font-size:%5$s">%9$d</b> sito <span style="color:#888">%10$s</span></a>%11$s<span style="color:#888;margin-left:auto">tot. %12$s</span></div>';
+		$oggi = current_time( 'Y-m-d' );
+		foreach ( array( 'oggi' => $oggi, 'ieri' => gmdate( 'Y-m-d', strtotime( $oggi ) - DAY_IN_SECONDS ) ) as $nome => $g ) {
+			$c  = self::conta_giorno( $g );
+			$io = 'oggi' === $nome;
+			list( $pn, $pt ) = class_exists( 'SSFA_Vendite' ) ? SSFA_Vendite::in_attesa( $g, $g ) : array( 0, 0 );
+			printf(
+				$fmt, // phpcs:ignore
+				$io ? '13px' : '12px',
+				$io ? '' : 'margin-top:4px;padding-top:4px;border-top:1px dashed #e0e0e0;opacity:.85',
+				esc_html( ucfirst( $nome ) ),
+				esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&dal=' . $g . '&al=' . $g ) ),
+				$io ? '20px' : '15px',
+				(int) $c['amz']['n'],
+				esc_html( $eur( $c['amz']['t'] ) ),
+				esc_url( admin_url( 'edit.php?post_type=shop_order' ) ),
+				(int) $c['sit']['n'],
+				esc_html( $eur( $c['sit']['t'] ) ),
+				$pn ? '<span style="color:#996800" title="Ordini Amazon fatti ma non ancora pagati: l\'app Amazon li conta già">⏳ +' . esc_html( $eur( $pt ) ) . ' in attesa (' . (int) $pn . ')</span>' : '',
+				esc_html( $eur( $c['amz']['t'] + $c['sit']['t'] ) )
+			);
+		}
 	}
 
 	public static function stato_annullato() {
@@ -382,7 +397,7 @@ class SSFA_Ordini_Amz {
 		$eur  = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
 
 		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">Ordini Amazon</h1><p class="ssfa-sotto">Separati dagli ordini del sito, ma conteggiati in WooCommerce → Analisi. Incasso e commissioni sono quelli veri delle finanze Amazon.</p>';
-		echo '<div style="margin:0 0 10px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi</span>';
+		echo '<div style="margin:0 0 10px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-left:4px solid #2271b1;max-width:520px"><span style="color:#646970;font-size:12px">📦 Ordini di oggi e ieri</span>';
 		self::mostra_oggi();
 		echo '</div>';
 		echo self::stile(); // phpcs:ignore
@@ -482,9 +497,6 @@ class SSFA_Ordini_Amz {
 		echo self::box( 'Incasso netto', $eur( $sum['_ssfa_incasso'] ), 'accreditato da Amazon', ( $sum['stimati'] ? '<div class="det avv">⏳ ' . esc_html( number_format_i18n( $sum['stimati'] ) ) . ' ordini non ancora pagati da Amazon</div>' : '' ) . self::confronti( $conf, '_ssfa_incasso', $attuale ) ); // phpcs:ignore
 		echo self::box( 'Utile netto', $eur( $sum['utile'] ), trim( 'senza IVA · ' . $margine, ' ·' ), ( $avviso ? '<div class="det avv">⚠ ' . esc_html( implode( ', ', $avviso ) ) . '</div>' : '' ) . self::confronti( $conf, 'utile', $attuale ), true ); // phpcs:ignore
 		echo '</div>';
-		$tot    = count( $ids );
-		$pagine = max( 1, (int) ceil( $tot / self::PAG ) );
-		$pg     = min( $pg, $pagine );
 		$th = function ( $k, $nome, $num = false ) use ( $url, $f ) {
 			$attivo = $k === $f['ord'] || ( 'data' === $k && ! $f['ord'] );
 			$dir    = $attivo && 'asc' !== $f['dir'] ? 'asc' : '';
@@ -546,63 +558,145 @@ class SSFA_Ordini_Amz {
 		if ( ! $ids ) {
 			echo '<tr><td colspan="11"><em>Nessun ordine con questi filtri.</em></td></tr>';
 		}
-		$pagina_ids = array_slice( $ids, ( $pg - 1 ) * self::PAG, self::PAG );
-		$ut         = self::utili( $pagina_ids );
-		$utili      = $ut['per_ordine'];
-		foreach ( $pagina_ids as $id ) {
-			$o = wc_get_order( $id );
-			if ( ! $o ) {
-				continue;
-			}
-			$az   = (string) $o->get_meta( '_ssfa_amazon_id' );
-			$prod      = array();
-			$skus_riga = array();
-			foreach ( $o->get_items() as $it ) {
-				$s_amz = (string) $it->get_meta( 'SKU Amazon' );
-				$prod[] = $it->get_quantity() . '× ' . ( $s_amz ? $s_amz : $it->get_name() );
-				if ( $s_amz ) {
-					$skus_riga[] = $s_amz;
-				}
-			}
-			$tr    = (string) $o->get_meta( '_ssfa_tracking' );
-			$fba   = 'FBA' === $o->get_meta( '_ssfa_logistica' );
-			$stato = $info[ $id ]['stato'];
-			$numero = preg_replace( '/^\S+\s+/', '', $tr );
-			printf(
-				'<tr><td>%s</td><td><a href="https://sellercentral.amazon.it/orders-v3/order/%s" target="_blank" class="ssfa-ord">%s</a> <a href="%s" title="Dettaglio ordine" class="dashicons dashicons-visibility"></a></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td class="num">%s</td><td><span class="ssfa-pill %s">%s</span></td><td>%s</td><td>%s</td><td><span class="ssfa-pill %s">%s</span></td></tr>',
-				esc_html( $o->get_date_created() ? $o->get_date_created()->date_i18n( 'd/m/Y H:i' ) : '' ),
-				rawurlencode( $az ),
-				esc_html( $az ),
-				esc_url( $o->get_edit_order_url() ),
-				esc_html( implode( ', ', $prod ) ),
-				esc_html( $eur( $o->get_total() ) ) . ( $skus_riga ? sprintf( ' <a href="#" class="ssfa-prezzo-apri ssfa-matita" data-sku="%s" title="Cambia il prezzo di vendita su Amazon">✏️</a>', esc_attr( implode( ',', array_unique( $skus_riga ) ) ) ) : '' ), // phpcs:ignore
-				'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ) . ( '' !== (string) $o->get_meta( '_ssfa_comm_vendita' ) ? '<br><small style="color:#646970;white-space:nowrap">vend. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_vendita' ), 2 ) ) . ( (float) $o->get_meta( '_ssfa_comm_logistica' ) ? ' · log. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_logistica' ), 2 ) ) : '' ) . '</small>' : '' ), // phpcs:ignore
-				'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
-				null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? sprintf( '<a href="#" class="ssfa-costo-apri" data-sku="%s" title="Manca il costo di acquisto: clicca per inserirlo">costo?</a>', esc_attr( implode( ',', array_unique( $ut['mancanti'][ $id ] ?? array() ) ) ) ) : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' . sprintf( ' <a href="#" class="ssfa-costo-apri ssfa-matita" data-sku="%s" title="Modifica il costo di acquisto">✏️</a>', esc_attr( str_replace( ', ', ',', $info[ $id ]['prodotti'] ) ) ) ), // phpcs:ignore
-				$fba ? 'arancio' : 'blu',
-				$fba ? 'FBA' : 'Diretto',
-				esc_html( trim( ucwords( strtolower( $o->get_shipping_city() ) ) . ' ' . $o->get_shipping_state() ) ),
-				$tr ? '<a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $numero ) ) ) . '">' . esc_html( $tr ) . '</a>' : '—', // phpcs:ignore
-				esc_attr( $stato[1] ),
-				esc_html( $stato[0] ) . ( 'problemi' === $stato[2] && isset( $sped[ 'a:' . $az ] ) ? '</span><br><span style="display:inline-block;margin-top:4px">' . SSFA_Spedizioni::bottone_cliente( $sped[ 'a:' . $az ] ) : '' ) // phpcs:ignore
-			);
+		// Ordini raggruppati (chiusi): mese → per giorno, anno/semestre/trimestre → per mese, tutto → per anno.
+		if ( $tutto || ( ! $f['dal'] && ! $f['al'] ) ) {
+			$lung = 4;
+		} elseif ( $per ) {
+			$lung = preg_match( '/^\d{4}-\d\d$/', $per ) ? 10 : 7;
+		} else {
+			$lung = $f['dal'] && $f['al'] && strtotime( $f['al'] ) - strtotime( $f['dal'] ) <= 62 * DAY_IN_SECONDS ? 10 : 7;
+		}
+		$gruppi = array();
+		foreach ( $ids as $id ) {
+			$gruppi[ substr( $info[ $id ]['data'], 0, $lung ) ][] = $id;
+		}
+		if ( 'asc' === $f['dir'] && ( ! $f['ord'] || 'data' === $f['ord'] ) ) {
+			ksort( $gruppi );
+		} else {
+			krsort( $gruppi );
+		}
+		foreach ( $gruppi as $k => $gids ) {
+			echo self::testata( $k, $lung, $gids, $info ); // phpcs:ignore
 		}
 		echo '</tbody></table>';
+		printf(
+			'<script>jQuery(function($){function chiudi($g){$(".ssfa-f-"+$g.data("g")).each(function(){var $r=$(this);if($r.hasClass("ssfa-grp")&&$r.hasClass("aperto")){chiudi($r);}$r.hide();});$g.removeClass("aperto").find(".fr").first().text("▸");}$(document).on("click",".ssfa-grp",function(e){if($(e.target).closest("a").length){return;}var $g=$(this),g=$g.data("g");if($g.data("ok")){if($g.hasClass("aperto")){chiudi($g);}else{$(".ssfa-f-"+g).show();$g.addClass("aperto").find(".fr").first().text("▾");}return;}if($g.data("car")){return;}$g.data("car",1).find(".fr").first().text("…");$.post(ajaxurl,{action:"ssfa_ordini_righe",_ajax_nonce:%s,ids:$g.attr("data-ids")},function(r){$g.data("ok",1).addClass("aperto").find(".fr").first().text("▾");var $n=$(r&&r.success?r.data:"<tr><td colspan=11>❌ errore nel caricamento</td></tr>").filter("tr");$n.addClass("ssfa-f-"+g).filter(".ssfa-grp").addClass("sotto");$g.after($n);}).fail(function(){$g.data("car",0).find(".fr").first().text("▸");alert("Errore di rete");});});if($(".ssfa-grp").length===1){$(".ssfa-grp").trigger("click");}});</script>',
+			wp_json_encode( wp_create_nonce( 'ssfa_ordini_righe' ) )
+		);
 		self::finestra_prezzo();
 		echo '<script>jQuery(function($){$(document).on("click",".ssfa-menu-apri",function(e){e.preventDefault();e.stopPropagation();var $m=$(this).next(".ssfa-menu");$(".ssfa-menu").not($m).hide();$m.toggle();});$(document).on("click",function(){$(".ssfa-menu").hide();});$(document).on("click",".ssfa-copia",function(){var $b=$(this);if(navigator.clipboard){navigator.clipboard.writeText($b.data("testo")).then(function(){$b.text("✅ Copiato: incolla nella chat");});}});});</script>';
-		if ( $pagine > 1 ) {
-			echo '<div class="ssfa-pagine">';
-			if ( $pg > 1 ) {
-				printf( '<a class="button" href="%s">‹ Precedenti</a>', $url( array( 'pg' => $pg - 1 ) ) ); // phpcs:ignore
-			}
-			printf( '<span>Pagina %d di %d · %s ordini</span>', (int) $pg, (int) $pagine, esc_html( number_format_i18n( $tot ) ) );
-			if ( $pg < $pagine ) {
-				printf( '<a class="button" href="%s">Successivi ›</a>', $url( array( 'pg' => $pg + 1 ) ) ); // phpcs:ignore
-			}
-			echo '</div>';
-		}
 		echo '</div>';
 		self::finestra_costo();
+	}
+
+	/** Riga di testa di un gruppo (giorno, mese o anno) con i totali; le righe si caricano al clic. */
+	private static function testata( $k, $lung, $gids, $info ) {
+		$eur = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
+		$t = array( 'tot' => 0.0, 'comm' => 0.0, 'inc' => 0.0, 'ut' => 0.0, 'senza' => 0, 'stima' => false, 'fba' => 0 );
+		foreach ( $gids as $id ) {
+			$r           = $info[ $id ];
+			$t['tot']   += $r['totale'];
+			$t['comm']  += -INF === $r['comm'] ? 0 : $r['comm'];
+			$t['inc']   += -INF === $r['incasso'] ? 0 : $r['incasso'];
+			$t['fba']   += 'FBA' === $r['log'] ? 1 : 0;
+			$t['stima']  = $t['stima'] || $r['stima'];
+			if ( is_float( $r['utile'] ) ) {
+				$t['ut'] += $r['utile'];
+			} elseif ( false === $r['utile'] ) {
+				++$t['senza'];
+			}
+		}
+		$nome = 4 === $lung ? $k : ucfirst( wp_date( 10 === $lung ? 'l j F' : 'F Y', strtotime( 7 === $lung ? $k . '-01' : $k ), new DateTimeZone( 'UTC' ) ) );
+		$nn   = count( $gids );
+		return sprintf(
+			'<tr class="ssfa-grp" data-g="%s" data-ids="%s"><td colspan="3"><span class="fr">▸</span> <b>%s</b> <span class="ssfa-pill grigio">%s</span></td><td class="num"><b>%s</b></td><td class="num">%s</td><td class="num"><b>%s</b></td><td class="num"><span style="color:%s;font-weight:600">%s%s</span>%s</td><td colspan="4" class="sub">%s</td></tr>',
+			esc_attr( 'g' . $k ),
+			esc_attr( implode( ',', $gids ) ),
+			esc_html( $nome ),
+			esc_html( number_format_i18n( $nn ) . ( 1 === $nn ? ' ordine' : ' ordini' ) ),
+			esc_html( $eur( $t['tot'] ) ),
+			esc_html( $eur( $t['comm'] ) ),
+			esc_html( $eur( $t['inc'] ) ),
+			$t['ut'] < 0 ? '#b32d2e' : '#00692a',
+			$t['stima'] ? '≈ ' : '',
+			esc_html( $eur( $t['ut'] ) ),
+			$t['senza'] ? ' <small style="color:#8a6d00" title="Ordini senza costo di acquisto, non contati nell\'utile">(' . (int) $t['senza'] . ' senza costo)</small>' : '',
+			esc_html( ( $nn - $t['fba'] ) . ' diretti' . ( $t['fba'] ? ' · ' . $t['fba'] . ' FBA' : '' ) )
+		);
+	}
+
+	/** Una riga della tabella ordini (HTML). $ut = risultato di utili(). */
+	private static function riga( $id, $info, $ut, $sped ) {
+		$eur   = fn( $v ) => number_format_i18n( (float) $v, 2 ) . ' €';
+		$utili = $ut['per_ordine'];
+		$o = wc_get_order( $id );
+		if ( ! $o ) {
+			return '';
+		}
+		$az   = (string) $o->get_meta( '_ssfa_amazon_id' );
+		$prod      = array();
+		$skus_riga = array();
+		foreach ( $o->get_items() as $it ) {
+			$s_amz = (string) $it->get_meta( 'SKU Amazon' );
+			$prod[] = $it->get_quantity() . '× ' . ( $s_amz ? $s_amz : $it->get_name() );
+			if ( $s_amz ) {
+				$skus_riga[] = $s_amz;
+			}
+		}
+		$tr    = (string) $o->get_meta( '_ssfa_tracking' );
+		$fba   = 'FBA' === $o->get_meta( '_ssfa_logistica' );
+		$stato = $info[ $id ]['stato'];
+		$numero = preg_replace( '/^\S+\s+/', '', $tr );
+		return sprintf(
+			'<tr><td>%s</td><td><a href="https://sellercentral.amazon.it/orders-v3/order/%s" target="_blank" class="ssfa-ord">%s</a> <a href="%s" title="Dettaglio ordine" class="dashicons dashicons-visibility"></a></td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num"><strong>%s</strong></td><td class="num">%s</td><td><span class="ssfa-pill %s">%s</span></td><td>%s</td><td>%s</td><td><span class="ssfa-pill %s">%s</span></td></tr>',
+			esc_html( $o->get_date_created() ? $o->get_date_created()->date_i18n( 'd/m/Y H:i' ) : '' ),
+			rawurlencode( $az ),
+			esc_html( $az ),
+			esc_url( $o->get_edit_order_url() ),
+			esc_html( implode( ', ', $prod ) ),
+			esc_html( $eur( $o->get_total() ) ) . ( $skus_riga ? sprintf( ' <a href="#" class="ssfa-prezzo-apri ssfa-matita" data-sku="%s" title="Cambia il prezzo di vendita su Amazon">✏️</a>', esc_attr( implode( ',', array_unique( $skus_riga ) ) ) ) : '' ), // phpcs:ignore
+			'' === (string) $o->get_meta( '_ssfa_commissioni' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_commissioni' ) ) ) . ( '' !== (string) $o->get_meta( '_ssfa_comm_vendita' ) ? '<br><small style="color:#646970;white-space:nowrap">vend. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_vendita' ), 2 ) ) . ( (float) $o->get_meta( '_ssfa_comm_logistica' ) ? ' · log. ' . esc_html( number_format_i18n( (float) $o->get_meta( '_ssfa_comm_logistica' ), 2 ) ) : '' ) . '</small>' : '' ), // phpcs:ignore
+			'' === (string) $o->get_meta( '_ssfa_incasso' ) ? '—' : esc_html( $eur( $o->get_meta( '_ssfa_incasso' ) ) ),
+			null === ( $utili[ $id ] ?? null ) ? '—' : ( false === $utili[ $id ] ? sprintf( '<a href="#" class="ssfa-costo-apri" data-sku="%s" title="Manca il costo di acquisto: clicca per inserirlo">costo?</a>', esc_attr( implode( ',', array_unique( $ut['mancanti'][ $id ] ?? array() ) ) ) ) : '<span style="color:' . ( $utili[ $id ] < 0 ? '#b32d2e' : '#00692a' ) . ';font-weight:600"' . ( isset( $ut['stima'][ $id ] ) ? ' title="Stima: commissioni Amazon previste per lo SKU, in attesa del pagamento"' : '' ) . '>' . ( isset( $ut['stima'][ $id ] ) ? '≈ ' : '' ) . esc_html( $eur( $utili[ $id ] ) ) . '</span>' . sprintf( ' <a href="#" class="ssfa-costo-apri ssfa-matita" data-sku="%s" title="Modifica il costo di acquisto">✏️</a>', esc_attr( str_replace( ', ', ',', $info[ $id ]['prodotti'] ) ) ) ), // phpcs:ignore
+			$fba ? 'arancio' : 'blu',
+			$fba ? 'FBA' : 'Diretto',
+			esc_html( trim( ucwords( strtolower( $o->get_shipping_city() ) ) . ' ' . $o->get_shipping_state() ) ),
+			$tr ? '<a href="' . esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni&cerca=' . rawurlencode( $numero ) ) ) . '">' . esc_html( $tr ) . '</a>' : '—', // phpcs:ignore
+			esc_attr( $stato[1] ),
+			esc_html( $stato[0] ) . ( 'problemi' === $stato[2] && isset( $sped[ 'a:' . $az ] ) ? '</span><br><span style="display:inline-block;margin-top:4px">' . SSFA_Spedizioni::bottone_cliente( $sped[ 'a:' . $az ] ) : '' ) // phpcs:ignore
+		);
+	}
+
+	/** Righe di un gruppo (giorno, mese, anno), caricate al clic per non appesantire la pagina. */
+	public static function ajax_righe() {
+		check_ajax_referer( 'ssfa_ordini_righe' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error();
+		}
+		$ids  = array_slice( array_values( array_filter( array_map( 'absint', explode( ',', sanitize_text_field( wp_unslash( $_POST['ids'] ?? '' ) ) ) ) ) ), 0, 20000 );
+		$info = $ids ? self::info( $ids ) : array();
+		$ids  = array_values( array_filter( $ids, fn( $id ) => isset( $info[ $id ] ) && '' !== (string) $info[ $id ]['az'] ) );
+		$sped = class_exists( 'SSFA_Spedizioni' ) ? SSFA_Spedizioni::dati()['pacchi'] : array();
+		$ut   = self::utili( $ids );
+		$h    = '';
+		$mesi = array();
+		foreach ( $ids as $id ) {
+			$info[ $id ]['utile'] = $ut['per_ordine'][ $id ] ?? null;
+			$info[ $id ]['stima'] = isset( $ut['stima'][ $id ] );
+			$mesi[ substr( $info[ $id ]['data'], 0, 7 ) ][] = $id;
+		}
+		if ( count( $ids ) > 400 && count( $mesi ) > 1 ) { // un anno intero: prima i mesi, anche loro chiusi
+			krsort( $mesi );
+			foreach ( $mesi as $m => $mids ) {
+				$h .= self::testata( $m, 7, $mids, $info );
+			}
+			wp_send_json_success( $h );
+		}
+		foreach ( $ids as $id ) {
+			$info[ $id ]['stato'] = self::stato_ordine( $info[ $id ], $sped[ 'a:' . $info[ $id ]['az'] ] ?? null );
+			$h                   .= self::riga( $id, $info, $ut, $sped );
+		}
+		wp_send_json_success( $h );
 	}
 
 	/**
@@ -1200,6 +1294,9 @@ class SSFA_Ordini_Amz {
 .ssfa-pill.verde{background:#e7f5ea;color:#00692a}.ssfa-pill.rosso{background:#fcf0f1;color:#b32d2e}.ssfa-pill.blu{background:#e9f2fa;color:#135e96}
 .ssfa-pill.giallo{background:#fcf9e8;color:#8a6d00}.ssfa-pill.arancio{background:#fff1e6;color:#a34b00}.ssfa-pill.grigio{background:#f0f0f1;color:#646970}
 .ssfa-pagine{display:flex;gap:10px;align-items:center;margin-top:12px}
+.ssfa-tab tr.ssfa-grp td{background:#f6f7f7;border-top:1px solid #dcdcde;cursor:pointer}.ssfa-tab tr.ssfa-grp:hover td{background:#eef4fa}.ssfa-tab tr.ssfa-grp.aperto td{background:#e9f2fa}
+.ssfa-tab tr.ssfa-grp.sotto td:first-child{padding-left:28px}.ssfa-tab tr.ssfa-grp.sotto td{background:#fafafa}
+.ssfa-tab tr.ssfa-grp .fr{display:inline-block;width:14px;color:#2271b1}.ssfa-tab tr.ssfa-grp .sub{color:#8c8f94;font-size:12px}
 .ssfa-thm{position:relative}.ssfa-thm .ssfa-menu-apri{color:#1d2327;text-decoration:none;white-space:nowrap}.ssfa-thm .ssfa-menu-apri.attivo{color:#2271b1;font-weight:600}
 .ssfa-menu{display:none;position:absolute;top:100%;left:0;z-index:50;background:#fff;border:1px solid #c3c4c7;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.15);min-width:230px;padding:4px 0;text-align:left;font-weight:400}
 .ssfa-thm.num .ssfa-menu{left:auto;right:0}
