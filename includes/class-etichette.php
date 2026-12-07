@@ -1277,7 +1277,7 @@ class SSFA_Etichette {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
 		echo '<style>#ssfa-et-att{--ssfa-loc:clamp(200px,26vw,560px)}#ssfa-et-att .ssfa-loc{max-width:var(--ssfa-loc);display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px}#ssfa-et-att .ssfa-ind{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ssfa-et-att .ssfa-th-res{resize:horizontal;overflow:hidden;width:var(--ssfa-loc);min-width:120px;max-width:70vw}</style><script>jQuery(function($){var t=document.getElementById("ssfa-et-att"),h=t&&t.querySelector(".ssfa-th-res");if(!h)return;try{var w=localStorage.getItem("ssfaLocW");if(w)t.style.setProperty("--ssfa-loc",w+"px");}catch(e){}if(window.ResizeObserver){var p=0;new ResizeObserver(function(){var w=Math.round(h.getBoundingClientRect().width);if(!p){p=w;return;}if(Math.abs(w-p)<2)return;p=w;t.style.setProperty("--ssfa-loc",w+"px");try{localStorage.setItem("ssfaLocW",w)}catch(e){}}).observe(h);}$(h).on("dblclick",function(){t.style.removeProperty("--ssfa-loc");try{localStorage.removeItem("ssfaLocW")}catch(e){}});});</script>';
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num">Costo ' . ( 'gls' === $modo ? 'GLS' : 'SDA' ) . '</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num" title="Costo stimato con tariffe, supplementi e peso tassabile di ciascun corriere">GLS / SDA</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $righe as $s ) {
 			$id    = (int) $s['id'];
 			$d     = (array) ( $s['destinatario'] ?? array() );
@@ -1292,7 +1292,20 @@ class SSFA_Etichette {
 			$reale = (float) ( $s['peso'] ?? 0 ) ?: ( $ps ? $ps['reale'] : 0 );
 			$peso  = $ps ? max( $reale, $ps[ 'gls' === $modo ? 'gls' : 'sda' ] ) : ( $reale ?: $peso_d * $colli ); // tassabile per il costo
 			$kg    = $ps || $reale ? '<span title="' . esc_attr( 'Peso reale ' . number_format_i18n( $reale, 2 ) . ' kg' . ( $ps ? ' · volume ' . number_format_i18n( $ps[ 'gls' === $modo ? 'vgls' : 'vsda' ], 2 ) . ' kg · tassabile ' . number_format_i18n( $peso, 2 ) . ' kg' : '' ) ) . '">' . esc_html( $colli . ' / ' . number_format_i18n( $peso, 1 ) ) . ( $ps && $peso > $reale ? ' <small style="color:#996800">vol</small>' : '' ) . '</span>' : '<span style="color:#8c8f94" title="Peso non noto: si usa quello scritto in alto (kg per collo se manca)">' . esc_html( $colli . ' / ≈' . number_format_i18n( $peso, 1 ) ) . '</span>';
-			$costo = self::costo( $modo, $peso / $colli, $colli, array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) ) );
+			// Confronto GLS / SDA: ognuno col suo peso tassabile (volume ÷3333 GLS, ÷5000 SDA).
+			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) );
+			$prezzi = array();
+			foreach ( array( 'gls', 'sda' ) as $cr ) {
+				if ( ( 'gls' === $cr && ( ! $gls_on || '' !== $isola ) ) || ( 'sda' === $cr && ! empty( $s['sito'] ) ) ) {
+					continue; // isole minori: solo SDA · ordini del sito: solo GLS
+				}
+				$pc = $ps ? max( $reale, $ps[ $cr ] ) : ( $reale ?: $peso_d * $colli );
+				$pr = self::costo( $cr, $pc / $colli, $colli, $casi );
+				if ( null !== $pr ) {
+					$prezzi[ $cr ] = $pr;
+				}
+			}
+			$cella = self::cella_confronto( $prezzi, $modo );
 			$no    = 'gls' === $modo && '' !== $isola;
 			printf(
 				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td>%s</td></tr>',
@@ -1305,7 +1318,7 @@ class SSFA_Etichette {
 				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
 				$kg, // phpcs:ignore
-				null === $costo ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : '~' . esc_html( number_format_i18n( $costo, 2 ) ) . ' €', // phpcs:ignore
+				'' === $cella ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : $cella, // phpcs:ignore
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
 				$err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) // phpcs:ignore
@@ -1325,8 +1338,28 @@ class SSFA_Etichette {
 		if ( 'gls' === $modo ) {
 			$note[] = 'pallino rosso = località disagiata, arancione = ZTL (supplemento GLS)';
 		}
-		$note[] = 'costo stimato con le tariffe e i supplementi della scheda ⚙️ Corrieri';
+		$note[] = 'GLS / SDA = costo stimato di ciascun corriere (tariffe, supplementi e peso tassabile della scheda ⚙️ Corrieri): 👉 il più conveniente';
 		echo $note ? '<p class="ssfa-sotto">' . esc_html( ucfirst( implode( ' · ', $note ) ) ) . '.</p>' : ''; // phpcs:ignore
+	}
+
+	/** Cella "GLS / SDA": i due prezzi stimati, il più conveniente in verde con 👉. */
+	private static function cella_confronto( $prezzi, $modo ) {
+		if ( ! $prezzi ) {
+			return '';
+		}
+		$min = min( $prezzi );
+		$h   = array();
+		foreach ( $prezzi as $cr => $pr ) {
+			$best = count( $prezzi ) > 1 && $pr <= $min + 0.001;
+			$h[]  = sprintf( '<span style="white-space:nowrap;%s">%s%s %s €</span>', $best ? 'color:#00692a;font-weight:700' : 'color:#8c8f94', $best ? '👉 ' : '', strtoupper( $cr ), esc_html( number_format_i18n( $pr, 2 ) ) );
+		}
+		$dif = count( $prezzi ) > 1 ? max( $prezzi ) - $min : 0;
+		$pill = '';
+		if ( count( $prezzi ) > 1 && isset( $prezzi[ $modo ] ) && $prezzi[ $modo ] > $min + 0.009 ) {
+			$meglio = array_search( $min, $prezzi, true );
+			$pill   = '<br><span class="ssfa-pill ' . ( 'sda' === $meglio ? 'blu' : 'giallo' ) . '" title="Con ' . strtoupper( $meglio ) . ' risparmi ' . esc_attr( number_format_i18n( $dif, 2 ) ) . ' €">conviene ' . strtoupper( $meglio ) . ' −' . esc_html( number_format_i18n( $dif, 2 ) ) . ' €</span>';
+		}
+		return implode( '<br>', $h ) . $pill;
 	}
 
 	/** SDA passo 2 (stampa, con filtro Stampate) e passo 3 (ritiro). */

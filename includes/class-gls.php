@@ -1414,7 +1414,7 @@ class SSFA_Gls {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
 			}
 			printf(
-				'<tr><th class="check-column"><input type="checkbox" value="%1$s"%2$s></th><td><a href="%3$s" target="_blank"><strong>%1$s</strong></a></td><td>%4$s</td><td>%5$s <small>%6$s</small></td><td class="num">%7$s</td><td>%8$s</td><td>%9$s</td><td>%10$s</td></tr>',
+				'<tr><th class="check-column"><input type="checkbox" value="%1$s"%2$s></th><td><a href="%3$s" target="_blank"><strong>%1$s</strong></a></td><td>%4$s</td><td>%5$s <small>%6$s</small></td><td class="num">%7$s</td><td>%8$s</td><td>%9$s</td><td>%10$s</td><td>%11$s</td></tr>',
 				esc_attr( $t ),
 				$sel ? ' checked' : '',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
@@ -1424,10 +1424,11 @@ class SSFA_Gls {
 				esc_html( (int) $x['colli'] . ' / ' . number_format_i18n( (float) $x['peso'], 1 ) ),
 				$pdf ? implode( ' ', $pdf ) : '—', // phpcs:ignore
 				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) ) . ( empty( $x['stampata'] ) ? '' : '<br><small>stampata ' . esc_html( gmdate( 'd/m H:i', strtotime( $x['stampata'] ) ) ) . '</small>' ), // phpcs:ignore
-				( 'aperta' === $x['stato'] ? '<span class="ssfa-pill giallo">da chiudere</span>' : '<span class="ssfa-pill verde">affidata</span>' ) . ( $x['avviso'] ? '<br><small>' . esc_html( $x['avviso'] ) . '</small>' : '' ) // phpcs:ignore
+				( 'aperta' === $x['stato'] ? '<span class="ssfa-pill giallo">da chiudere</span>' : '<span class="ssfa-pill verde">affidata</span>' ) . ( $x['avviso'] ? '<br><small>' . esc_html( $x['avviso'] ) . '</small>' : '' ), // phpcs:ignore
+				'aperta' === $x['stato'] ? '<button type="button" class="button button-small ssfa-gls-annulla" data-trk="' . esc_attr( $t ) . '" title="Cancella l\'etichetta su GLS: la spedizione torna al passo 1 – Crea (anche per farla con SDA)">↩️ Annulla</button>' : '' // phpcs:ignore
 			);
 		};
-		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th></tr></thead><tbody>';
+		$testa = '<thead><tr><td class="check-column"><input type="checkbox" class="ssfa-gls-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th><th></th></tr></thead><tbody>';
 
 		$conf = '<button type="button" class="button ssfa-conf" data-gls="1" data-amz="1" data-tab="%1$s">🧾 Distinta Amazon</button><button type="button" class="button ssfa-conf" data-gls="1" data-tab="%1$s">📄 Conferma A4 (sito)</button>';
 		$opz  = '<label style="font-size:12px">etichetta <input type="text" class="ssfa-gls-mm" value="' . esc_attr( $mm ) . '" style="width:84px" title="larghezza x altezza in mm, es. 100x150 o 110x120"> mm</label><label style="font-size:12px"><input type="checkbox" class="ssfa-gls-foglio"' . checked( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ), true, false ) . '> + foglio d\'ordine</label>';
@@ -1452,7 +1453,7 @@ class SSFA_Gls {
 				$riga( $t, $x, ! $filtro );
 			}
 			if ( ! $lista ) {
-				echo '<tr><td colspan="8">' . ( $filtro ? 'Nessuna etichetta stampata da chiudere.' : 'Nessuna etichetta da stampare.' ) . '</td></tr>';
+				echo '<tr><td colspan="9">' . ( $filtro ? 'Nessuna etichetta stampata da chiudere.' : 'Nessuna etichetta da stampare.' ) . '</td></tr>';
 			}
 			echo '</tbody></table><p class="ssfa-sotto">Il pulsante giallo crea il PDF unico alla misura della stampante (con il foglio d\'ordine se spuntato): dopo la stampa le etichette passano al passo 3. Hai già stampato altrove? Usa <strong>✔️ Segna come stampate</strong>.</p>';
 		}
@@ -1463,9 +1464,9 @@ class SSFA_Gls {
 				$riga( $t, $x, true );
 			}
 			if ( ! $st ) {
-				echo '<tr><td colspan="8">Nessuna etichetta da trasmettere.</td></tr>';
+				echo '<tr><td colspan="9">Nessuna etichetta da trasmettere.</td></tr>';
 			}
-			echo '</tbody></table><p class="ssfa-sotto"><strong>📤 Trasmetti a GLS</strong> chiude la giornata (GLS prende in carico i pacchi) e conferma gli ordini Amazon con il tracking: poi le spedizioni passano in 📦 Affidate e in 📍 Tracking. <strong>↩️ Annulla etichetta</strong> la cancella su GLS e la spedizione torna al passo 1 – Crea.</p>';
+			echo '</tbody></table><p class="ssfa-sotto"><strong>📤 Trasmetti a GLS</strong> chiude la giornata (GLS prende in carico i pacchi) e conferma gli ordini Amazon con il tracking: poi le spedizioni passano in 📦 Affidate e in 📍 Tracking. <strong>↩️ Annulla</strong> (sulla riga o sulle selezionate) la cancella su GLS e la spedizione torna al passo 1 – Crea.</p>';
 		}
 		?>
 <script>
@@ -1516,6 +1517,11 @@ jQuery(function ($) {
 			return;
 		}
 		chiama({ op: op, trk: t }, $b);
+	});
+	$(document).on('click', '.ssfa-gls-annulla', function () {
+		var t = String($(this).data('trk')), rif = $.trim($(this).closest('tr').children('td').eq(1).text());
+		if (!confirm('Annullare l\'etichetta GLS ' + t + (rif ? ' (ordine ' + rif + ')' : '') + '? Viene cancellata su GLS e la spedizione torna al passo 1 – Crea.')) { return; }
+		chiama({ op: 'elimina', trk: [t] }, $(this));
 	});
 	$('.ssfa-gls-rifai').on('click', function () {
 		var $r = $(this).closest('tr');
