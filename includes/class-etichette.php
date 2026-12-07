@@ -285,7 +285,85 @@ class SSFA_Etichette {
 		$basic = array_filter( (array) get_option( self::PRONTE, array() ), fn( $x ) => ! empty( $x['basic'] ) );
 		$tutte = array_values( array_filter( $tutte, fn( $s ) => ! isset( $basic[ (int) $s['id'] ] ) ) );
 		$tutte = array_merge( $tutte, self::ordini_sito( $tutte ) );
-		return array_merge( $tutte, self::ordini_annullati( $tutte ) );
+		$tutte = array_merge( $tutte, self::ordini_annullati( $tutte ) );
+		return array_merge( $tutte, self::ordini_sellsend( $tutte ) );
+	}
+
+	const SS = 700000000; // id delle righe lette da GLS Sell&Send = SS + numero (non sono su spedireonline)
+
+	/**
+	 * Ordini che GLS Sell&Send ha scaricato (con l'indirizzo completo) ma che spedireonline non ha:
+	 * compaiono in Crea come gli altri. Saltati se già in elenco o già con un'etichetta GLS o SDA.
+	 */
+	public static function ordini_sellsend( $gia ) {
+		if ( ! class_exists( 'SSFA_Sellsend' ) || ! SSFA_Sellsend::attivo() ) {
+			return array();
+		}
+		$ss = SSFA_Sellsend::ordini();
+		if ( is_wp_error( $ss ) || ! $ss ) {
+			return array();
+		}
+		$rif = array();
+		foreach ( (array) $gia as $s ) {
+			$rif[ (string) ( $s['riferimento'] ?? '' ) ]     = true;
+			$rif[ (string) ( $s['idOrdineNegozio'] ?? '' ) ] = true;
+		}
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $x ) {
+				$rif[ (string) $x['rif'] ] = true;
+				foreach ( (array) ( $x['extra'] ?? array() ) as $ex ) {
+					$rif[ (string) $ex['rif'] ] = true;
+				}
+			}
+		}
+		foreach ( (array) get_option( self::PRONTE, array() ) as $x ) {
+			$rif[ (string) ( $x['rif'] ?? '' ) ] = true;
+		}
+		$out = array();
+		foreach ( $ss as $o ) {
+			$r = (string) $o['ordine'];
+			if ( '' === $r || isset( $rif[ $r ] ) ) {
+				continue;
+			}
+			$rif[ $r ] = true;
+			$sku = '';
+			$num = 0;
+			if ( preg_match( '/^\d{3}-\d{7}-\d{7}$/', $r ) && function_exists( 'wc_get_orders' ) ) {
+				$os = wc_get_orders( array( 'limit' => 1, 'type' => 'shop_order', 'meta_key' => '_ssfa_amazon_id', 'meta_value' => $r ) ); // phpcs:ignore
+				if ( $os ) {
+					$s2 = array();
+					foreach ( $os[0]->get_items() as $it ) {
+						$s2[] = $it->get_quantity() . '× ' . ( (string) $it->get_meta( 'SKU Amazon' ) ?: $it->get_name() );
+					}
+					$sku = implode( ', ', $s2 );
+					$num = $os[0]->get_id();
+				}
+			}
+			$out[] = array(
+				'id'           => self::SS + ( $num ?: crc32( $r ) % 90000000 ),
+				'sellsend'     => 1,
+				'stato'        => 'IN_PREPARAZIONE',
+				'inserita'     => $o['data'] ? $o['data'] . 'T00:00:00' : '',
+				'riferimento'  => $r,
+				'colli'        => max( 1, (int) $o['colli'] ),
+				'peso'         => 0,
+				'contrassegno' => 0,
+				'prodotto'     => $sku,
+				'sku'          => $sku,
+				'destinatario' => array(
+					'ragioneSociale' => $o['nome'],
+					'indirizzo'      => $o['ind'],
+					'cap'            => $o['cap'],
+					'localita'       => $o['loc'],
+					'provincia'      => $o['prov'],
+					'nazione'        => $o['naz'],
+					'telefono'       => $o['tel'],
+					'cellulare'      => $o['tel'],
+					'email'          => $o['email'],
+				),
+			);
+		}
+		return $out;
 	}
 
 	const ANN  = 'ssfa_gls_annullate'; // rif => dati delle etichette GLS annullate, per rimetterle in Crea
@@ -750,7 +828,11 @@ class SSFA_Etichette {
 		$op  = sanitize_key( $_POST['op'] ?? '' );
 		$ids = array_values( array_filter( array_map( 'intval', (array) ( $_POST['ids'] ?? array() ) ) ) );
 		if ( 'scarica' === $op ) {
-			$r = self::scarica();
+			$ss = class_exists( 'SSFA_Sellsend' ) ? SSFA_Sellsend::ordini( true ) : array();
+			$r  = self::scarica();
+			if ( ! is_wp_error( $r ) && is_array( $ss ) && $ss ) {
+				$r = 'Sell&Send: ' . count( $ss ) . ' ordini da spedire letti. ' . $r;
+			}
 			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
 		}
 		if ( ! $ids ) {
@@ -1576,8 +1658,15 @@ class SSFA_Etichette {
 			}
 		}
 		$url = self::url( array( 'vista' => $modo, 'passo' => 1 ) );
+		// Nel conteggio del cestino solo le spedizioni ancora da fare (non quelle sparite o già spedite).
+		$n_ces = 0;
+		foreach ( $att as $s ) {
+			if ( isset( $ces[ (int) $s['id'] ] ) && '' === self::gia_spedito( $s, $amz ) && ( 'gls' === $modo || ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) ) ) {
+				++$n_ces;
+			}
+		}
 		echo '<div class="ssfa-barra">';
-		printf( '<a class="ssfa-chip%s" href="%s">Da lavorare</a><a class="ssfa-chip%s" href="%s">🗑️ Cestino (%d)</a>', $vedi_c ? '' : ' on', esc_url( $url ), $vedi_c ? ' on' : '', esc_url( $url . '&cestino=1' ), count( $ces ) );
+		printf( '<a class="ssfa-chip%s" href="%s">Da lavorare</a><a class="ssfa-chip%s" href="%s">🗑️ Cestino (%d)</a>', $vedi_c ? '' : ' on', esc_url( $url ), $vedi_c ? ' on' : '', esc_url( $url . '&cestino=1' ), $n_ces );
 		if ( 'gls' === $modo ) {
 			echo '<label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) $peso_d ) . '" style="width:44px"></label>';
 		}

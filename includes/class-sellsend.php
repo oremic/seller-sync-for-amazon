@@ -154,4 +154,106 @@ class SSFA_Sellsend {
 			'trasmessa' => $data( 'Transmitted' ),
 		);
 	}
+
+	/** Pagina di Sell&Send con la sessione salvata (rientra una volta se è scaduta). Testo o WP_Error. */
+	private static function pagina( $percorso ) {
+		$cookie = get_transient( 'ssfa_ss_cookie' );
+		for ( $giro = 0; $giro < 2; $giro++ ) {
+			if ( ! $cookie ) {
+				$cookie = self::login();
+				if ( is_wp_error( $cookie ) ) {
+					return $cookie;
+				}
+			}
+			$r = wp_remote_get(
+				self::BASE . $percorso,
+				array(
+					'timeout'     => 25,
+					'user-agent'  => self::UA,
+					'redirection' => 0,
+					'cookies'     => $cookie,
+					'headers'     => array( 'X-Requested-With' => 'XMLHttpRequest' ),
+				)
+			);
+			$h = is_wp_error( $r ) ? '' : wp_remote_retrieve_body( $r );
+			if ( ! is_wp_error( $r ) && 200 === (int) wp_remote_retrieve_response_code( $r ) && false === stripos( $h, 'loginForm' ) ) {
+				return $h;
+			}
+			delete_transient( 'ssfa_ss_cookie' );
+			$cookie = null;
+		}
+		return new WP_Error( 'ssfa_ss', 'Sell&Send non risponde.' );
+	}
+
+	/**
+	 * Ordini da spedire in Sell&Send (scaricati da GLS dai canali collegati, es. Amazon), con l'indirizzo completo:
+	 * array di array( ordine, data, nome, ind, cap, loc, prov, naz, tel, email, colli ). Tenuti 10 minuti.
+	 */
+	public static function ordini( $fresco = false ) {
+		if ( ! self::attivo() ) {
+			return array();
+		}
+		$c = get_transient( 'ssfa_ss_ordini' );
+		if ( false !== $c && ! $fresco ) {
+			return $c;
+		}
+		$out = array();
+		$ch  = self::pagina( 'home/act?act=homeOrdersChannelsList' );
+		if ( is_wp_error( $ch ) ) {
+			return $ch;
+		}
+		preg_match_all( '/data-id="(\d+)"/', $ch, $m );
+		foreach ( array_unique( $m[1] ) as $can ) {
+			$co = self::pagina( 'home/act?act=homeOrdersCouriersList&channelID=' . $can );
+			if ( is_wp_error( $co ) || ! preg_match_all( '/<tr[^>]*data-id="(\d+)"/', $co, $mc ) ) {
+				continue;
+			}
+			foreach ( array_unique( $mc[1] ) as $cor ) {
+				$h = self::pagina( 'orders/rows?channelID=' . $can . '&courierID=' . $cor );
+				if ( is_wp_error( $h ) || ! preg_match_all( '/<tr[^>]*class="order\b.*?<\/tr>/is', $h, $mr ) ) {
+					continue;
+				}
+				foreach ( $mr[0] as $tr ) {
+					if ( ! preg_match( '/tableOrderID.*?data-id="([^"]+)"/is', $tr, $mo ) ) {
+						continue;
+					}
+					preg_match_all( '/<td[^>]*>(.*?)<\/td>/is', $tr, $td );
+					$celle = array_map( fn( $x ) => trim( html_entity_decode( wp_strip_all_tags( $x ) ) ), $td[1] );
+					$stato = (string) ( $celle[7] ?? '' );
+					if ( preg_match( '/shipped|cancel|annull|spedit/i', $stato ) && ! preg_match( '/unshipped/i', $stato ) ) {
+						continue;
+					}
+					$ord = html_entity_decode( $mo[1] );
+					$e   = self::pagina( 'orders/edit?act=ordineEdit&canaleID=' . $can . '&corriereID=' . $cor . '&tipo=label&id=' . rawurlencode( $ord ) . '&sorgente=tag' );
+					if ( is_wp_error( $e ) ) {
+						continue;
+					}
+					$v = function ( $n ) use ( $e ) {
+						if ( preg_match( '/<input[^>]*name="' . $n . '"[^>]*>/i', $e, $x ) && preg_match( '/value="([^"]*)"/i', $x[0], $y ) ) {
+							return trim( html_entity_decode( $y[1], ENT_QUOTES ) );
+						}
+						if ( preg_match( '/<select[^>]*name="' . $n . '".*?<\/select>/is', $e, $x ) && preg_match( '/<option[^>]*value="([^"]*)"[^>]*selected/i', $x[0], $y ) ) {
+							return trim( html_entity_decode( $y[1], ENT_QUOTES ) );
+						}
+						return '';
+					};
+					$out[] = array(
+						'ordine' => $ord,
+						'data'   => preg_match( '#(\d\d)/(\d\d)/(\d{4})#', (string) ( $celle[5] ?? '' ), $d ) ? $d[3] . '-' . $d[2] . '-' . $d[1] : '',
+						'nome'   => $v( 'ordineCliente' ),
+						'ind'    => $v( 'ordineIndirizzo' ),
+						'cap'    => $v( 'ordineCAP' ),
+						'loc'    => $v( 'ordineCitta' ),
+						'prov'   => strtoupper( $v( 'ordineProvincia' ) ),
+						'naz'    => $v( 'ordineNazione' ) ?: 'IT',
+						'tel'    => $v( 'ordineTelefono' ),
+						'email'  => $v( 'ordineEmail' ),
+						'colli'  => max( 1, (int) $v( 'colli' ) ),
+					);
+				}
+			}
+		}
+		set_transient( 'ssfa_ss_ordini', $out, 10 * MINUTE_IN_SECONDS );
+		return $out;
+	}
 }
