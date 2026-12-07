@@ -799,6 +799,9 @@ class SSFA_Gls {
 			$wcs = array_merge( array( (int) ( $tutte[ $t ]['wc'] ?? 0 ) ), array_map( fn( $e ) => (int) ( $e['wc'] ?? 0 ), (array) ( $tutte[ $t ]['extra'] ?? array() ) ) );
 			foreach ( array_filter( $wcs ) as $wid ) {
 				$w = function_exists( 'wc_get_order' ) ? wc_get_order( $wid ) : null;
+				if ( $w ) {
+					self::tracking_ordine( $w, $t );
+				}
 				if ( $w && $w->has_status( array( 'processing', 'on-hold' ) ) ) {
 					$w->add_order_note( 'Spedito con GLS, tracking ' . $t . ': ' . SSFA_Spedizioni::link( $t, 'GLS' ), 1 );
 					$w->update_status( 'completed', 'Affidato a GLS (' . $t . ').' );
@@ -1719,6 +1722,23 @@ jQuery(function ($) {
 			$tutte[ $t ]['amz_err'] = $e;
 		}
 		return $e;
+	}
+
+	/**
+	 * Tracking GLS nell'ordine del sito (colonna "Monitoraggio della spedizione" di Advanced Shipment
+	 * Tracking: il cliente lo vede nell'ordine e nelle email). Non lo aggiunge due volte.
+	 */
+	public static function tracking_ordine( $w, $t ) {
+		if ( ! function_exists( 'ast_insert_tracking_number' ) ) {
+			return false;
+		}
+		foreach ( (array) $w->get_meta( '_wc_shipment_tracking_items' ) as $i ) {
+			if ( strtoupper( (string) ( $i['tracking_number'] ?? '' ) ) === strtoupper( $t ) ) {
+				return false;
+			}
+		}
+		ast_insert_tracking_number( $w->get_id(), $t, 'gls-italy', time(), 0 );
+		return true;
 	}
 
 	/** Giorno (Y-m-d, fuso del sito) in cui la spedizione è stata affidata a GLS. */
