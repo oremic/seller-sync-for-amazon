@@ -999,6 +999,7 @@ class SSFA_Gls {
 		if ( is_wp_error( $att ) ) {
 			wp_send_json_error( $att->get_error_message() );
 		}
+		$att = array_values( array_filter( $att, fn( $s ) => empty( $s['solo_amz'] ) ) ); // senza nome e via: non si spedisce
 		$amz = SSFA_Etichette::stato_amazon( $att );
 		$gia = self::da_so();
 		$fix = (array) get_option( self::FIX, array() );

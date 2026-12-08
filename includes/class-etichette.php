@@ -286,7 +286,126 @@ class SSFA_Etichette {
 		$tutte = array_values( array_filter( $tutte, fn( $s ) => ! isset( $basic[ (int) $s['id'] ] ) ) );
 		$tutte = array_merge( $tutte, self::ordini_sito( $tutte ) );
 		$tutte = array_merge( $tutte, self::ordini_annullati( $tutte ) );
-		return array_merge( $tutte, self::ordini_sellsend( $tutte ) );
+		$tutte = array_merge( $tutte, self::ordini_sellsend( $tutte ) );
+		return array_merge( $tutte, self::ordini_amazon( $tutte ) );
+	}
+
+	const AMZ = 600000000; // id delle righe "solo Amazon" (ordine certo, ma nome e via non ancora arrivati)
+
+	/**
+	 * Fase 1 dello scarico: gli ordini Amazon ancora da spedire (spediti da noi), letti dall'API Amazon,
+	 * che è la fonte certa. Amazon non dà nome e via (manca il permesso PII): solo CAP, città e provincia.
+	 * riferimento => dati. Tenuti 10 minuti; $fresco = rilegge subito.
+	 */
+	public static function amazon_da_spedire( $fresco = false ) {
+		$k = 'ssfa_amz_dasped';
+		if ( ! $fresco ) {
+			$c = get_transient( $k );
+			if ( is_array( $c ) ) {
+				return $c;
+			}
+		}
+		if ( ! class_exists( 'SSFA_API' ) ) {
+			return array();
+		}
+		$out   = array();
+		$token = null;
+		$giri  = 0;
+		do {
+			$q = array(
+				'marketplaceIds'      => ssfa_settings()['marketplace_id'],
+				'createdAfter'        => gmdate( 'Y-m-d\TH:i:s\Z', time() - 30 * DAY_IN_SECONDS ),
+				'fulfillmentStatuses' => 'UNSHIPPED,PARTIALLY_SHIPPED',
+				'fulfilledBy'         => 'MERCHANT',
+				'includedData'        => 'RECIPIENT,FULFILLMENT',
+				'maxResultsPerPage'   => 100,
+			);
+			if ( $token ) {
+				$q['paginationToken'] = $token;
+			}
+			$r = SSFA_API::request( 'GET', '/orders/2026-01-01/orders', $q );
+			if ( is_wp_error( $r ) || 200 !== $r['code'] ) {
+				return new WP_Error( 'ssfa_amz', 'Amazon non ha risposto: ' . SSFA_API::error_text( $r ) );
+			}
+			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
+				$a   = (array) ( $o['recipient']['deliveryAddress'] ?? array() );
+				$sku = array();
+				foreach ( (array) ( $o['orderItems'] ?? array() ) as $it ) {
+					$sku[] = (int) ( $it['quantityOrdered'] ?? 1 ) . '× ' . ( $it['product']['sellerSku'] ?? '' );
+				}
+				$pv                      = (string) ( $a['stateOrRegion'] ?? '' );
+				$out[ $o['orderId'] ] = array(
+					'data'  => get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( (string) ( $o['createdTime'] ?? 'now' ) ) ), 'Y-m-d\TH:i:s' ),
+					'entro' => (string) ( $o['fulfillment']['shipByWindow']['latestDateTime'] ?? '' ),
+					'sku'   => implode( ', ', $sku ),
+					'cap'   => (string) ( $a['postalCode'] ?? '' ),
+					'loc'   => (string) ( $a['city'] ?? '' ),
+					'prov'  => self::provincia_ok( $pv ) ? strtoupper( trim( $pv ) ) : ( self::sigla_provincia( $pv ) ?: $pv ),
+					'naz'   => (string) ( $a['countryCode'] ?? 'IT' ),
+				);
+			}
+			$token = $r['body']['pagination']['nextToken'] ?? null;
+			if ( $token ) {
+				usleep( 600000 );
+			}
+		} while ( $token && ++$giri < 5 );
+		set_transient( $k, $out, 10 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
+	/**
+	 * Fase 2: gli ordini Amazon da spedire che né spedireonline né Sell&Send hanno ancora completato
+	 * (e senza etichetta): compaiono in Crea come "dati in arrivo", non selezionabili.
+	 */
+	public static function ordini_amazon( $gia ) {
+		$amz = self::amazon_da_spedire();
+		if ( is_wp_error( $amz ) || ! $amz ) {
+			return array();
+		}
+		$rif = array();
+		foreach ( (array) $gia as $s ) {
+			$rif[ (string) ( $s['riferimento'] ?? '' ) ]     = true;
+			$rif[ (string) ( $s['idOrdineNegozio'] ?? '' ) ] = true;
+		}
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $x ) {
+				$rif[ (string) $x['rif'] ] = true;
+				foreach ( (array) ( $x['extra'] ?? array() ) as $ex ) {
+					$rif[ (string) $ex['rif'] ] = true;
+				}
+			}
+		}
+		foreach ( (array) get_option( self::PRONTE, array() ) as $x ) {
+			$rif[ (string) ( $x['rif'] ?? '' ) ] = true;
+		}
+		$out = array();
+		foreach ( $amz as $r => $o ) {
+			if ( isset( $rif[ (string) $r ] ) ) {
+				continue;
+			}
+			$out[] = array(
+				'id'           => self::AMZ + crc32( (string) $r ) % 90000000,
+				'solo_amz'     => 1,
+				'entro'        => $o['entro'],
+				'stato'        => 'IN_PREPARAZIONE',
+				'inserita'     => $o['data'],
+				'riferimento'  => (string) $r,
+				'colli'        => 1,
+				'peso'         => 0,
+				'contrassegno' => 0,
+				'prodotto'     => $o['sku'],
+				'sku'          => $o['sku'],
+				'destinatario' => array(
+					'ragioneSociale' => '',
+					'indirizzo'      => '',
+					'cap'            => $o['cap'],
+					'localita'       => $o['loc'],
+					'provincia'      => $o['prov'],
+					'nazione'        => $o['naz'],
+				),
+			);
+		}
+		return $out;
 	}
 
 	const SS = 700000000; // id delle righe lette da GLS Sell&Send = SS + numero (non sono su spedireonline)
@@ -795,10 +914,12 @@ class SSFA_Etichette {
 			if ( ! empty( $neg['scaricabile'] ) ) {
 				$r       = self::api( 'POST', '/negozi/' . (int) $neg['id'] . '/scarica-ordini', new stdClass() );
 				$msg     = is_wp_error( $r ) ? $r->get_error_message() : '';
-				$fatti[] = $neg['nome'] . ( '' === $msg ? ' ✅' : ( false !== strpos( $msg, 'DATI_NON_VALIDI' ) ? ' ❌ collegamento da sistemare nel portale (Ordini → negozio)' : ' ❌ ' . $msg ) );
+				if ( '' === $msg ) {
+					$fatti[] = $neg['nome'];
+				}
 			}
 		}
-		$t = $fatti ? 'Scarico avviato: ' . implode( ', ', $fatti ) . '. Gli ordini compaiono tra qualche minuto: ricarica la pagina.' : 'Nessun negozio collegato da scaricare.';
+		$t = $fatti ? 'spedireonline: scarico avviato (' . implode( ', ', $fatti ) . ').' : 'spedireonline: nessun negozio attivo da scaricare.';
 		update_option( 'ssfa_scarica_ultimo', array( 'data' => current_time( 'mysql' ), 'msg' => $t ), false );
 		return $t;
 	}
@@ -828,12 +949,24 @@ class SSFA_Etichette {
 		$op  = sanitize_key( $_POST['op'] ?? '' );
 		$ids = array_values( array_filter( array_map( 'intval', (array) ( $_POST['ids'] ?? array() ) ) ) );
 		if ( 'scarica' === $op ) {
+			// 1) Amazon: l'elenco certo degli ordini da spedire. 2) Nome e via da Sell&Send e spedireonline.
+			$am = self::amazon_da_spedire( true );
 			$ss = class_exists( 'SSFA_Sellsend' ) ? SSFA_Sellsend::ordini( true ) : array();
-			$r  = self::scarica();
-			if ( ! is_wp_error( $r ) && is_array( $ss ) && $ss ) {
-				$r = 'Sell&Send: ' . count( $ss ) . ' ordini da spedire letti. ' . $r;
+			$sp = self::scarica();
+			if ( is_wp_error( $am ) ) {
+				$t = '1) ❌ ' . $am->get_error_message() . ' 2) ';
+			} else {
+				$att  = self::in_attesa();
+				$solo = is_wp_error( $att ) ? array() : array_filter( $att, fn( $s ) => ! empty( $s['solo_amz'] ) );
+				$t    = sprintf( '1) Amazon: %d ordini da spedire. 2) ', count( $am ) );
+				$t   .= $solo
+					? sprintf( '%d completati o già con etichetta; ⚠️ %d senza nome e via (%s): non ancora arrivati su Sell&Send, riprova tra qualche minuto. ', count( $am ) - count( $solo ), count( $solo ), implode( ', ', wp_list_pluck( $solo, 'riferimento' ) ) )
+					: 'tutti completati con nome e via (o già con etichetta). ';
 			}
-			is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
+			$t .= is_wp_error( $ss ) ? 'Sell&Send ❌ ' . $ss->get_error_message() . '. ' : 'Sell&Send: ' . count( (array) $ss ) . ' ordini letti. ';
+			$t .= is_wp_error( $sp ) ? 'spedireonline ❌ ' . $sp->get_error_message() : $sp;
+			set_transient( 'ssfa_scarica_msg_' . get_current_user_id(), $t, 120 );
+			wp_send_json_success( $t );
 		}
 		if ( ! $ids ) {
 			wp_send_json_error( 'Seleziona almeno una spedizione.' );
@@ -892,7 +1025,7 @@ class SSFA_Etichette {
 		$amz  = self::stato_amazon( $info );
 		$tolti = array();
 		foreach ( $ids as $i => $id ) {
-			$g = isset( $info[ $id ] ) ? self::gia_spedito( $info[ $id ], $amz ) : '';
+			$g = isset( $info[ $id ] ) ? ( empty( $info[ $id ]['solo_amz'] ) ? self::gia_spedito( $info[ $id ], $amz ) : 'mancano nome e via: aspetta Sell&Send' ) : '';
 			if ( '' !== $g ) {
 				$tolti[] = ( $info[ $id ]['riferimento'] ?? $id ) . ' (' . $g . ')';
 				unset( $ids[ $i ] );
@@ -1671,6 +1804,11 @@ class SSFA_Etichette {
 			echo '<label style="font-size:12px">kg per collo se manca <input type="text" id="ssfa-et-peso" value="' . esc_attr( (string) $peso_d ) . '" style="width:44px"></label>';
 		}
 		echo '<button type="button" class="button" id="ssfa-et-scarica">🔄 Scarica nuovi ordini</button><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-att">🧾 Stampa conferme d’ordine</button><button type="button" class="button" id="ssfa-et-cestina" disabled>' . ( $vedi_c ? '♻️ Ripristina' : '🗑️ Nel cestino' ) . '</button><a class="button" href="https://web.spedireonline.cloud/globaltrs/WebFormShipments" target="_blank" rel="noopener">🌐 Portale</a><span class="ssfa-et-esito" style="margin-left:auto"></span></div>';
+		$msg = get_transient( 'ssfa_scarica_msg_' . get_current_user_id() );
+		if ( $msg ) {
+			delete_transient( 'ssfa_scarica_msg_' . get_current_user_id() );
+			echo '<p class="ssfa-sotto" style="background:#f0f6fc;padding:6px 10px;border-left:3px solid #2271b1">🔄 ' . esc_html( $msg ) . '</p>';
+		}
 		if ( $vedi_c ) {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
@@ -1705,21 +1843,22 @@ class SSFA_Etichette {
 			}
 			$cella = self::cella_confronto( $prezzi, $modo );
 			$no    = 'gls' === $modo && '' !== $isola;
+			$solo  = ! empty( $s['solo_amz'] );
 			printf(
 				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td>%s</td></tr>',
-				$err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ),
+				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ) ),
 				'' !== $isola ? '1' : '',
 				$id,
-				$no ? ' disabled' : ( 'gls' === $modo && isset( $fixgls[ $id ] ) ? '' : '' ),
+				$no || $solo ? ' disabled' : '',
 				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ) . ( empty( $s['annullata'] ) ? '' : ' <span class="ssfa-pill giallo" title="Etichetta GLS annullata: rimessa qui con l\'indirizzo dell\'etichetta (solo GLS)">annullata</span>' ),
-				'<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>' . self::cella_doppi( $s, $doppi, $aperte, 'gls' === $modo && $gls_on && '' === $isola ), // phpcs:ignore
-				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
+				$solo ? '<span class="ssfa-pill giallo" title="Amazon non dà nome e via: arrivano da Sell&Send (o spedireonline)">⏳ nome e via in arrivo</span>' : '<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>' . self::cella_doppi( $s, $doppi, $aperte, 'gls' === $modo && $gls_on && '' === $isola ), // phpcs:ignore
+				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on && ! $solo ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
 				$kg, // phpcs:ignore
 				'' === $cella ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : $cella, // phpcs:ignore
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
-				$err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) // phpcs:ignore
+				$solo ? '<span class="ssfa-pill giallo">solo Amazon</span><br><small>' . esc_html( ( $s['entro'] ? 'spedire entro ' . get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $s['entro'] ) ), 'd/m' ) . ' · ' : '' ) . 'premi 🔄 Scarica nuovi ordini tra qualche minuto' ) . '</small>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) ) // phpcs:ignore
 			);
 		}
 		if ( ! $righe ) {
@@ -1987,7 +2126,7 @@ jQuery(function ($) {
 		chiama({ op: 'genera', ids: ids }, $('.ssfa-et-esito'), $(this), function () { location.href = sda + '&passo=2'; });
 	});
 	$('#ssfa-et-cestina').on('click', function () { chiama({ op: $('#ssfa-et-att').data('cestino') ? 'ripristina' : 'cestino', ids: scelti('#ssfa-et-att') }, $('.ssfa-et-esito'), $(this)); });
-	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this)); });
+	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this), function () { location.reload(); }); });
 	$('#ssfa-et-stampa').on('click', function () {
 		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-pronte').join(','), '_blank');
 		setTimeout(function () { location.href = sda + '&passo=3'; }, 3000);

@@ -83,7 +83,7 @@ class SSFA_Sellsend {
 			)
 		);
 		$h = is_wp_error( $r ) ? '' : wp_remote_retrieve_body( $r );
-		if ( is_wp_error( $r ) || 200 !== (int) wp_remote_retrieve_response_code( $r ) || false !== stripos( $h, 'loginForm' ) ) {
+		if ( is_wp_error( $r ) || 200 !== (int) wp_remote_retrieve_response_code( $r ) || false !== stripos( $h, 'loginForm' ) || preg_match( '/^\s*session expired/i', wp_strip_all_tags( $h ) ) ) {
 			return new WP_Error( 'ssfa_ss', 'Sessione Sell&Send non valida.' );
 		}
 		return $h;
@@ -176,8 +176,8 @@ class SSFA_Sellsend {
 				)
 			);
 			$h = is_wp_error( $r ) ? '' : wp_remote_retrieve_body( $r );
-			if ( ! is_wp_error( $r ) && 200 === (int) wp_remote_retrieve_response_code( $r ) && false === stripos( $h, 'loginForm' ) ) {
-				return $h;
+			if ( ! is_wp_error( $r ) && 200 === (int) wp_remote_retrieve_response_code( $r ) && false === stripos( $h, 'loginForm' ) && ! preg_match( '/^\s*session expired/i', wp_strip_all_tags( $h ) ) ) {
+				return $h; // "Session expired" = sessione scaduta: si rientra
 			}
 			delete_transient( 'ssfa_ss_cookie' );
 			$cookie = null;
