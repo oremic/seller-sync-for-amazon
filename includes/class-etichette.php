@@ -770,6 +770,16 @@ class SSFA_Etichette {
 		if ( isset( $gls[ (int) ( $s['id'] ?? 0 ) ] ) ) {
 			return 'etichetta GLS creata ' . $gls[ (int) $s['id'] ];
 		}
+		// Fonte certa: un ordine Amazon che Amazon non elenca più tra quelli da spedire è già partito (o annullato).
+		static $da = null;
+		if ( null === $da ) {
+			$da = self::amazon_da_spedire();
+		}
+		$rif = (string) ( $s['riferimento'] ?? '' );
+		if ( is_array( $da ) && empty( $s['solo_amz'] ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) && ! isset( $da[ $rif ] ) ) {
+			$a = $amz[ $rif ] ?? null;
+			return $a && 'CANCELLED' === $a['st'] ? 'ordine annullato su Amazon' : 'non più da spedire su Amazon' . ( $a && $a['trk'] ? ' (' . trim( $a['corr'] . ' ' . $a['trk'] ) . ')' : '' );
+		}
 		$a = $amz[ $s['riferimento'] ?? '' ] ?? null;
 		if ( ! $a ) {
 			return '';
