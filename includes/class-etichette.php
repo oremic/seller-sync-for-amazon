@@ -1637,7 +1637,7 @@ class SSFA_Etichette {
 		return '<style>
 .ssfa-tabs{display:flex;gap:4px;border-bottom:1px solid #c3c4c7;margin:12px 0 0}.ssfa-tabs a{padding:9px 16px;background:#e5e5e5;border:1px solid #c3c4c7;border-bottom:0;border-radius:6px 6px 0 0;text-decoration:none;color:#50575e;font-weight:600}
 .ssfa-tabs a.on{background:#fff;color:#1d2327;position:relative;top:1px}.ssfa-tabs .n{background:#061ab1;color:#fff;border-radius:10px;padding:0 7px;font-size:11px;margin-left:6px}.ssfa-tabs .n.r{background:#d63638}
-.ssfa-pan{background:#fff;border:1px solid #c3c4c7;border-top:0;padding:0 0 14px}
+.ssfa-pan{background:#fff;border:1px solid #c3c4c7;border-top:0;padding:0 0 14px;overflow-x:auto}
 .ssfa-testa{display:flex;align-items:center;gap:16px;padding:12px 16px;border-bottom:4px solid #061ab1;flex-wrap:wrap}.ssfa-testa.sda{border-bottom-color:#0b5fa5}
 .ssfa-logo{width:58px;height:58px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;color:#fff;background:#061ab1}.ssfa-logo b{color:#ffd100}.ssfa-logo.sda{background:#0b5fa5}
 .ssfa-passi{display:flex;margin-left:auto}.ssfa-passi a{display:flex;flex-direction:column;align-items:center;width:112px;position:relative;text-decoration:none}
@@ -1857,8 +1857,8 @@ class SSFA_Etichette {
 		if ( $vedi_c ) {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
-		echo '<style>#ssfa-et-att{--ssfa-loc:clamp(200px,26vw,560px)}#ssfa-et-att .ssfa-loc{max-width:var(--ssfa-loc);display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px}#ssfa-et-att .ssfa-ind{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ssfa-et-att .ssfa-th-res{resize:horizontal;overflow:hidden;width:var(--ssfa-loc);min-width:120px;max-width:70vw}</style><script>jQuery(function($){var t=document.getElementById("ssfa-et-att"),h=t&&t.querySelector(".ssfa-th-res");if(!h)return;try{var w=localStorage.getItem("ssfaLocW");if(w)t.style.setProperty("--ssfa-loc",w+"px");}catch(e){}if(window.ResizeObserver){var p=0;new ResizeObserver(function(){var w=Math.round(h.getBoundingClientRect().width);if(!p){p=w;return;}if(Math.abs(w-p)<2)return;p=w;t.style.setProperty("--ssfa-loc",w+"px");try{localStorage.setItem("ssfaLocW",w)}catch(e){}}).observe(h);}$(h).on("dblclick",function(){t.style.removeProperty("--ssfa-loc");try{localStorage.removeItem("ssfaLocW")}catch(e){}});});</script>';
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num" title="Costo stimato con tariffe, supplementi e peso tassabile di ciascun corriere">GLS / SDA</th><th class="num">Contrassegno</th><th>Data</th><th title="Scadenza di spedizione Amazon: dopo, l\'ordine conta come spedito in ritardo">Spedire entro</th><th>Stato</th></tr></thead><tbody>';
+		echo '<style>#ssfa-et-att{--ssfa-loc:clamp(180px,20vw,560px)}#ssfa-et-att .ssfa-loc{max-width:var(--ssfa-loc);display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px}#ssfa-et-att .ssfa-ind{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ssfa-et-att .ssfa-th-res{resize:horizontal;overflow:hidden;width:var(--ssfa-loc);min-width:120px;max-width:70vw}</style><script>jQuery(function($){var t=document.getElementById("ssfa-et-att"),h=t&&t.querySelector(".ssfa-th-res");if(!h)return;try{var w=localStorage.getItem("ssfaLocW");if(w)t.style.setProperty("--ssfa-loc",w+"px");}catch(e){}if(window.ResizeObserver){var p=0;new ResizeObserver(function(){var w=Math.round(h.getBoundingClientRect().width);if(!p){p=w;return;}if(Math.abs(w-p)<2)return;p=w;t.style.setProperty("--ssfa-loc",w+"px");try{localStorage.setItem("ssfaLocW",w)}catch(e){}}).observe(h);}$(h).on("dblclick",function(){t.style.removeProperty("--ssfa-loc");try{localStorage.removeItem("ssfaLocW")}catch(e){}});});</script>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num" title="Costo stimato con tariffe, supplementi e peso tassabile di ciascun corriere">GLS / SDA</th><th class="num">Contrassegno</th><th title="Data dell\'ordine e scadenza di spedizione Amazon: dopo, l\'ordine conta come spedito in ritardo">Data<br><small>spedire entro</small></th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $righe as $s ) {
 			$id    = (int) $s['id'];
 			$d     = (array) ( $s['destinatario'] ?? array() );
@@ -1890,7 +1890,7 @@ class SSFA_Etichette {
 			$no    = 'gls' === $modo && '' !== $isola;
 			$solo  = ! empty( $s['solo_amz'] );
 			printf(
-				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td style="white-space:nowrap">%s</td><td>%s</td></tr>',
+				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td style="white-space:nowrap"><small>%s</small><br>%s</td><td>%s</td></tr>',
 				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ) ),
 				'' !== $isola ? '1' : '',
 				$id,
@@ -1908,7 +1908,7 @@ class SSFA_Etichette {
 			);
 		}
 		if ( ! $righe ) {
-			echo '<tr><td colspan="11">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
+			echo '<tr><td colspan="10">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
 		}
 		echo '</tbody></table>';
 		$note = array();
