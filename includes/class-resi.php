@@ -130,8 +130,25 @@ class SSFA_Resi {
 		}
 		return array(
 			'ldv' => $ldv,
+			'id'  => (int) ( $risp['spedizioni'][0]['datiSpedizione']['datiGenerali']['idSpedizione'] ?? 0 ),
 			'pdf' => ! empty( $risp['documentoDiStampa'] ) ? base64_decode( $risp['documentoDiStampa'] ) : '', // phpcs:ignore
 		);
+	}
+
+	/**
+	 * Annulla una spedizione SDA (anche con LDV già generata, finché non è affidata al corriere).
+	 * Per SDA parte in automatico una richiesta all'assistenza BSSI. Messaggio di spedireonline o WP_Error.
+	 */
+	public static function annulla_ldv( $id_sped, $motivo = '' ) {
+		$risp = self::api( str_replace( '/spedizioneService', '/annullaSpedizioneService', self::SPED ), array_filter( array( 'idSpedizione' => (int) $id_sped, 'motivo' => mb_substr( (string) $motivo, 0, 100 ) ) ) );
+		if ( is_wp_error( $risp ) ) {
+			return $risp;
+		}
+		$m = $risp['messages']['messages'][0] ?? array();
+		if ( 'OK' !== ( $risp['outcome'] ?? '' ) ) {
+			return new WP_Error( 'ssfa_resi', trim( ( $m['code'] ?? '' ) . ' ' . ( $m['message'] ?? 'annullamento non riuscito' ) ) );
+		}
+		return (string) ( $m['message'] ?? 'Annullata.' );
 	}
 
 	/** Ritiro SDA al nostro indirizzo (spedizioni create con crea_ldv). Codice prenotazione ('' se non dato) o WP_Error. */

@@ -55,6 +55,12 @@ class SSFA_Spedireonline {
 		return $b;
 	}
 
+	/** Id spedizione spedireonline di una LDV (dal tracking ufficiale), 0 se non trovato. */
+	public static function id_spedizione( $ldv ) {
+		$b = self::api_chiama( array( (string) $ldv ) );
+		return is_wp_error( $b ) ? 0 : (int) ( $b['spedizione'][0]['idSpedizione'] ?? 0 );
+	}
+
 	/** Verifica il token con una richiesta senza spedizioni reali. */
 	public static function api_prova() {
 		$b = self::api_chiama( array( '0' ) );
