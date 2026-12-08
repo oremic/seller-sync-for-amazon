@@ -26,6 +26,7 @@ class SSFA_Etichette {
 		add_action( 'ssfa_cron_scarica', array( __CLASS__, 'giro_scarica' ) );
 		add_action( 'ssfa_cron_gls_sera', array( __CLASS__, 'giro_sda_sera' ) );
 		add_action( 'ssfa_cron_ritardi', array( __CLASS__, 'giro_ritardi' ) );
+		add_action( 'ssfa_cron_blocchi', array( 'SSFA_Gls', 'aggiorna_bloccati' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
@@ -933,6 +934,9 @@ class SSFA_Etichette {
 	}
 
 	public static function pianifica() {
+		if ( ! wp_next_scheduled( 'ssfa_cron_blocchi' ) ) {
+			wp_schedule_event( ( new DateTime( 'today 07:00', wp_timezone() ) )->getTimestamp() + DAY_IN_SECONDS, 'twicedaily', 'ssfa_cron_blocchi' );
+		}
 		if ( ! wp_next_scheduled( 'ssfa_cron_ritardi' ) ) {
 			$t = ( new DateTime( 'today 19:15', wp_timezone() ) )->getTimestamp();
 			wp_schedule_event( $t < time() ? $t + DAY_IN_SECONDS : $t, 'daily', 'ssfa_cron_ritardi' );
@@ -956,6 +960,10 @@ class SSFA_Etichette {
 		if ( 'scarica' === $op ) {
 			// 1) Amazon: l'elenco certo degli ordini da spedire. 2) Nome e via da Sell&Send e spedireonline.
 			$am = self::amazon_da_spedire( true );
+			$bi = (array) get_option( SSFA_Gls::BLOCCATI . '_info', array() );
+			if ( strtotime( (string) ( $bi['data'] ?? '2000-01-01' ) ) < current_time( 'timestamp' ) - 3 * HOUR_IN_SECONDS ) {
+				SSFA_Gls::aggiorna_bloccati(); // avviso GLS dei comuni bloccati, al massimo ogni 3 ore
+			}
 			$ss = class_exists( 'SSFA_Sellsend' ) ? SSFA_Sellsend::ordini( true ) : array();
 			$sp = self::scarica();
 			if ( is_wp_error( $am ) ) {
@@ -1560,7 +1568,8 @@ class SSFA_Etichette {
 		$det( 'gls-acc', '🔑 Accesso GLS Italia', ! empty( $s['gls_ws_cliente'] ) ? '✅ etichette collegate (' . $s['gls_sede'] . ' ' . $s['gls_ws_cliente'] . ')' : 'etichette non collegate', $riga( 'GLS Italia', SSFA_Admin::campi_corriere( 'gls' ) ) );
 		$det( 'gls-ss', '🔗 GLS Sell&Send', '' !== (string) $s['ss_email'] ? '✅ accesso salvato' : 'non collegato', $riga( 'GLS Sell&Send', SSFA_Admin::campi_corriere( 'sellsend' ) ) );
 		$nb = count( SSFA_Gls::bloccati() );
-		$det( 'gls-blocco', '⛔ Comuni bloccati da GLS', $nb ? $nb . ' comuni → SDA' : 'nessun blocco', '<p class="ssfa-sotto">Comuni dove GLS oggi <strong>non accetta spedizioni</strong> (avviso «comunicazioni» di Sell&amp;Send: blocco della sede di Sestu). Valgono solo per CAP sardi (09…): questi ordini in Crea sono marcati <strong>⛔ → SDA</strong> e non si possono creare con GLS. Quando GLS toglie il blocco, svuota il riquadro e salva.</p><textarea name="gls_bloccati" rows="6" style="width:100%;font-size:12px">' . esc_textarea( SSFA_Gls::bloccati_testo() ) . '</textarea>' );
+		$bi = (array) get_option( SSFA_Gls::BLOCCATI . '_info', array() );
+		$det( 'gls-blocco', '⛔ Comuni bloccati da GLS', $nb ? $nb . ' comuni → SDA' : 'nessun blocco', '<p class="ssfa-sotto">Comuni dove GLS oggi <strong>non accetta spedizioni</strong> (avviso «comunicazioni» di Sell&amp;Send: blocco della sede di Sestu). Valgono solo per CAP sardi (09…): questi ordini in Crea sono marcati <strong>⛔ → SDA</strong> e non si possono creare con GLS. L\'elenco si <strong>aggiorna da solo</strong> due volte al giorno (e con 🔄 Scarica nuovi ordini) leggendo l\'avviso GLS: quando GLS toglie il blocco si svuota.' . ( $bi ? ' Ultimo controllo: ' . esc_html( mysql2date( 'd/m H:i', $bi['data'] ) . ' – ' . $bi['esito'] ) . '.' : '' ) . '</p><textarea name="gls_bloccati" rows="6" style="width:100%;font-size:12px">' . esc_textarea( SSFA_Gls::bloccati_testo() ) . '</textarea>' );
 		$det( 'gls-tar', '💶 Tariffe GLS', null === $es( 'gls' ) ? 'da impostare' : '1 collo 2 kg ≈ ' . number_format_i18n( $es( 'gls' ), 2 ) . ' €', '<p class="ssfa-sotto">Servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong>. Fasce per collo (fino a … kg); oltre l\'ultima si aggiunge il prezzo per kg. Supplementi in % sui noli (es. carburante); quelli “a mano” sono solo promemoria.</p>' . $buf( fn() => $tariffe( 'gls', array( '🟡 GLS', '#061ab1' ) ) ) );
 		if ( $au ) {
 			$det( 'gls-auto', '⏱️ Automatismi GLS', ! empty( $au['gls_sera'] ) ? '✅ invio serale alle ' . $au['ora'] : 'invio serale spento', sprintf( '<p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS, conferma gli ordini su Amazon e completa quelli del sito. Ti arriva un\'email con l\'esito.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p>', checked( ! empty( $au['gls_sera'] ), true, false ), esc_attr( $au['ora'] ), checked( ! empty( $au['anche_non_stampate'] ), true, false ), $pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ', is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '' ) );

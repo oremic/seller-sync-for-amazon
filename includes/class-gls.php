@@ -166,6 +166,103 @@ class SSFA_Gls {
 	/** Comuni sardi (CAP 09…) bloccati dalla sede GLS di Sestu: elenco del PDF GLS del 08/12/2026, modificabile in ⚙️ Corrieri. */
 	const BLOCCATI_DEF = "Armungia, Assemini, Ballao, Barrali, Buggerru, Burcei, Cagliari, Calasetta, Capoterra, Carbonia, Castiadas, Decimomannu, Decimoputzu, Dolianova, Domus De Maria, Domusnovas, Donori', Escalaplano, Esterzili, Fluminimaggiore, Gesico, Giba, Goni, Gonnesa, Guamaggiore, Guasila, Iglesias, Masainas, Monastir, Monserrato, Muravera, Musei, Narcao, Nuraminis, Nuxis, Ortacesus, Perdaxius, Pimentel, Piscinas, Portoscuso, Pula, Quartu Sant'elena, Quartucciu, Sadali, Samassi, Samatzai, San Basilio, San Giovanni Suergiu, San Nicolo' Gerrei, San Sperate, San Vito, Santadi, Sant'andrea Frius, Sant'anna Arresi, Sant'antioco, Sarroch, Selegas, Senorbi', Serdiana, Serramanna, Serrenti, Sestu, Settimo San Pietro, Seulo, Siliqua, Silius, Siurgus Donigala, Soleminis, Suelli, Teulada, Tratalias, Ussana, Uta, Vallermosa, Villa San Pietro, Villamassargia, Villanova Tulo, Villaperuccio, Villaputzu, Villasalto, Villasimius, Villasor, Villaspeciosa, Abbasanta, Albagiara, Ales, Allai, Arborea, Arbus, Ardauli, Aritzo, Assolo, Asuni, Atzara, Baradili, Baratili San Pietro, Baressa, Barumini, Bauladu, Belvi', Bidoni', Bonarcado, Boroneddu, Busachi, Cabras, Collinas, Cuglieri, Curcuris, Escolca, Fordongianus, Furtei, Gadoni, Genoni, Genuri, Gergei, Gesturi, Ghilarza, Gonnoscodina, Gonnosfanadiga, Gonnosno', Gonnostramatza, Guspini, Isili, Laconi, Las Plassas, Lunamatrona, Mandas, Marrubiu, Masullas, Meana Sardo, Milis, Mogorella, Mogoro, Morgongiori, Narbolia, Neoneli, Norbello, Nughedu Santa Vittoria, Nurachi, Nuragus, Nurallao, Nureci, Nurri, Ollastra, Oristano, Orroli, Ortueri, Pabillonis, Palmas Arborea, Pau, Pauli Arbarei, Paulilatino, Pompu, Riola Sardo, Ruinas, Samugheo, San Gavino Monreale, San Nicolo' D'arcidano, San Vero Milis, Sanluri, Santa Giusta, Santu Lussurgiu, Sardara, Segariu, Seneghe, Senis, Serri, Setzu, Siamaggiore, Siamanna, Siapiccia, Siddi, Simala, Simaxis, Sini, Siris, Soddi', Solarussa, Sorradile, Tadasuni, Terralba, Tramatza, Tuili, Turri, Ula' Tirso, Uras, Usellus, Ussaramanna, Villa Sant'antonio, Villa Verde, Villacidro, Villamar, Villanova Truschedu, Villanovaforru, Villanovafranca, Villaurbana, Zeddiani, Zerfaliu";
 
+	const PDF_AVVISI = 'https://glsitaly-download.s3.eu-central-1.amazonaws.com/MOBILE_APP/comunicazioni.pdf'; // avviso "comunicazioni" di Sell&Send
+
+	/**
+	 * Rilegge l'avviso GLS (PDF "comunicazioni" di Sell&Send) e aggiorna i comuni bloccati: due volte al giorno
+	 * e da "Scarica nuovi ordini". PDF sparito o senza blocchi = blocco tolto. Errore di rete = resta com'è.
+	 * Restituisce il numero di comuni bloccati, o WP_Error.
+	 */
+	public static function aggiorna_bloccati() {
+		$r = wp_remote_get( self::PDF_AVVISI, array( 'timeout' => 20 ) );
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $r );
+		$pdf  = (string) wp_remote_retrieve_body( $r );
+		$info = array( 'data' => current_time( 'mysql' ), 'esito' => '' );
+		if ( in_array( $code, array( 403, 404, 410 ), true ) ) {
+			$lista         = array(); // avviso tolto da GLS
+			$info['esito'] = 'avviso GLS non più pubblicato: nessun blocco';
+		} elseif ( 200 !== $code || 0 !== strpos( $pdf, '%PDF' ) ) {
+			return new WP_Error( 'ssfa_gls', 'Avviso GLS non leggibile (HTTP ' . $code . ').' );
+		} else {
+			$righe = self::testo_pdf( $pdf );
+			$lista = array();
+			$sedi  = array();
+			$dentro = false;
+			foreach ( $righe as $t ) {
+				$t = trim( $t );
+				if ( preg_match( '/sede di (.+?):\s*$/i', $t, $m ) ) {
+					$sedi[] = trim( $m[1] );
+					$dentro = true;
+					continue;
+				}
+				if ( preg_match( '/^(stiamo|ci scusiamo)/i', $t ) ) {
+					$dentro = false;
+				}
+				if ( $dentro && '' !== $t && strlen( $t ) <= 40 && false === strpos( $t, ':' ) ) {
+					$lista[] = $t;
+				}
+			}
+			if ( ! $righe ) {
+				return new WP_Error( 'ssfa_gls', 'Avviso GLS: testo del PDF non leggibile, elenco lasciato com\'era.' );
+			}
+			$info['esito'] = $lista ? count( $lista ) . ' comuni bloccati' . ( $sedi ? ' (sede ' . implode( ', ', $sedi ) . ')' : '' ) : 'nell\'avviso GLS non ci sono comuni bloccati';
+		}
+		update_option( self::BLOCCATI, implode( ', ', $lista ), false );
+		update_option( self::BLOCCATI . '_info', $info, false );
+		return count( $lista );
+	}
+
+	/** Righe di testo di un PDF semplice (flussi FlateDecode, font con ToUnicode): una riga per ogni TJ/Tj. */
+	private static function testo_pdf( $pdf ) {
+		preg_match_all( '/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $m );
+		$fl = array();
+		foreach ( $m[1] as $x ) {
+			$z    = function_exists( 'gzuncompress' ) ? @gzuncompress( $x ) : false; // phpcs:ignore
+			$fl[] = false === $z ? $x : $z;
+		}
+		$map = array();
+		foreach ( $fl as $t ) {
+			if ( preg_match_all( '/beginbfchar(.*?)endbfchar/s', $t, $bb ) ) {
+				foreach ( $bb[1] as $blk ) {
+					preg_match_all( '/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/', $blk, $cc, PREG_SET_ORDER );
+					foreach ( $cc as $c ) {
+						$map[ hexdec( $c[1] ) ] = mb_convert_encoding( hex2bin( $c[2] ), 'UTF-8', 'UTF-16BE' );
+					}
+				}
+			}
+			if ( preg_match_all( '/beginbfrange(.*?)endbfrange/s', $t, $bb ) ) {
+				foreach ( $bb[1] as $blk ) {
+					preg_match_all( '/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/', $blk, $cc, PREG_SET_ORDER );
+					foreach ( $cc as $c ) {
+						for ( $i = hexdec( $c[1] ); $i <= hexdec( $c[2] ); $i++ ) {
+							$map[ $i ] = mb_chr( hexdec( $c[3] ) + $i - hexdec( $c[1] ), 'UTF-8' );
+						}
+					}
+				}
+			}
+		}
+		if ( ! $map ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $fl as $t ) {
+			if ( preg_match_all( '/\[(.*?)\]\s*TJ|<([0-9A-Fa-f]+)>\s*Tj/s', $t, $tj, PREG_SET_ORDER ) ) {
+				foreach ( $tj as $x ) {
+					preg_match_all( '/<([0-9A-Fa-f]{4})>/', '' !== $x[1] ? $x[1] : '<' . ( $x[2] ?? '' ) . '>', $hh );
+					$riga = '';
+					foreach ( $hh[1] as $h ) {
+						$riga .= $map[ hexdec( $h ) ] ?? '';
+					}
+					$out[] = $riga;
+				}
+			}
+		}
+		return $out;
+	}
+
 	/** Testo dei comuni bloccati, come salvato (uno per riga o separati da virgola). */
 	public static function bloccati_testo() {
 		$v = get_option( self::BLOCCATI, null );
