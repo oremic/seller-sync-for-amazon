@@ -1902,7 +1902,7 @@ class SSFA_Etichette {
 				$kg, // phpcs:ignore
 				'' === $cella ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : $cella, // phpcs:ignore
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
-				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
+				esc_html( ( $ora = ! empty( $entro[ (string) ( $s['riferimento'] ?? '' ) ]['data'] ) ? $entro[ (string) $s['riferimento'] ]['data'] : (string) ( $s['inserita'] ?? '' ) ) ? gmdate( 'd/m H:i', strtotime( $ora ) ) : '' ), // ordini Amazon: ora vera dell'ordine
 				self::cella_entro( $entro[ (string) ( $s['riferimento'] ?? '' ) ]['entro'] ?? '' ), // phpcs:ignore
 				$solo ? '<span class="ssfa-pill giallo">solo Amazon</span><br><small>' . esc_html( 'premi 🔄 Scarica nuovi ordini tra qualche minuto' ) . '</small>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) ) // phpcs:ignore
 			);
