@@ -1337,12 +1337,12 @@ class SSFA_Etichette {
 	}
 
 
-	/** Id spedireonline di una LDV generata con l'API Basic (salvato, altrimenti cercato col tracking). */
+	/** Id spedireonline di una LDV generata da qui (salvato, altrimenti cercato col tracking). */
 	private static function id_sped( $x ) {
 		return (int) ( $x['idsped'] ?? 0 ) ?: SSFA_Spedireonline::id_spedizione( $x['ldv'] );
 	}
 
-	/** PDF salvato di una LDV Basic; se manca lo riscarica da spedireonline e lo salva. Percorso o ''. */
+	/** PDF salvato di una LDV generata da qui; se manca lo riscarica da spedireonline e lo salva. Percorso o ''. */
 	private static function pdf_basic( $id, &$pr ) {
 		$x    = $pr[ $id ];
 		$file = empty( $x['pdf'] ) ? '' : SSFA_Resi::cartella() . '/' . basename( (string) $x['pdf'] );
@@ -1386,7 +1386,9 @@ class SSFA_Etichette {
 			}
 		}
 		update_option( self::PRONTE, $pr, false );
-		$bas = array_values( array_filter( $ids, fn( $id ) => ! empty( $pr[ $id ]['basic'] ) ) );
+		// Tutte le LDV generate da qui si stampano una per una dal PDF salvato o riscaricato con l'id
+		// della spedizione: dopo la generazione la riga dell'area di preparazione può non esistere più.
+		$bas = array_values( array_filter( $ids, fn( $id ) => isset( $pr[ $id ] ) ) );
 		if ( $bas ) {
 			$ids = array_values( array_diff( $ids, $bas ) );
 			if ( 1 === count( $bas ) && ! $ids ) {
