@@ -784,7 +784,39 @@ class SSFA_Spedizioni {
 		}
 		if ( $q ) {
 			$trovati = self::cerca( $q );
-			if ( ! $trovati ) {
+			// Etichette annullate (e rifatte): non hanno tracking, si dice con quale numero è partito il pacco.
+			$el = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::elenco() : array();
+			foreach ( (array) get_option( SSFA_Etichette::TEL, array() ) as $t => $x ) {
+				if ( isset( $el[ $t ] ) || isset( $trovati[ $t ] ) || false === stripos( $t, trim( $q ) ) || strlen( trim( $q ) ) < 6 ) {
+					continue;
+				}
+				$rif  = (string) ( $x['rif'] ?? '' );
+				$dopo = array();
+				foreach ( $el as $t2 => $y ) {
+					if ( (string) ( $y['rif'] ?? '' ) === $rif || in_array( $rif, array_column( (array) ( $y['extra'] ?? array() ), 'rif' ), true ) ) {
+						$dopo[] = 'GLS ' . $t2;
+					}
+				}
+				$pk = self::dati()['pacchi'][ 'a:' . $rif ] ?? array(); // tracking confermato su Amazon (anche SDA)
+				if ( ! empty( $pk['tracking'] ) && $pk['tracking'] !== $t && ! in_array( 'GLS ' . $pk['tracking'], $dopo, true ) ) {
+					$dopo[] = trim( $pk['corriere'] . ' ' . $pk['tracking'] );
+				}
+				foreach ( '' !== $rif ? self::cerca( $rif ) : array() as $t2 => $y ) {
+					if ( $t2 !== $t && ! array_filter( $dopo, fn( $z ) => false !== strpos( $z, (string) $t2 ) ) ) {
+						$dopo[] = ( $y['corriere'] ?: 'corriere' ) . ' ' . $t2;
+					}
+				}
+				printf(
+					'<div class="notice notice-warning inline"><p><strong>%s è un\'etichetta annullata</strong> (ordine %s, creata il %s): per GLS risulta cancellata e non ha tracking. %s</p></div>',
+					esc_html( $t ),
+					esc_html( $rif ),
+					esc_html( mysql2date( 'd/m', (string) ( $x['data'] ?? '' ) ) ),
+					esc_html( $dopo ? 'Il pacco è partito con: ' . implode( ', ', $dopo ) . '. Controlla che sul pacco ci sia questa etichetta e non quella annullata.' : 'Non trovo un\'etichetta nuova per questo ordine.' )
+				);
+				$trovati[ $t ] = true;
+			}
+			$trovati = array_filter( $trovati, 'is_array' );
+			if ( ! $trovati && ! array_filter( array_keys( (array) get_option( SSFA_Etichette::TEL, array() ) ), fn( $t ) => strlen( trim( $q ) ) >= 6 && ! isset( $el[ $t ] ) && false !== stripos( $t, trim( $q ) ) ) ) {
 				echo '<p><em>Nessun pacco trovato nell\'archivio (ultimi ' . (int) self::MESI . ' mesi).</em></p>';
 			}
 			foreach ( $trovati as $a ) {
