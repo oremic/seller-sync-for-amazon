@@ -736,6 +736,60 @@ class SSFA_Gls {
 	}
 
 	/** Numero GLS senza la sigla sede ("FW660322437" → "660322437"). */
+	/**
+	 * Tutte le spedizioni GLS chiuse del codice cliente negli ultimi $giorni (servizio ListSpedPeriod),
+	 * anche quelle fatte fuori dal plugin: tracking => dati. Tenute 30 minuti. Le annullate non ci sono.
+	 */
+	public static function spedizioni_periodo( $giorni = 365 ) {
+		$k = 'ssfa_gls_periodo_' . (int) $giorni;
+		$c = get_transient( $k );
+		if ( is_array( $c ) ) {
+			return $c;
+		}
+		if ( ! self::attivo() ) {
+			return array();
+		}
+		$cr = self::cred();
+		$r  = self::soap(
+			'ListSpedPeriod',
+			array(
+				'SedeGls'            => $cr['sede'],
+				'CodiceClienteGls'   => $cr['cliente'],
+				'PasswordClienteGls' => $cr['pass'],
+				'DataInizio'         => wp_date( 'Ymd', time() - (int) $giorni * DAY_IN_SECONDS ),
+				'DataFine'           => wp_date( 'Ymd', time() + DAY_IN_SECONDS ),
+			),
+			60
+		);
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		$out = array();
+		foreach ( $r->getElementsByTagName( 'Parcel' ) as $p ) {
+			$v   = function ( $n ) use ( $p ) {
+				$e = $p->getElementsByTagName( $n );
+				return $e->length ? trim( $e->item( 0 )->textContent ) : '';
+			};
+			$num = $v( 'NumSpedizione' );
+			if ( '' === $num ) {
+				continue;
+			}
+			$d                     = $v( 'Data' );
+			$out[ $cr['sede'] . $num ] = array(
+				'data'  => preg_match( '#(\d\d)/(\d\d)/(\d{4})#', $d, $m ) ? $m[3] . '-' . $m[2] . '-' . $m[1] : '',
+				'rif'   => $v( 'RiferimentiCliente' ),
+				'nome'  => $v( 'DenominazioneDestinatario' ),
+				'loc'   => $v( 'CittaDestinatario' ),
+				'prov'  => $v( 'ProvinciaDestinatario' ),
+				'ind'   => $v( 'IndirizzoDestinatario' ),
+				'colli' => (int) $v( 'TotaleColli' ),
+				'peso'  => $v( 'PesoSpedizione' ),
+			);
+		}
+		set_transient( $k, $out, 30 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
 	private static function numero( $trk ) {
 		return preg_replace( '/^[A-Z]{2}/', '', strtoupper( $trk ) );
 	}

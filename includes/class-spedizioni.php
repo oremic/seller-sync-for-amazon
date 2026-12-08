@@ -1000,6 +1000,34 @@ class SSFA_Spedizioni {
 		return $out;
 	}
 
+	/** Spedizioni del codice cliente GLS (ultimo anno) come pacchi: chiave "g:tracking". */
+	private static function pacchi_gls() {
+		$l = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::spedizioni_periodo( 365 ) : array();
+		if ( is_wp_error( $l ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $l as $t => $x ) {
+			$out[ 'g:' . $t ] = array(
+				'canale'   => preg_match( '/^\d{3}-\d{7}-\d{7}$/', $x['rif'] ) ? 'amazon' : 'sito',
+				'ordine'   => $x['rif'],
+				'id'       => 0,
+				'data'     => $x['data'],
+				'prodotti' => $x['colli'] . ' coll' . ( 1 === $x['colli'] ? 'o' : 'i' ) . ' · ' . $x['peso'] . ' kg',
+				'corriere' => 'GLS',
+				'tracking' => (string) $t,
+				'spedito'  => $x['data'],
+				'spedire'  => '',
+				'entro'    => '',
+				'citta'    => trim( $x['loc'] . ( '' !== $x['prov'] ? ' (' . $x['prov'] . ')' : '' ) ),
+				'cerca'    => $x['ind'],
+				'prova'    => array( 'Destinatario' => $x['nome'] ),
+				'gls_lista' => 1,
+			);
+		}
+		return $out;
+	}
+
 	public static function tracking() {
 		$d    = self::dati();
 		$g    = self::gruppi();
@@ -1030,7 +1058,14 @@ class SSFA_Spedizioni {
 			$in = array_flip( array_filter( array_map( fn( $p ) => (string) $p['tracking'], $tutti ) ) );
 			foreach ( self::archivio_pacchi( 365 ) as $kz => $pz ) {
 				if ( ! isset( $in[ $pz['tracking'] ] ) ) {
-					$dove[ $kz ] = $pz;
+					$dove[ $kz ]           = $pz;
+					$in[ $pz['tracking'] ] = true;
+				}
+			}
+			// ...e tutte le spedizioni del codice cliente GLS (anche quelle fatte fuori dal plugin).
+			foreach ( self::pacchi_gls() as $kg => $pg ) {
+				if ( ! isset( $in[ $pg['tracking'] ] ) ) {
+					$dove[ $kg ] = $pg;
 				}
 			}
 		}
@@ -1041,7 +1076,7 @@ class SSFA_Spedizioni {
 			$trovati = array();
 			$avv     = self::annullate_html( $q );
 			foreach ( $dove as $kp => $p ) {
-				$testo = strtolower( $p['tracking'] . ' ' . $p['ordine'] . ' ' . $nome( $kp, $p ) . ' ' . ( $p['citta'] ?? '' ) . ' ' . $p['prodotti'] );
+				$testo = strtolower( $p['tracking'] . ' ' . $p['ordine'] . ' ' . $nome( $kp, $p ) . ' ' . ( $p['citta'] ?? '' ) . ' ' . $p['prodotti'] . ' ' . ( $p['cerca'] ?? '' ) );
 				$ok    = true;
 				foreach ( $parole as $w ) {
 					$ok = $ok && false !== strpos( $testo, $w );
@@ -1134,7 +1169,7 @@ class SSFA_Spedizioni {
 			wp_send_json_error( 'Permesso negato.' );
 		}
 		$k = sanitize_text_field( wp_unslash( $_POST['k'] ?? '' ) );
-		$p = 0 === strpos( $k, 'z:' ) ? ( self::archivio_pacchi( 400 )[ $k ] ?? null ) : ( self::dati()['pacchi'][ $k ] ?? null );
+		$p = 0 === strpos( $k, 'z:' ) ? ( self::archivio_pacchi( 400 )[ $k ] ?? null ) : ( 0 === strpos( $k, 'g:' ) ? ( self::pacchi_gls()[ $k ] ?? null ) : ( self::dati()['pacchi'][ $k ] ?? null ) );
 		if ( ! $p ) {
 			wp_send_json_error( 'Spedizione non trovata: aggiorna la pagina.' );
 		}
