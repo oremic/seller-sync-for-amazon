@@ -113,7 +113,8 @@ class SSFA_Resi {
 						'sezioneColli'   => array( 'colli' => array_fill( 0, $colli, $collo ) ),
 					),
 				),
-				// Nessun formatoStampa: vale quello dell'account (10x15 per stampante termica).
+				// A6 = etichetta 10x15 per la stampante termica. Va sempre mandato: senza, SDA non genera la LDV (indicazione BSSI 08/12/2026).
+				'formatoStampa' => 'A6',
 			)
 		);
 		if ( is_wp_error( $risp ) ) {
