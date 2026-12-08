@@ -784,39 +784,9 @@ class SSFA_Spedizioni {
 		}
 		if ( $q ) {
 			$trovati = self::cerca( $q );
-			// Etichette annullate (e rifatte): non hanno tracking, si dice con quale numero è partito il pacco.
-			$el = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::elenco() : array();
-			foreach ( (array) get_option( SSFA_Etichette::TEL, array() ) as $t => $x ) {
-				if ( isset( $el[ $t ] ) || isset( $trovati[ $t ] ) || false === stripos( $t, trim( $q ) ) || strlen( trim( $q ) ) < 6 ) {
-					continue;
-				}
-				$rif  = (string) ( $x['rif'] ?? '' );
-				$dopo = array();
-				foreach ( $el as $t2 => $y ) {
-					if ( (string) ( $y['rif'] ?? '' ) === $rif || in_array( $rif, array_column( (array) ( $y['extra'] ?? array() ), 'rif' ), true ) ) {
-						$dopo[] = 'GLS ' . $t2;
-					}
-				}
-				$pk = self::dati()['pacchi'][ 'a:' . $rif ] ?? array(); // tracking confermato su Amazon (anche SDA)
-				if ( ! empty( $pk['tracking'] ) && $pk['tracking'] !== $t && ! in_array( 'GLS ' . $pk['tracking'], $dopo, true ) ) {
-					$dopo[] = trim( $pk['corriere'] . ' ' . $pk['tracking'] );
-				}
-				foreach ( '' !== $rif ? self::cerca( $rif ) : array() as $t2 => $y ) {
-					if ( $t2 !== $t && ! array_filter( $dopo, fn( $z ) => false !== strpos( $z, (string) $t2 ) ) ) {
-						$dopo[] = ( $y['corriere'] ?: 'corriere' ) . ' ' . $t2;
-					}
-				}
-				printf(
-					'<div class="notice notice-warning inline"><p><strong>%s è un\'etichetta annullata</strong> (ordine %s, creata il %s): per GLS risulta cancellata e non ha tracking. %s</p></div>',
-					esc_html( $t ),
-					esc_html( $rif ),
-					esc_html( mysql2date( 'd/m', (string) ( $x['data'] ?? '' ) ) ),
-					esc_html( $dopo ? 'Il pacco è partito con: ' . implode( ', ', $dopo ) . '. Controlla che sul pacco ci sia questa etichetta e non quella annullata.' : 'Non trovo un\'etichetta nuova per questo ordine.' )
-				);
-				$trovati[ $t ] = true;
-			}
-			$trovati = array_filter( $trovati, 'is_array' );
-			if ( ! $trovati && ! array_filter( array_keys( (array) get_option( SSFA_Etichette::TEL, array() ) ), fn( $t ) => strlen( trim( $q ) ) >= 6 && ! isset( $el[ $t ] ) && false !== stripos( $t, trim( $q ) ) ) ) {
+			$avv     = self::annullate_html( $q, $trovati );
+			echo $avv; // phpcs:ignore
+			if ( ! $trovati && '' === $avv ) {
 				echo '<p><em>Nessun pacco trovato nell\'archivio (ultimi ' . (int) self::MESI . ' mesi).</em></p>';
 			}
 			foreach ( $trovati as $a ) {
@@ -945,6 +915,91 @@ class SSFA_Spedizioni {
 		return $m;
 	}
 
+	/**
+	 * Etichette annullate (e rifatte) che corrispondono alla ricerca (numero, ordine o nome): per GLS sono
+	 * cancellate e non hanno tracking, quindi si dice con quale numero è partito il pacco. HTML degli avvisi.
+	 */
+	private static function annullate_html( $q, $gia = array() ) {
+		$parole = preg_split( '/\s+/', strtolower( trim( (string) $q ) ), -1, PREG_SPLIT_NO_EMPTY );
+		if ( ! $parole || strlen( trim( (string) $q ) ) < 4 || ! class_exists( 'SSFA_Etichette' ) ) {
+			return '';
+		}
+		$el  = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::elenco() : array();
+		$out = '';
+		foreach ( (array) get_option( SSFA_Etichette::TEL, array() ) as $t => $x ) {
+			if ( isset( $el[ $t ] ) || isset( $gia[ $t ] ) || ! preg_match( '/^[A-Z]{2}\d+$/', (string) $t ) || ( $x['data'] ?? '' ) < gmdate( 'Y-m-d', strtotime( '-365 days' ) ) ) {
+				continue; // solo GLS: le LDV SDA non sono nell'elenco GLS ma non sono annullate
+			}
+			$rif   = (string) ( $x['rif'] ?? '' );
+			$testo = strtolower( $t . ' ' . $rif . ' ' . ( $x['nome'] ?? '' ) . ' ' . ( $x['loc'] ?? '' ) );
+			foreach ( $parole as $w ) {
+				if ( false === strpos( $testo, $w ) ) {
+					continue 2;
+				}
+			}
+			$dopo = array();
+			foreach ( $el as $t2 => $y ) {
+				if ( (string) ( $y['rif'] ?? '' ) === $rif || in_array( $rif, array_column( (array) ( $y['extra'] ?? array() ), 'rif' ), true ) ) {
+					$dopo[] = 'GLS ' . $t2;
+				}
+			}
+			$pk = self::dati()['pacchi'][ 'a:' . $rif ] ?? array(); // tracking confermato su Amazon (anche SDA)
+			if ( ! empty( $pk['tracking'] ) && $pk['tracking'] !== $t && ! array_filter( $dopo, fn( $z ) => false !== strpos( $z, (string) $pk['tracking'] ) ) ) {
+				$dopo[] = trim( $pk['corriere'] . ' ' . $pk['tracking'] );
+			}
+			foreach ( '' !== $rif ? self::cerca( $rif ) : array() as $t2 => $y ) {
+				if ( $t2 !== $t && ! array_filter( $dopo, fn( $z ) => false !== strpos( $z, (string) $t2 ) ) ) {
+					$dopo[] = ( $y['corriere'] ?: 'corriere' ) . ' ' . $t2;
+				}
+			}
+			$out .= sprintf(
+				'<div class="notice notice-warning inline" style="margin:8px 0"><p><strong>%s è un\'etichetta annullata</strong> (ordine %s · %s · %s, creata il %s): per GLS risulta cancellata e non ha tracking. %s</p></div>',
+				esc_html( $t ),
+				esc_html( $rif ),
+				esc_html( (string) ( $x['nome'] ?? '' ) ),
+				esc_html( (string) ( $x['loc'] ?? '' ) ),
+				esc_html( mysql2date( 'd/m/Y', (string) ( $x['data'] ?? '' ) ) ),
+				esc_html( $dopo ? 'Il pacco è partito con: ' . implode( ', ', $dopo ) . '. Controlla che sul pacco ci sia questa etichetta e non quella annullata.' : 'Non trovo un\'etichetta nuova per questo ordine.' )
+			);
+		}
+		return $out;
+	}
+
+	/** Pacchi dell'archivio consegne (ultimi $giorni), nello stesso formato di quelli in corso: chiave "z:tracking". */
+	private static function archivio_pacchi( $giorni = 365 ) {
+		$out = array();
+		$lim = gmdate( 'Y-m-d', strtotime( '-' . (int) $giorni . ' days' ) );
+		for ( $i = 0; $i <= self::MESI; $i++ ) {
+			foreach ( (array) get_option( self::chiave_mese( gmdate( 'Y-m-d', strtotime( "-$i months" ) ) ), array() ) as $t => $a ) {
+				if ( ( $a['data'] ?? '' ) < $lim ) {
+					continue;
+				}
+				$ev   = (array) ( ( (array) ( $a['storico'] ?? array() ) )[0] ?? array() );
+				$cons = 'consegnato' === ( $a['stato'] ?? '' ) && preg_match( '#(\d\d)/(\d\d)/(\d{4})#', (string) ( $ev[0] ?? '' ), $m ) ? $m[3] . '-' . $m[2] . '-' . $m[1] : '';
+				$out[ 'z:' . $t ] = array(
+					'canale'     => (string) ( $a['canale'] ?? 'amazon' ),
+					'ordine'     => (string) ( $a['ordine'] ?? '' ),
+					'id'         => 0,
+					'data'       => (string) ( $a['data'] ?? '' ),
+					'prodotti'   => (string) ( $a['prodotti'] ?? '' ),
+					'corriere'   => (string) ( $a['corriere'] ?? '' ),
+					'tracking'   => (string) $t,
+					'spedito'    => (string) ( $a['data'] ?? '' ),
+					'spedire'    => '',
+					'entro'      => (string) ( $a['entro'] ?? '' ),
+					'stato'      => (string) ( $a['stato'] ?? '' ),
+					'consegnato' => $cons,
+					'quando'     => (string) ( $ev[0] ?? '' ),
+					'evento'     => (string) ( $ev[2] ?? '' ),
+					'citta'      => (string) ( $ev[1] ?? '' ),
+					'prova'      => (array) ( $a['prova'] ?? array() ),
+					'archivio'   => 1,
+				);
+			}
+		}
+		return $out;
+	}
+
 	public static function tracking() {
 		$d    = self::dati();
 		$g    = self::gruppi();
@@ -967,13 +1022,25 @@ class SSFA_Spedizioni {
 			$f = $g['problemi'] ? 'attenzione' : ( $g['ritardo'] ? 'ritardo' : 'viaggio' );
 		}
 		// Ricerca: numero di spedizione, numero d'ordine, nome e cognome (anche in ordine inverso), città, prodotto.
-		$nomi = self::nomi( $tutti );
-		$nome = fn( $kp, $p ) => $nomi[ 't:' . strtoupper( (string) $p['tracking'] ) ] ?? ( $nomi[ 'o:' . $p['ordine'] ] ?? ( $nomi[ 's:' . ( $p['id'] ?? 0 ) ] ?? '' ) );
 		$q    = trim( sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ) ); // phpcs:ignore
+		$dove = $tutti;
+		$avv  = '';
+		if ( '' !== $q ) {
+			// La ricerca guarda anche l'archivio dell'ultimo anno (pacchi già consegnati o usciti dai 15 giorni).
+			$in = array_flip( array_filter( array_map( fn( $p ) => (string) $p['tracking'], $tutti ) ) );
+			foreach ( self::archivio_pacchi( 365 ) as $kz => $pz ) {
+				if ( ! isset( $in[ $pz['tracking'] ] ) ) {
+					$dove[ $kz ] = $pz;
+				}
+			}
+		}
+		$nomi = self::nomi( $dove );
+		$nome = fn( $kp, $p ) => $nomi[ 't:' . strtoupper( (string) $p['tracking'] ) ] ?? ( $nomi[ 'o:' . $p['ordine'] ] ?? ( $nomi[ 's:' . ( $p['id'] ?? 0 ) ] ?? '' ) );
 		if ( '' !== $q ) {
 			$parole = preg_split( '/\s+/', strtolower( $q ) );
 			$trovati = array();
-			foreach ( $tutti as $kp => $p ) {
+			$avv     = self::annullate_html( $q );
+			foreach ( $dove as $kp => $p ) {
 				$testo = strtolower( $p['tracking'] . ' ' . $p['ordine'] . ' ' . $nome( $kp, $p ) . ' ' . ( $p['citta'] ?? '' ) . ' ' . $p['prodotti'] );
 				$ok    = true;
 				foreach ( $parole as $w ) {
@@ -1005,6 +1072,7 @@ class SSFA_Spedizioni {
 		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
 		printf( '<div id="ssfa-trk-cx"><div class="ssfa-pchiuso" data-p="cx" title="Riapri"><span>Elenco spedizioni</span></div><div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0;padding-right:40px"><button type="button" class="ssfa-pchiudi" data-p="cx" title="Nascondi questo pannello">«</button><strong>%s (%d)</strong>' . str_replace( '%', '%%', self::bottone_email( $tutti ) ) . '<button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
 		echo '<style>.ssfa-info{position:relative;max-width:190px}.ssfa-info .b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-size:12px;color:#50575e}.ssfa-info .pop{display:none;position:absolute;z-index:30;left:0;top:100%;width:320px;background:#fff;border:1px solid #c3c4c7;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;font-size:12px;line-height:1.45;white-space:normal}.ssfa-info:hover .pop{display:block}.ssfa-trk-riga td{vertical-align:middle}</style>';
+		echo '' !== $avv ? '<div style="padding:0 10px">' . $avv . '</div>' : ''; // phpcs:ignore
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-trk-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th class="ssfa-ord-col" data-c="2" style="cursor:pointer" title="Ordina per data di spedizione">Spedito ⇅</th><th class="num ssfa-ord-col" data-c="3" style="cursor:pointer" title="Ordina per giorni">giorni ⇅</th><th>Destinazione</th><th>Info</th><th><select id="ssfa-trk-stato" style="font-weight:600;min-height:26px;padding:0 20px 0 4px"><option value="">Stato: tutti</option></select></th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
 		foreach ( $lista as $kp => $p ) {
 			$c   = $corr( $p );
@@ -1025,7 +1093,7 @@ class SSFA_Spedizioni {
 			);
 		}
 		if ( ! $lista ) {
-			echo '<tr><td colspan="8">' . ( 'cerca' === $f ? 'Nessuna spedizione trovata negli ultimi ' . (int) self::GIORNI . ' giorni.' : 'Nessuna spedizione.' ) . '</td></tr>';
+			echo '<tr><td colspan="8">' . ( 'cerca' === $f ? ( '' !== $avv ? 'È un\'etichetta annullata: vedi l\'avviso sopra.' : 'Nessuna spedizione trovata nell\'ultimo anno.' ) : 'Nessuna spedizione.' ) . '</td></tr>';
 		}
 		echo '</tbody></table></div></div>';
 
@@ -1066,7 +1134,7 @@ class SSFA_Spedizioni {
 			wp_send_json_error( 'Permesso negato.' );
 		}
 		$k = sanitize_text_field( wp_unslash( $_POST['k'] ?? '' ) );
-		$p = self::dati()['pacchi'][ $k ] ?? null;
+		$p = 0 === strpos( $k, 'z:' ) ? ( self::archivio_pacchi( 400 )[ $k ] ?? null ) : ( self::dati()['pacchi'][ $k ] ?? null );
 		if ( ! $p ) {
 			wp_send_json_error( 'Spedizione non trovata: aggiorna la pagina.' );
 		}
