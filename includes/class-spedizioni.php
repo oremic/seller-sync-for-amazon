@@ -714,23 +714,57 @@ class SSFA_Spedizioni {
 		return $ymd ? date_i18n( 'd/m', strtotime( $ymd ) ) : '';
 	}
 
-	/** Una riga di testo per l'email. */
-	private static function riga( $p ) {
-		$t = ( 'amazon' === $p['canale'] ? 'Amazon ' : 'Sito n. ' ) . $p['ordine'] . ' del ' . self::data( $p['data'] ) . ' — ' . $p['prodotti'];
+	/** Link WhatsApp dal numero del cliente (aggiunge 39 ai cellulari italiani senza prefisso). */
+	private static function wa( $tel ) {
+		$n = preg_replace( '/\D/', '', (string) $tel );
+		$n = preg_replace( '/^00/', '', $n );
+		if ( 10 >= strlen( $n ) && '3' === substr( $n, 0, 1 ) ) {
+			$n = '39' . $n;
+		}
+		return $n ? 'https://wa.me/' . $n : '';
+	}
+
+	/** Bottoncino colorato per l'email. */
+	private static function btn( $url, $testo, $col ) {
+		return sprintf( '<a href="%s" style="display:inline-block;margin:6px 6px 0 0;padding:6px 12px;border-radius:6px;background:%s;color:#fff;text-decoration:none;font-size:13px;font-weight:600">%s</a>', esc_url( $url ), esc_attr( $col ), esc_html( $testo ) );
+	}
+
+	/** Un pacco nell'email HTML: una scheda con ordine, prodotti, stato e bottoni. */
+	private static function riga_html( $p, $col ) {
+		$amz   = 'amazon' === $p['canale'];
+		$url   = $amz ? 'https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) : admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' );
+		$oggi  = current_time( 'Y-m-d' );
+		$h     = '<tr><td style="padding:12px 14px;border-left:4px solid ' . esc_attr( $col ) . ';border-bottom:1px solid #e5e5e5;background:#fff">';
+		$h    .= sprintf( '<div style="font-size:15px;font-weight:700"><a href="%s" style="color:#1d2327;text-decoration:none">%s %s</a> <span style="font-weight:400;color:#8c8f94;font-size:13px">%s</span></div>', esc_url( $url ), $amz ? 'Amazon' : 'Sito n.', esc_html( $p['ordine'] ), $p['data'] ? 'del ' . esc_html( self::data( $p['data'] ) ) : '' );
+		$h    .= '<div style="font-size:14px;color:#3c434a;margin-top:3px">📦 ' . esc_html( $p['prodotti'] ) . '</div>';
 		if ( ! $p['tracking'] ) {
-			return $t . ( $p['spedire'] ? ' — spedire entro ' . self::data( $p['spedire'] ) : '' );
+			if ( ! empty( $p['spedire'] ) ) {
+				$tardi = substr( $p['spedire'], 0, 10 ) <= $oggi;
+				$h    .= sprintf( '<div style="margin-top:6px"><span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:13px;font-weight:600;background:%s;color:%s">spedire entro %s</span></div>', $tardi ? '#fcf0f1' : '#fcf9e8', $tardi ? '#b32d2e' : '#996800', esc_html( self::data( $p['spedire'] ) ) );
+			}
+		} else {
+			$h .= sprintf( '<div style="font-size:13px;margin-top:5px">🚚 <a href="%s" style="color:#2271b1">%s %s</a>%s</div>', esc_url( self::link( $p['tracking'], $p['corriere'] ) ), esc_html( $p['corriere'] ? $p['corriere'] : 'Tracking' ), esc_html( $p['tracking'] ), $p['entro'] ? ' <span style="color:#8c8f94">· promessa entro ' . esc_html( self::data( $p['entro'] ) ) . '</span>' : '' );
+			if ( ! empty( $p['evento'] ) ) {
+				$h .= '<div style="font-size:13px;color:#646970;margin-top:3px">' . esc_html( trim( $p['quando'] . ' ' . $p['luogo'] ) . ': ' . $p['evento'] ) . '</div>';
+			}
 		}
-		$t .= ' — ' . ( $p['corriere'] ? $p['corriere'] : 'Tracking' ) . ' ' . $p['tracking'];
-		if ( ! empty( $p['evento'] ) ) {
-			$t .= ' — ' . $p['quando'] . ' ' . $p['luogo'] . ': ' . $p['evento'];
+		if ( ! empty( $p['point'] ) ) {
+			$h .= '<div style="font-size:13px;margin-top:5px">📍 <strong>' . esc_html( $p['point'] ) . '</strong></div>';
 		}
-		if ( $p['entro'] ) {
-			$t .= ' (promessa: entro ' . self::data( $p['entro'] ) . ')';
+		if ( ! empty( $p['tel_cli'] ) ) {
+			$h .= '<div style="font-size:13px;margin-top:5px">👤 ' . esc_html( trim( (string) ( $p['nome_cli'] ?? '' ) ) ) . ' <a href="tel:' . esc_attr( preg_replace( '/[^\d+]/', '', $p['tel_cli'] ) ) . '" style="color:#2271b1">' . esc_html( $p['tel_cli'] ) . '</a></div>';
 		}
 		if ( ! empty( $p['tel'] ) && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
-			$t .= "\n  Sede corriere: " . $p['tel'];
+			$h .= '<div style="font-size:13px;margin-top:3px;color:#646970">☎️ Sede corriere: ' . esc_html( $p['tel'] ) . '</div>';
 		}
-		return $t . "\n  " . self::link( $p['tracking'], $p['corriere'] );
+		$b = '';
+		if ( ! empty( $p['tel_cli'] ) && self::wa( $p['tel_cli'] ) && 'da ritirare al point' === ( $p['stato'] ?? '' ) ) {
+			$b .= self::btn( self::wa( $p['tel_cli'] ), 'WhatsApp', '#25a244' );
+		}
+		if ( $amz && $p['tracking'] && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
+			$b .= self::btn( 'https://sellercentral.amazon.it/messaging/contact?orderID=' . rawurlencode( $p['ordine'] ), 'Messaggio Amazon', '#232f3e' );
+		}
+		return $h . ( $b ? '<div>' . $b . '</div>' : '' ) . '</td></tr>';
 	}
 
 	public static function invia_email() {
@@ -738,27 +772,60 @@ class SSFA_Spedizioni {
 		if ( empty( $s['sped_email'] ) || ! ssfa_email_lista( $s['alert_email'] ) ) {
 			return false;
 		}
-		$g    = self::gruppi();
-		$tit  = self::titoli();
-		$txt  = 'Controllo spedizioni di ' . get_bloginfo( 'name' ) . ' — ' . date_i18n( 'l j F Y' ) . "\n\n";
+		$m = self::email_html();
+		return wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), $m['oggetto'], $m['html'], array( 'Content-Type: text/html; charset=UTF-8' ) );
+	}
+
+	/** Riepilogo del mattino in HTML (leggibile anche da telefono). */
+	public static function email_html() {
+		$g   = self::gruppi();
+		$tit = self::titoli();
 		// I pacchi al GLS Point / Locker in una sezione a parte: è il cliente che deve ritirarli, si avvisa lui.
-		$point          = array_filter( $g['problemi'], fn( $p ) => 'da ritirare al point' === ( $p['stato'] ?? '' ) );
+		$point         = array_filter( $g['problemi'], fn( $p ) => 'da ritirare al point' === ( $p['stato'] ?? '' ) );
 		$g['problemi'] = array_diff_key( $g['problemi'], $point );
-		$txt .= sprintf( "Da spedire: %d · Al Point/Locker: %d · Problemi: %d · In ritardo: %d · In viaggio: %d · Consegnati ieri: %d\n", count( $g['spedire'] ), count( $point ), count( $g['problemi'] ), count( $g['ritardo'] ), count( $g['viaggio'] ), count( $g['ieri'] ) );
-		if ( $point ) {
-			$txt .= "\n== AL GLS POINT / LOCKER: AVVISA IL CLIENTE ==\n";
-			foreach ( $point as $p ) {
-				$txt .= '• ' . ( 'amazon' === $p['canale'] ? 'Amazon ' : 'Sito n. ' ) . $p['ordine'] . ' — ' . $p['prodotti'] . ' — ' . $p['tracking'] . "\n  Point: " . ( $p['point'] ?? 'vedi tracking' ) . ( ! empty( $p['tel_cli'] ) ? "\n  Cliente: " . trim( ( $p['nome_cli'] ?? '' ) . ' ' . $p['tel_cli'] ) : '' ) . ( 'amazon' === $p['canale'] ? "\n  Messaggio Amazon: https://sellercentral.amazon.it/messaging/contact?orderID=" . rawurlencode( $p['ordine'] ) : '' ) . "\n";
+		$sez           = array(
+			'point'    => array( 'Al Point / Locker: avvisa il cliente', '#dba617', $point ),
+			'spedire'  => array( $tit['spedire'], '#2271b1', $g['spedire'] ),
+			'problemi' => array( $tit['problemi'], '#b32d2e', $g['problemi'] ),
+			'ritardo'  => array( $tit['ritardo'], '#d63638', $g['ritardo'] ),
+			'ieri'     => array( $tit['ieri'], '#00a32a', $g['ieri'] ),
+		);
+		$kpi = array(
+			array( 'Da spedire', count( $g['spedire'] ), '#2271b1' ),
+			array( 'Al Point', count( $point ), '#dba617' ),
+			array( 'Problemi', count( $g['problemi'] ), '#b32d2e' ),
+			array( 'In ritardo', count( $g['ritardo'] ), '#d63638' ),
+			array( 'In viaggio', count( $g['viaggio'] ), '#646970' ),
+			array( 'Consegnati ieri', count( $g['ieri'] ), '#00a32a' ),
+		);
+		$h  = '<div style="background:#f0f0f1;padding:12px 0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1d2327">';
+		$h .= '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;border-collapse:collapse">';
+		$h .= '<tr><td style="padding:4px 14px 12px"><div style="font-size:20px;font-weight:700">Spedizioni</div><div style="font-size:13px;color:#646970">' . esc_html( get_bloginfo( 'name' ) . ' · ' . date_i18n( 'l j F Y' ) ) . '</div></td></tr>';
+		// Riquadri con i numeri: 3 per riga, si leggono bene anche dal telefono.
+		$h .= '<tr><td style="padding:0 8px 8px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:separate;border-spacing:6px">';
+		foreach ( array_chunk( $kpi, 3 ) as $riga ) {
+			$h .= '<tr>';
+			foreach ( $riga as $k ) {
+				$h .= sprintf( '<td width="33%%" style="background:#fff;border-radius:8px;border-top:3px solid %s;padding:8px 6px;text-align:center"><div style="font-size:24px;font-weight:700;color:%s">%d</div><div style="font-size:12px;color:#646970">%s</div></td>', esc_attr( $k[2] ), esc_attr( $k[1] ? $k[2] : '#a7aaad' ), (int) $k[1], esc_html( $k[0] ) );
 			}
+			$h .= '</tr>';
 		}
-		foreach ( array( 'spedire', 'problemi', 'ritardo', 'ieri' ) as $k ) {
-			if ( $g[ $k ] ) {
-				$txt .= "\n== " . mb_strtoupper( $tit[ $k ] ) . " ==\n• " . implode( "\n• ", array_map( array( __CLASS__, 'riga' ), $g[ $k ] ) ) . "\n";
+		$h .= '</table></td></tr>';
+		foreach ( $sez as $x ) {
+			if ( ! $x[2] ) {
+				continue;
 			}
+			$h .= sprintf( '<tr><td style="padding:16px 14px 6px;font-size:16px;font-weight:700;color:%s">%s <span style="display:inline-block;min-width:18px;padding:1px 7px;border-radius:10px;background:%s;color:#fff;font-size:12px;text-align:center">%d</span></td></tr>', esc_attr( $x[1] ), esc_html( $x[0] ), esc_attr( $x[1] ), count( $x[2] ) );
+			$h .= '<tr><td style="padding:0 8px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;border-radius:8px;overflow:hidden">';
+			foreach ( $x[2] as $p ) {
+				$h .= self::riga_html( $p, $x[1] );
+			}
+			$h .= '</table></td></tr>';
 		}
-		$txt .= "\nTutti i dettagli: " . admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) . "\n";
-		$ogg  = sprintf( '[%s] Spedizioni: %d da spedire, %d al Point, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $point ), count( $g['problemi'] ), count( $g['ritardo'] ) );
-		return wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $s['alert_email'] ) ) ), $ogg, $txt );
+		$h .= '<tr><td style="padding:18px 14px;text-align:center">' . self::btn( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ), 'Apri tutti i dettagli', '#2271b1' ) . '</td></tr>';
+		$h .= '</table></div>';
+		$ogg = sprintf( '[%s] Spedizioni: %d da spedire, %d al Point, %d problemi, %d in ritardo', get_bloginfo( 'name' ), count( $g['spedire'] ), count( $point ), count( $g['problemi'] ), count( $g['ritardo'] ) );
+		return array( 'oggetto' => $ogg, 'html' => $h );
 	}
 
 	/* ---------- Scheda nel pannello ---------- */
