@@ -88,14 +88,19 @@ class SSFA_Resi {
 	 * non permette di sceglierlo. array( ldv, pdf ) oppure WP_Error. Il riferimento è unico: se la
 	 * spedizione esiste già SDA la rifiuta, così non si creano doppioni.
 	 */
-	public static function crea_ldv( $dest, $colli, $peso, $rif, $contenuto, $serv ) {
+	public static function crea_ldv( $dest, $colli, $peso, $rif, $contenuto, $serv, $dim = array() ) {
 		$colli = max( 1, (int) $colli );
 		$per   = max( 0.1, round( (float) $peso / $colli, 2 ) );
+		$collo = array( 'peso' => $per );
+		if ( 3 === count( (array) $dim ) ) {
+			// Misure in cm (lato lungo = profondità): SDA EXTRALARGE le vuole.
+			$collo += array( 'larghezza' => (int) $dim[1], 'profondita' => (int) $dim[0], 'altezza' => (int) $dim[2] );
+		}
 		$risp  = self::api(
 			self::SPED,
 			array(
 				'ldv'           => array(
-					'mittente'       => self::anagrafica( self::noi() ),
+					'mittente'       => self::anagrafica( array_merge( self::noi(), array( 'email' => self::noi()['email'] ?: (string) get_option( 'woocommerce_email_from_address', get_option( 'admin_email' ) ) ) ) ),
 					'destinatario'   => self::anagrafica( $dest ),
 					'datiSpedizione' => array(
 						'codiceServizio' => $serv,
@@ -105,7 +110,7 @@ class SSFA_Resi {
 							'contenuto'      => mb_substr( '' !== trim( $contenuto ) ? $contenuto : 'Merce', 0, 60 ),
 						),
 						'accessori'      => new stdClass(),
-						'sezioneColli'   => array( 'colli' => array_fill( 0, $colli, array( 'peso' => $per ) ) ),
+						'sezioneColli'   => array( 'colli' => array_fill( 0, $colli, $collo ) ),
 					),
 				),
 				'formatoStampa' => 'A4',

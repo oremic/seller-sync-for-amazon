@@ -1092,7 +1092,7 @@ class SSFA_Etichette {
 					'email' => (string) ( $d['email'] ?? '' ),
 				);
 				$n && usleep( 300000 );
-				$r = SSFA_Resi::crea_ldv( $dest, $colli, $peso, $rif, (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ), $serv );
+				$r = SSFA_Resi::crea_ldv( $dest, $colli, $peso, $rif, (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ), $serv, ! empty( $ps['dim'] ) ? $ps['dim'] : array( 40, 30, 10 ) );
 				if ( is_wp_error( $r ) ) {
 					$err[] = $rif . ': ' . $r->get_error_message();
 					continue;

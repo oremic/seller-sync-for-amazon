@@ -289,6 +289,7 @@ class SSFA_Pesi {
 		$reale = 0;
 		$cm3   = 0;
 		$n     = 0;
+		$box   = array( 0, 0, 0 ); // scatola del prodotto più grande
 		foreach ( preg_split( '/\s*,\s*/', (string) $testo ) as $r ) {
 			if ( ! preg_match( '/^(\d+)\s*×\s*(.+)$/u', trim( $r ), $m ) ) {
 				continue;
@@ -296,6 +297,9 @@ class SSFA_Pesi {
 			$p = self::prodotto( $m[2] );
 			if ( ! $p || null === $p['reale'] || ! $p['cm3'] ) {
 				return null;
+			}
+			if ( ! empty( $p['box'][0] ) && $p['box'][0] * $p['box'][1] * $p['box'][2] > $box[0] * $box[1] * $box[2] ) {
+				$box = $p['box'];
 			}
 			$reale += (int) $m[1] * $p['netto'];
 			$cm3   += (int) $m[1] * $p['cm3'];
@@ -307,7 +311,9 @@ class SSFA_Pesi {
 		$reale = round( $reale + (float) self::opz()['imballo'], 2 );
 		$vg    = self::volume_kg( $cm3, 'gls' );
 		$vs    = self::volume_kg( $cm3, 'sda' );
-		return array( 'reale' => $reale, 'vgls' => $vg, 'vsda' => $vs, 'gls' => max( $reale, $vg ), 'sda' => max( $reale, $vs ) );
+		// Misure del pacco (cm): base della scatola più grande, altezza che dà il volume totale.
+		$dim = $box[0] && $box[1] ? array( (int) ceil( $box[0] ), (int) ceil( $box[1] ), (int) max( 1, ceil( $cm3 / ( $box[0] * $box[1] ) ) ) ) : array();
+		return array( 'reale' => $reale, 'vgls' => $vg, 'vsda' => $vs, 'gls' => max( $reale, $vg ), 'sda' => max( $reale, $vs ), 'dim' => $dim );
 	}
 
 	/** Peso di una spedizione in attesa (SKU dell'ordine del sito o dell'ordine Amazon), o null. */
