@@ -155,7 +155,43 @@ class SSFA_Gls {
 		if ( in_array( $cap, explode( ',', self::CAP_ISOLE ), true ) || preg_match( '/\b(' . self::NOMI_ISOLE . ')\b/', $loc ) ) {
 			return 'isola minore';
 		}
+		if ( 0 === strpos( $cap, '09' ) && isset( self::bloccati()[ self::nome_comune( $loc ) ] ) ) {
+			return 'comune bloccato da GLS (sede Sestu)';
+		}
 		return '';
+	}
+
+	const BLOCCATI = 'ssfa_gls_bloccati'; // comuni dove GLS oggi non accetta spedizioni (avviso "comunicazioni" di Sell&Send)
+
+	/** Comuni sardi (CAP 09…) bloccati dalla sede GLS di Sestu: elenco del PDF GLS del 08/12/2026, modificabile in ⚙️ Corrieri. */
+	const BLOCCATI_DEF = "Armungia, Assemini, Ballao, Barrali, Buggerru, Burcei, Cagliari, Calasetta, Capoterra, Carbonia, Castiadas, Decimomannu, Decimoputzu, Dolianova, Domus De Maria, Domusnovas, Donori', Escalaplano, Esterzili, Fluminimaggiore, Gesico, Giba, Goni, Gonnesa, Guamaggiore, Guasila, Iglesias, Masainas, Monastir, Monserrato, Muravera, Musei, Narcao, Nuraminis, Nuxis, Ortacesus, Perdaxius, Pimentel, Piscinas, Portoscuso, Pula, Quartu Sant'elena, Quartucciu, Sadali, Samassi, Samatzai, San Basilio, San Giovanni Suergiu, San Nicolo' Gerrei, San Sperate, San Vito, Santadi, Sant'andrea Frius, Sant'anna Arresi, Sant'antioco, Sarroch, Selegas, Senorbi', Serdiana, Serramanna, Serrenti, Sestu, Settimo San Pietro, Seulo, Siliqua, Silius, Siurgus Donigala, Soleminis, Suelli, Teulada, Tratalias, Ussana, Uta, Vallermosa, Villa San Pietro, Villamassargia, Villanova Tulo, Villaperuccio, Villaputzu, Villasalto, Villasimius, Villasor, Villaspeciosa, Abbasanta, Albagiara, Ales, Allai, Arborea, Arbus, Ardauli, Aritzo, Assolo, Asuni, Atzara, Baradili, Baratili San Pietro, Baressa, Barumini, Bauladu, Belvi', Bidoni', Bonarcado, Boroneddu, Busachi, Cabras, Collinas, Cuglieri, Curcuris, Escolca, Fordongianus, Furtei, Gadoni, Genoni, Genuri, Gergei, Gesturi, Ghilarza, Gonnoscodina, Gonnosfanadiga, Gonnosno', Gonnostramatza, Guspini, Isili, Laconi, Las Plassas, Lunamatrona, Mandas, Marrubiu, Masullas, Meana Sardo, Milis, Mogorella, Mogoro, Morgongiori, Narbolia, Neoneli, Norbello, Nughedu Santa Vittoria, Nurachi, Nuragus, Nurallao, Nureci, Nurri, Ollastra, Oristano, Orroli, Ortueri, Pabillonis, Palmas Arborea, Pau, Pauli Arbarei, Paulilatino, Pompu, Riola Sardo, Ruinas, Samugheo, San Gavino Monreale, San Nicolo' D'arcidano, San Vero Milis, Sanluri, Santa Giusta, Santu Lussurgiu, Sardara, Segariu, Seneghe, Senis, Serri, Setzu, Siamaggiore, Siamanna, Siapiccia, Siddi, Simala, Simaxis, Sini, Siris, Soddi', Solarussa, Sorradile, Tadasuni, Terralba, Tramatza, Tuili, Turri, Ula' Tirso, Uras, Usellus, Ussaramanna, Villa Sant'antonio, Villa Verde, Villacidro, Villamar, Villanova Truschedu, Villanovaforru, Villanovafranca, Villaurbana, Zeddiani, Zerfaliu";
+
+	/** Testo dei comuni bloccati, come salvato (uno per riga o separati da virgola). */
+	public static function bloccati_testo() {
+		$v = get_option( self::BLOCCATI, null );
+		return null === $v ? self::BLOCCATI_DEF : (string) $v;
+	}
+
+	/** Comuni bloccati: nome normalizzato => true. */
+	public static function bloccati() {
+		static $b = null;
+		if ( null === $b ) {
+			$b = array();
+			foreach ( preg_split( '/[,\n]+/', self::bloccati_testo() ) as $c ) {
+				$k = self::nome_comune( $c );
+				if ( '' !== $k ) {
+					$b[ $k ] = true;
+				}
+			}
+		}
+		return $b;
+	}
+
+	/** Nome di comune confrontabile: minuscolo, senza accenti, apostrofi e doppi spazi ("Donorì" = "Donori'"). */
+	public static function nome_comune( $n ) {
+		$n = strtolower( remove_accents( (string) $n ) );
+		$n = preg_replace( '/[^a-z ]+/', ' ', $n );
+		return trim( preg_replace( '/\s+/', ' ', $n ) );
 	}
 
 	/**

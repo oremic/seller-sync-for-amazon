@@ -25,6 +25,7 @@ class SSFA_Etichette {
 		add_action( 'admin_post_ssfa_distinta', array( __CLASS__, 'distinta' ) );
 		add_action( 'ssfa_cron_scarica', array( __CLASS__, 'giro_scarica' ) );
 		add_action( 'ssfa_cron_gls_sera', array( __CLASS__, 'giro_sda_sera' ) );
+		add_action( 'ssfa_cron_ritardi', array( __CLASS__, 'giro_ritardi' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 	}
 
@@ -932,6 +933,10 @@ class SSFA_Etichette {
 	}
 
 	public static function pianifica() {
+		if ( ! wp_next_scheduled( 'ssfa_cron_ritardi' ) ) {
+			$t = ( new DateTime( 'today 19:15', wp_timezone() ) )->getTimestamp();
+			wp_schedule_event( $t < time() ? $t + DAY_IN_SECONDS : $t, 'daily', 'ssfa_cron_ritardi' );
+		}
 		$ev = wp_get_scheduled_event( 'ssfa_cron_scarica' );
 		if ( ! $ev || 'ssfa_30min' !== $ev->schedule ) {
 			wp_clear_scheduled_hook( 'ssfa_cron_scarica' );
@@ -1471,6 +1476,9 @@ class SSFA_Etichette {
 			$old = (array) get_option( 'ssfa_settings', array() );
 			update_option( 'ssfa_settings', array_merge( $old, SSFA_Admin::corrieri_da_post( ssfa_settings() ) ), false );
 		}
+		if ( class_exists( 'SSFA_Gls' ) && isset( $_POST['gls_bloccati'] ) ) {
+			update_option( SSFA_Gls::BLOCCATI, sanitize_textarea_field( wp_unslash( $_POST['gls_bloccati'] ) ), false );
+		}
 		if ( class_exists( 'SSFA_Gls' ) ) {
 			$au  = (array) wp_unslash( $_POST['auto'] ?? array() ); // phpcs:ignore
 			$ora = preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', (string) ( $au['ora'] ?? '' ) ) ? $au['ora'] : '19:00';
@@ -1551,6 +1559,8 @@ class SSFA_Etichette {
 		echo '<div class="ssfa-cp" data-c="gls">';
 		$det( 'gls-acc', '🔑 Accesso GLS Italia', ! empty( $s['gls_ws_cliente'] ) ? '✅ etichette collegate (' . $s['gls_sede'] . ' ' . $s['gls_ws_cliente'] . ')' : 'etichette non collegate', $riga( 'GLS Italia', SSFA_Admin::campi_corriere( 'gls' ) ) );
 		$det( 'gls-ss', '🔗 GLS Sell&Send', '' !== (string) $s['ss_email'] ? '✅ accesso salvato' : 'non collegato', $riga( 'GLS Sell&Send', SSFA_Admin::campi_corriere( 'sellsend' ) ) );
+		$nb = count( SSFA_Gls::bloccati() );
+		$det( 'gls-blocco', '⛔ Comuni bloccati da GLS', $nb ? $nb . ' comuni → SDA' : 'nessun blocco', '<p class="ssfa-sotto">Comuni dove GLS oggi <strong>non accetta spedizioni</strong> (avviso «comunicazioni» di Sell&amp;Send: blocco della sede di Sestu). Valgono solo per CAP sardi (09…): questi ordini in Crea sono marcati <strong>⛔ → SDA</strong> e non si possono creare con GLS. Quando GLS toglie il blocco, svuota il riquadro e salva.</p><textarea name="gls_bloccati" rows="6" style="width:100%;font-size:12px">' . esc_textarea( SSFA_Gls::bloccati_testo() ) . '</textarea>' );
 		$det( 'gls-tar', '💶 Tariffe GLS', null === $es( 'gls' ) ? 'da impostare' : '1 collo 2 kg ≈ ' . number_format_i18n( $es( 'gls' ), 2 ) . ' €', '<p class="ssfa-sotto">Servono per il <strong>costo stimato</strong> nel passo Crea e per il <strong>controllo del bordero</strong>. Fasce per collo (fino a … kg); oltre l\'ultima si aggiunge il prezzo per kg. Supplementi in % sui noli (es. carburante); quelli “a mano” sono solo promemoria.</p>' . $buf( fn() => $tariffe( 'gls', array( '🟡 GLS', '#061ab1' ) ) ) );
 		if ( $au ) {
 			$det( 'gls-auto', '⏱️ Automatismi GLS', ! empty( $au['gls_sera'] ) ? '✅ invio serale alle ' . $au['ora'] : 'invio serale spento', sprintf( '<p><label><input type="checkbox" name="auto[gls_sera]" value="1"%s> <strong>Invio automatico GLS ogni sera</strong> alle <input type="time" name="auto[ora]" value="%s" style="width:100px"></label> — se ti dimentichi di premere 📤 Trasmetti, il sito chiude da solo la giornata GLS, conferma gli ordini su Amazon e completa quelli del sito. Ti arriva un\'email con l\'esito.</p><p style="margin-left:24px"><label><input type="checkbox" name="auto[anche_non_stampate]" value="1"%s> trasmetti anche le etichette create ma <em>non ancora stampate</em> (di solito no: senza etichetta sul pacco il corriere non lo ritira)</label></p><p class="ssfa-sotto" style="margin:4px 0 0">%s%s</p>', checked( ! empty( $au['gls_sera'] ), true, false ), esc_attr( $au['ora'] ), checked( ! empty( $au['anche_non_stampate'] ), true, false ), $pro ? 'Prossimo invio: ' . esc_html( wp_date( 'd/m H:i', $pro ) ) . '. ' : 'Invio automatico spento. ', is_array( $ult ) ? 'Ultimo: ' . esc_html( wp_date( 'd/m H:i', strtotime( $ult['data'] ) ) . ' – ' . strtok( $ult['msg'], "\n" ) ) : '' ) );
@@ -1682,6 +1692,13 @@ class SSFA_Etichette {
 		$err = is_wp_error( $att ) ? $att->get_error_message() : '';
 		$att = is_wp_error( $att ) ? array() : $att;
 		$amz = self::stato_amazon( $att );
+		// Banner: ordini Amazon con scadenza oggi o già passata e ancora senza etichetta trasmessa.
+		$rit = self::ritardi( false );
+		$rit = is_wp_error( $rit ) ? array() : array_filter( $rit, fn( $x ) => false === strpos( $x['dove'], 'trasmessa (' ) && false === strpos( $x['dove'], 'con ritiro' ) );
+		if ( $rit ) {
+			$sc = count( array_filter( $rit, fn( $x ) => $x['scad'] ) );
+			echo '<div class="notice notice-error inline" style="margin:8px 16px"><p><strong>⚠️ ' . count( $rit ) . ' ordini Amazon da spedire OGGI' . ( $sc ? ' (' . $sc . ' già in ritardo)' : '' ) . '</strong>: Amazon conta i ritardi. ' . esc_html( implode( ' · ', array_map( fn( $x ) => $x['rif'] . ' ' . $x['loc'] . ' → ' . $x['dove'], $rit ) ) ) . '</p></div>';
+		}
 		$ces = self::cestino();
 		$lav = array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) && ( 'sda' !== $vista || ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) ) );
 		$sda_ok = 'sda' === $vista;
@@ -1762,6 +1779,8 @@ class SSFA_Etichette {
 		$vedi_c  = ! empty( $_GET['cestino'] ); // phpcs:ignore
 		$fixgls  = $gls_on ? SSFA_Gls::da_sistemare() : array();
 		$peso_d  = (float) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 );
+		$entro   = self::amazon_da_spedire();
+		$entro   = is_wp_error( $entro ) ? array() : $entro;
 		$righe   = array();
 		$n_gia   = 0;
 		$n_isole = 0;
@@ -1813,7 +1832,7 @@ class SSFA_Etichette {
 			echo '<p class="ssfa-sotto">Spedizioni tolte da qui: nel portale spedireonline restano. Selezionale e premi <strong>♻️ Ripristina</strong> per riportarle tra quelle da lavorare.</p>';
 		}
 		echo '<style>#ssfa-et-att{--ssfa-loc:clamp(200px,26vw,560px)}#ssfa-et-att .ssfa-loc{max-width:var(--ssfa-loc);display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px}#ssfa-et-att .ssfa-ind{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ssfa-et-att .ssfa-th-res{resize:horizontal;overflow:hidden;width:var(--ssfa-loc);min-width:120px;max-width:70vw}</style><script>jQuery(function($){var t=document.getElementById("ssfa-et-att"),h=t&&t.querySelector(".ssfa-th-res");if(!h)return;try{var w=localStorage.getItem("ssfaLocW");if(w)t.style.setProperty("--ssfa-loc",w+"px");}catch(e){}if(window.ResizeObserver){var p=0;new ResizeObserver(function(){var w=Math.round(h.getBoundingClientRect().width);if(!p){p=w;return;}if(Math.abs(w-p)<2)return;p=w;t.style.setProperty("--ssfa-loc",w+"px");try{localStorage.setItem("ssfaLocW",w)}catch(e){}}).observe(h);}$(h).on("dblclick",function(){t.style.removeProperty("--ssfa-loc");try{localStorage.removeItem("ssfaLocW")}catch(e){}});});</script>';
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num" title="Costo stimato con tariffe, supplementi e peso tassabile di ciascun corriere">GLS / SDA</th><th class="num">Contrassegno</th><th>Data</th><th>Stato</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-att" data-cestino="' . ( $vedi_c ? '1' : '' ) . '"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-et-tutti"></td><th>Ordine</th><th>Cliente</th><th class="ssfa-th-loc"><div class="ssfa-th-res" title="Trascina il bordo destro per allargare o stringere">Località</div></th><th>Prodotto</th><th class="num">Colli / kg</th><th class="num" title="Costo stimato con tariffe, supplementi e peso tassabile di ciascun corriere">GLS / SDA</th><th class="num">Contrassegno</th><th>Data</th><th title="Scadenza di spedizione Amazon: dopo, l\'ordine conta come spedito in ritardo">Spedire entro</th><th>Stato</th></tr></thead><tbody>';
 		foreach ( $righe as $s ) {
 			$id    = (int) $s['id'];
 			$d     = (array) ( $s['destinatario'] ?? array() );
@@ -1845,24 +1864,25 @@ class SSFA_Etichette {
 			$no    = 'gls' === $modo && '' !== $isola;
 			$solo  = ! empty( $s['solo_amz'] );
 			printf(
-				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td>%s</td></tr>',
+				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td><small>%s</small></td><td style="white-space:nowrap">%s</td><td>%s</td></tr>',
 				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ) ),
 				'' !== $isola ? '1' : '',
 				$id,
 				$no || $solo ? ' disabled' : '',
 				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ) . ( empty( $s['annullata'] ) ? '' : ' <span class="ssfa-pill giallo" title="Etichetta GLS annullata: rimessa qui con l\'indirizzo dell\'etichetta (solo GLS)">annullata</span>' ),
-				$solo ? '<span class="ssfa-pill giallo" title="Amazon non dà nome e via: arrivano da Sell&Send (o spedireonline)">⏳ nome e via in arrivo</span>' : '<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="Isola minore" style="margin-right:3px">🏝️</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>' . self::cella_doppi( $s, $doppi, $aperte, 'gls' === $modo && $gls_on && '' === $isola ), // phpcs:ignore
-				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on && ! $solo ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill blu">🏝️ ' . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
+				$solo ? '<span class="ssfa-pill giallo" title="Amazon non dà nome e via: arrivano da Sell&Send (o spedireonline)">⏳ nome e via in arrivo</span>' : '<span style="white-space:nowrap">' . $dots . ( '' !== $isola ? '<span title="' . esc_attr( ucfirst( $isola ) ) . '" style="margin-right:3px">' . ( false !== strpos( $isola, 'blocc' ) ? '⛔' : '🏝️' ) . '</span>' : '' ) . esc_html( (string) ( $d['ragioneSociale'] ?? '' ) ) . '</span>' . self::cella_doppi( $s, $doppi, $aperte, 'gls' === $modo && $gls_on && '' === $isola ), // phpcs:ignore
+				'<div class="ssfa-loc">' . ( 'gls' === $modo && $gls_on && ! $solo ? ( isset( $fixgls[ $id ] ) ? '<span class="ssfa-pill rosso">⚠️ da sistemare</span> ' : '<a href="#" class="ssfa-et-modifica" data-id="' . $id . '" title="Correggi l\'indirizzo per GLS" onclick="return false" style="text-decoration:none;margin-right:4px">✏️</a>' ) : '' ) . '<span class="ssfa-ind" title="' . esc_attr( $ind = trim( ( $d['indirizzo'] ?? '' ) . ', ' . ( $d['cap'] ?? '' ) . ' ' . ( $d['localita'] ?? '' ) . ( ! empty( $d['provincia'] ) ? ' (' . $d['provincia'] . ')' : '' ), ', ' ) ) . '">' . esc_html( $ind ) . '</span>' . ( $pok ? '' : ' <span class="ssfa-pill rosso">provincia?</span>' ) . ( ! empty( $d['provincia_orig'] ) ? ' <span class="ssfa-pill verde" title="Il cliente aveva scritto «' . esc_attr( $d['provincia_orig'] ) . '»: corretta in automatico' . ( 'gls' === $modo ? '' : '. Per SDA conta il dato su spedireonline: se la LDV va in errore correggila lì' ) . '">✔ provincia corretta (era ' . esc_html( $d['provincia_orig'] ) . ')</span>' : '' ) . ( '' !== $isola ? ' <span class="ssfa-pill ' . ( false !== strpos( $isola, 'blocc' ) ? 'rosso' : 'blu' ) . '">' . ( false !== strpos( $isola, 'blocc' ) ? '⛔ ' : '🏝️ ' ) . esc_html( $isola ) . ' → SDA</span>' : '' ) . '</div>', // phpcs:ignore
 				self::cella_prodotto( $s, $amz ),
 				$kg, // phpcs:ignore
 				'' === $cella ? '<a href="' . esc_url( self::url( array( 'vista' => 'corrieri' ) ) ) . '" title="Imposta le tariffe">—</a>' : $cella, // phpcs:ignore
 				empty( $s['contrassegno'] ) ? '—' : esc_html( number_format_i18n( (float) $s['contrassegno'], 2 ) . ' €' ),
 				esc_html( ! empty( $s['inserita'] ) ? gmdate( 'd/m H:i', strtotime( $s['inserita'] ) ) : '' ),
-				$solo ? '<span class="ssfa-pill giallo">solo Amazon</span><br><small>' . esc_html( ( $s['entro'] ? 'spedire entro ' . get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( $s['entro'] ) ), 'd/m' ) . ' · ' : '' ) . 'premi 🔄 Scarica nuovi ordini tra qualche minuto' ) . '</small>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) ) // phpcs:ignore
+				self::cella_entro( $entro[ (string) ( $s['riferimento'] ?? '' ) ]['entro'] ?? '' ), // phpcs:ignore
+				$solo ? '<span class="ssfa-pill giallo">solo Amazon</span><br><small>' . esc_html( 'premi 🔄 Scarica nuovi ordini tra qualche minuto' ) . '</small>' : ( $err ? '<span class="ssfa-pill rosso">errore</span><br><small>' . esc_html( (string) $s['errore'] ) . '</small>' : ( $vedi_c ? '<span class="ssfa-pill">nel cestino</span>' : '<span class="ssfa-pill blu">' . ( 'gls' === $modo ? 'da creare' : 'da generare' ) . '</span>' ) ) // phpcs:ignore
 			);
 		}
 		if ( ! $righe ) {
-			echo '<tr><td colspan="10">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
+			echo '<tr><td colspan="11">' . ( $vedi_c ? 'Il cestino è vuoto.' : 'Nessuna spedizione da lavorare.' ) . '</td></tr>';
 		}
 		echo '</tbody></table>';
 		$note = array();
@@ -1870,13 +1890,94 @@ class SSFA_Etichette {
 			$note[] = (int) $n_gia . ' già lavorate (etichetta creata o già spedite su Amazon) sono nascoste';
 		}
 		if ( 'gls' === $modo && $n_isole ) {
-			$note[] = (int) $n_isole . ' nelle isole minori: non selezionabili qui, falle dalla scheda 🔵 SDA';
+			$note[] = (int) $n_isole . ' nelle isole minori o in comuni bloccati da GLS: non selezionabili qui, falle dalla scheda 🔵 SDA';
 		}
 		if ( 'gls' === $modo ) {
 			$note[] = 'pallino rosso = località disagiata, arancione = ZTL (supplemento GLS)';
 		}
 		$note[] = 'GLS / SDA = costo stimato di ciascun corriere (tariffe, supplementi e peso tassabile della scheda ⚙️ Corrieri): 👉 il più conveniente';
 		echo $note ? '<p class="ssfa-sotto">' . esc_html( ucfirst( implode( ' · ', $note ) ) ) . '.</p>' : ''; // phpcs:ignore
+	}
+
+	/** Cella "Spedire entro" (scadenza Amazon, ora UTC): rossa se scaduta o in scadenza oggi, arancione domani. */
+	public static function cella_entro( $iso ) {
+		if ( '' === (string) $iso ) {
+			return '<span style="color:#8c8f94">—</span>';
+		}
+		$ts   = strtotime( $iso );
+		$g    = wp_date( 'Y-m-d', $ts );
+		$oggi = current_time( 'Y-m-d' );
+		if ( $ts < time() ) {
+			return '<span class="ssfa-pill rosso" title="Scaduta il ' . esc_attr( wp_date( 'd/m H:i', $ts ) ) . ': per Amazon è già in ritardo">⛔ in ritardo (' . esc_html( wp_date( 'd/m', $ts ) ) . ')</span>';
+		}
+		if ( $g === $oggi ) {
+			return '<span class="ssfa-pill rosso" title="Entro le ' . esc_attr( wp_date( 'H:i', $ts ) ) . ' di oggi">🔴 OGGI</span>';
+		}
+		if ( $g === wp_date( 'Y-m-d', strtotime( $oggi . ' +1 day' ) ) ) {
+			return '<span class="ssfa-pill giallo">domani</span>';
+		}
+		return esc_html( wp_date( 'd/m', $ts ) );
+	}
+
+	/**
+	 * Ordini Amazon da spedire con scadenza entro oggi (o già scaduta): array di array( rif, entro, loc, sku, dove ).
+	 * "dove" = a che punto è nel plugin (in Crea, etichetta creata non trasmessa, LDV SDA senza ritiro…).
+	 */
+	public static function ritardi( $fresco = true ) {
+		$amz = self::amazon_da_spedire( $fresco );
+		if ( is_wp_error( $amz ) ) {
+			return $amz;
+		}
+		$fine = ( new DateTime( 'tomorrow', wp_timezone() ) )->getTimestamp();
+		$gls  = array();
+		if ( class_exists( 'SSFA_Gls' ) ) {
+			foreach ( SSFA_Gls::elenco() as $t => $x ) {
+				$gls[ (string) $x['rif'] ] = $t . ( 'aperta' === $x['stato'] ? ' creata ma NON trasmessa' : ' trasmessa (Amazon non ancora aggiornato)' );
+				foreach ( (array) ( $x['extra'] ?? array() ) as $e ) {
+					$gls[ (string) $e['rif'] ] = $t . ' (unita)';
+				}
+			}
+		}
+		$sda = array();
+		foreach ( (array) get_option( self::PRONTE, array() ) as $x ) {
+			$sda[ (string) ( $x['rif'] ?? '' ) ] = 'LDV SDA ' . ( $x['ldv'] ?? '' ) . ( '' === (string) ( $x['ritiro'] ?? '' ) ? ' senza ritiro prenotato' : ' con ritiro prenotato' );
+		}
+		$out = array();
+		foreach ( $amz as $r => $o ) {
+			$ts = strtotime( (string) $o['entro'] );
+			if ( ! $ts || $ts >= $fine ) {
+				continue;
+			}
+			$isola = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::sconsigliata( array( 'cap' => $o['cap'], 'localita' => $o['loc'] ) ) : '';
+			$out[] = array(
+				'rif'   => (string) $r,
+				'entro' => wp_date( 'd/m H:i', $ts ),
+				'scad'  => $ts < time(),
+				'loc'   => trim( $o['loc'] . ' (' . $o['prov'] . ')' ),
+				'sku'   => $o['sku'],
+				'dove'  => isset( $gls[ $r ] ) ? 'GLS ' . $gls[ $r ] : ( isset( $sda[ $r ] ) ? $sda[ $r ] : 'nessuna etichetta: è ancora in Crea' . ( '' !== $isola ? ' (' . $isola . ' → SDA)' : '' ) ),
+			);
+		}
+		return $out;
+	}
+
+	/** Ogni sera alle 19:15: email se ci sono ordini Amazon non spediti entro la scadenza (Amazon penalizza i ritardi). */
+	public static function giro_ritardi() {
+		$r = self::ritardi();
+		if ( is_wp_error( $r ) || ! $r ) {
+			update_option( 'ssfa_ritardi_ultimo', array( 'data' => current_time( 'mysql' ), 'n' => is_wp_error( $r ) ? -1 : 0 ), false );
+			return;
+		}
+		$righe = array();
+		foreach ( $r as $x ) {
+			$righe[] = '• ' . $x['rif'] . ' – ' . $x['loc'] . ' – ' . $x['sku'] . "\n   scadenza " . $x['entro'] . ( $x['scad'] ? ' (GIÀ SCADUTA)' : '' ) . ' · ' . $x['dove'];
+		}
+		$msg = count( $r ) . " ordini Amazon NON risultano spediti e la scadenza di spedizione è oggi o è già passata.\nAmazon conta ogni ordine spedito tardi (tasso di spedizioni in ritardo): spediscili e trasmetti/conferma subito.\n\n" . implode( "\n\n", $righe ) . "\n\n" . admin_url( 'admin.php?page=ssfa-etichette&vista=gls' );
+		update_option( 'ssfa_ritardi_ultimo', array( 'data' => current_time( 'mysql' ), 'n' => count( $r ) ), false );
+		$to = (string) ( ssfa_settings()['alert_email'] ?? '' );
+		if ( '' !== trim( $to ) ) {
+			wp_mail( array_map( 'trim', explode( ',', ssfa_email_lista( $to ) ) ), '⚠️ [' . get_bloginfo( 'name' ) . '] ' . count( $r ) . ' ordini Amazon non spediti entro la scadenza', $msg );
+		}
 	}
 
 	/** Chiave per riconoscere lo stesso cliente: parole del nome in ordine alfabetico + località. */
