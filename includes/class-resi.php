@@ -113,7 +113,7 @@ class SSFA_Resi {
 						'sezioneColli'   => array( 'colli' => array_fill( 0, $colli, $collo ) ),
 					),
 				),
-				'formatoStampa' => 'A4',
+				// Nessun formatoStampa: vale quello dell'account (10x15 per stampante termica).
 			)
 		);
 		if ( is_wp_error( $risp ) ) {
