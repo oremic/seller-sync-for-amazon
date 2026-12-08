@@ -214,8 +214,15 @@ class SSFA_Etichette {
 	}
 
 	/** Codice servizio SDA delle LDV create con l'API Basic. */
+	/** Nome del servizio SDA da mostrare (S09 → EXTRALARGE). */
+	public static function servizio_nome() {
+		return array( 'S09' => 'EXTRALARGE', 'S15' => 'CONTRASSEGNO', 'S06' => 'ANDATA&RITORNO' )[ self::servizio() ] ?? self::servizio();
+	}
+
+	/** Codice servizio SDA per l'API Basic: è il codice del portale (S09 = EXTRALARGE), non il nome. */
 	public static function servizio() {
-		return (string) get_option( 'ssfa_sda_servizio', 'EXTRALARGE' );
+		$v = strtoupper( trim( (string) get_option( 'ssfa_sda_servizio', 'S09' ) ) );
+		return array( 'EXTRALARGE' => 'S09', 'CONTRASSEGNO' => 'S15', 'ANDATA&RITORNO' => 'S06' )[ $v ] ?? $v;
 	}
 
 	/* ---------- API area di preparazione ---------- */
@@ -1097,7 +1104,7 @@ class SSFA_Etichette {
 				}
 				$pronte[ $id ] = array(
 					'ldv'      => $r['ldv'],
-					'corriere' => 'SDA ' . $serv,
+					'corriere' => 'SDA ' . self::servizio_nome(),
 					'rif'      => $rif,
 					'nome'     => $dest['nome'],
 					'loc'      => trim( $dest['loc'] . ' ' . ( '' !== $dest['prov'] ? '(' . $dest['prov'] . ')' : '' ) ),
@@ -1725,7 +1732,7 @@ class SSFA_Etichette {
 			$nomi = array( 1 => 'Genera LDV', 2 => 'Stampa', 3 => 'Ritiro' );
 		}
 		// Testata: logo, i tre passi, pulsante grande del passo.
-		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' . ( self::basic() ? ' · API, servizio ' . self::servizio() : '' ) : 'GLS Italia', $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
+		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' . ( self::basic() ? ' · API, servizio ' . self::servizio_nome() : '' ) : 'GLS Italia', $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
 		foreach ( $nomi as $i => $nm ) {
 			printf( '<a href="%s" class="%s"><div class="c">%d</div><span>%s</span></a>', esc_url( self::url( array( 'vista' => $vista, 'passo' => $i ) ) ), $passo === $i ? 'on' : '', (int) $n[ $i ], esc_html( $nm ) );
 		}
