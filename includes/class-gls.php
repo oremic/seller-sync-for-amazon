@@ -1067,6 +1067,24 @@ class SSFA_Gls {
 		if ( 'svincolo' === $op ) {
 			self::svincolo();
 		}
+		if ( 'flex' === $op ) {
+			// Link FlexDelivery dall'email GLS (incollata intera o solo il link): vale solo per la sua spedizione.
+			$trk = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $_POST['trk'] ?? '' ) ) );
+			$txt = html_entity_decode( wp_unslash( (string) ( $_POST['testo'] ?? '' ) ) ); // phpcs:ignore
+			if ( ! preg_match( '#https://www\.gls-italy\.com/flexdelivery\?[^\s"<>]+#i', $txt, $m ) ) {
+				wp_send_json_error( 'Nel testo non c\'è il link FlexDelivery di GLS (https://www.gls-italy.com/flexdelivery?…).' );
+			}
+			$url = $m[0];
+			parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $q );
+			if ( strtoupper( ( $q['loc'] ?? '' ) . ( $q['num'] ?? '' ) ) !== $trk || empty( $q['tkn'] ) ) {
+				wp_send_json_error( 'Il link è di un\'altra spedizione (' . sanitize_text_field( ( $q['loc'] ?? '' ) . ' ' . ( $q['num'] ?? '' ) ) . ').' );
+			}
+			$url        = 'https://www.gls-italy.com/flexdelivery?' . http_build_query( array( 'loc' => $q['loc'], 'num' => $q['num'], 'tkn' => $q['tkn'], 'post' => 'ok' ) );
+			$fl         = (array) get_option( 'ssfa_gls_flex', array() );
+			$fl[ $trk ] = array( 'url' => $url, 'data' => current_time( 'Y-m-d' ) );
+			update_option( 'ssfa_gls_flex', array_slice( $fl, -100, null, true ), false );
+			wp_send_json_success( $url );
+		}
 		$tutte = (array) get_option( self::OPZ, array() );
 		$trks  = array_values( array_filter( array_map( fn( $t ) => strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $t ) ), (array) ( $_POST['trk'] ?? array() ) ) ) );
 		if ( 'genera' === $op ) {
@@ -1320,7 +1338,7 @@ class SSFA_Gls {
 		}
 		$e = self::errore( $r );
 		if ( '' !== $e ) {
-			wp_send_json_error( 'Svincolo non inviato: ' . $e );
+			wp_send_json_error( 'GLS non ha accettato la richiesta: ' . $e );
 		}
 		$es = self::testo( $r, 'Svincolo' );
 		if ( false !== stripos( $es, 'svincolat' ) ) {
@@ -1339,7 +1357,7 @@ class SSFA_Gls {
 			'data' => current_time( 'Y-m-d H:i' ),
 		);
 		update_option( 'ssfa_gls_svincoli', array_slice( $fatti, -200, null, true ), false );
-		wp_send_json_success( 'Svincolo inviato a GLS per ' . $trk . '.' );
+		wp_send_json_success( 'Disposizione inviata a GLS per ' . $trk . '.' );
 	}
 
 	public static function svincolato( $trk ) {
@@ -2070,12 +2088,18 @@ jQuery(function ($) {
 
 	/** Pulsante "Svincola" per un pacco GLS in giacenza (pagina Spedizioni). */
 	public static function bottone_svincolo( $p ) {
-		if ( ! self::attivo() || 'giacenza' !== ( $p['stato'] ?? '' ) || false === stripos( (string) ( $p['corriere'] ?? '' ), 'gls' ) ) {
+		if ( ! self::attivo() || false === stripos( (string) ( $p['corriere'] ?? '' ), 'gls' ) ) {
+			return '';
+		}
+		// Oltre alle giacenze: pacchi FlexDelivery fermi in sede dopo il primo passaggio ("prenotare la consegna")
+		// o con indirizzo errato. GLS non ha un servizio a parte: si usa la stessa disposizione (svincolo).
+		$flex = 'problema' === ( $p['stato'] ?? '' ) && preg_match( '/assente|prenotare la consegna|programmare la riconsegna|indirizzo errato|indirizzo insufficiente/i', (string) ( $p['evento'] ?? '' ) );
+		if ( 'giacenza' !== ( $p['stato'] ?? '' ) && ! $flex ) {
 			return '';
 		}
 		$fatto = self::svincolato( $p['tracking'] );
 		if ( $fatto ) {
-			return '<div style="margin-top:6px"><span class="ssfa-pill verde">' . ( empty( $fatto['altrove'] ) ? 'svincolo inviato ' : 'già svincolata, vista il ' ) . esc_html( gmdate( 'd/m H:i', strtotime( $fatto['data'] ) ) ) . '</span></div>';
+			return '<div style="margin-top:6px"><span class="ssfa-pill verde">' . ( empty( $fatto['altrove'] ) ? ( $flex ? 'consegna prenotata ' : 'svincolo inviato ' ) : 'già svincolata, vista il ' ) . esc_html( gmdate( 'd/m H:i', strtotime( $fatto['data'] ) ) ) . '</span></div>';
 		}
 		static $js = false;
 		$out = '';
@@ -2085,16 +2109,32 @@ jQuery(function ($) {
 				. '$(document).on("click",".ssfa-svinvia",function(){var $f=$(this).closest(".ssfa-svf"),t=$f.data("trk"),tipo=$f.find("select").val(),d=$f.find("input[type=date]").val();'
 				. 'if(tipo==="1"&&!d){alert("Scegli la data di riconsegna.");return;}'
 				. 'var txt={"1":"riconsegna allo stesso indirizzo"+(d?" il "+d:""),"7":"il cliente ritira in sede GLS","3":"reso al mittente"}[tipo];'
-				. 'if(!confirm("Inviare a GLS lo svincolo della giacenza "+t+": "+txt+"?"))return;var $b=$(this).prop("disabled",true),$es=$f.find(".ssfa-svesito").text("Invio…");'
+				. 'if(!confirm("Inviare a GLS la disposizione per la spedizione "+t+": "+txt+"?"))return;var $b=$(this).prop("disabled",true),$es=$f.find(".ssfa-svesito").text("Invio…");'
 				. '$.post(ajaxurl,{action:"ssfa_gls_ws",_ajax_nonce:$f.data("n"),op:"svincolo",trk:t,tipo:tipo,data:d,tel:$f.find(".ssfa-svtel").val(),note:$f.find(".ssfa-svnote").val()},function(r){$es.text((r&&r.success?"✅ ":"❌ ")+(r&&r.data?r.data:"errore"));if(!(r&&r.success)){$b.prop("disabled",false);}}).fail(function(){$es.text("❌ errore di rete");$b.prop("disabled",false);});});});</script>';
 		}
 		$tel = preg_replace( '/\D/', '', (string) ( $p['tel_cli'] ?? '' ) );
+		if ( $flex ) {
+			// FlexDelivery: la pagina GLS con tutte le opzioni si apre solo col link personale dell'email.
+			$fl   = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
+			$out .= '<div style="margin-top:6px">' . ( $fl
+				? '<a class="button button-small button-primary" href="' . esc_url( $fl ) . '" target="_blank" rel="noopener" title="Pagina GLS per scegliere data, punto di ritiro o altre opzioni">📅 FlexDelivery</a>'
+				: '<button type="button" class="button button-small ssfa-flex-incolla" data-trk="' . esc_attr( strtoupper( $p['tracking'] ) ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_etichette' ) ) . '" title="Incolla l\'email GLS «abbiamo provato a consegnare»: si apre la pagina per scegliere la consegna">📅 FlexDelivery</button>' ) . '</div>';
+			static $jsf = false;
+			if ( ! $jsf ) {
+				$jsf  = true;
+				$out .= '<script>jQuery(function($){if(window.ssfaFlex){return;}window.ssfaFlex=1;$(document).on("click",".ssfa-flex-incolla",function(){var $b=$(this),t=prompt("Incolla l\'email GLS «abbiamo provato a consegnare» (o solo il link flexdelivery) della spedizione "+$b.data("trk")+":","");if(!t)return;var w=window.open("","_blank");'
+					. '$.post(ajaxurl,{action:"ssfa_gls_ws",_ajax_nonce:$b.data("n"),op:"flex",trk:$b.data("trk"),testo:t},function(r){if(r&&r.success){if(w){w.location=r.data;}$b.replaceWith($("<a class=\"button button-small button-primary\" target=\"_blank\" rel=\"noopener\">📅 FlexDelivery</a>").attr("href",r.data));}else{if(w){w.close();}alert(r&&r.data?r.data:"Errore");}}).fail(function(){if(w){w.close();}alert("Errore di rete");});});});</script>';
+			}
+		}
 		return $out . sprintf(
-			'<div style="margin-top:6px"><button type="button" class="button button-small ssfa-svincola">🔓 Svincola giacenza</button><div class="ssfa-svf" data-trk="%1$s" data-n="%2$s" style="display:none;margin-top:6px;min-width:220px"><select style="width:100%%"><option value="1">Riconsegna stesso indirizzo</option><option value="7">Il cliente ritira in sede GLS</option><option value="3">Reso al mittente</option></select><label style="display:block;margin-top:4px">Data riconsegna <input type="date" min="%3$s"></label><input type="text" class="ssfa-svtel" value="%4$s" placeholder="telefono per il preavviso" style="width:100%%;margin-top:4px"><input type="text" class="ssfa-svnote" maxlength="65" placeholder="note per GLS (facoltative)" style="width:100%%;margin-top:4px"><button type="button" class="button button-primary button-small ssfa-svinvia" style="margin-top:4px">Invia svincolo</button> <span class="ssfa-svesito"></span></div></div>',
+			'<div style="margin-top:6px"><button type="button" class="button button-small ssfa-svincola">%5$s</button><div class="ssfa-svf" data-trk="%1$s" data-n="%2$s" style="display:none;margin-top:6px;min-width:220px"><select style="width:100%%"><option value="1">Riconsegna stesso indirizzo</option><option value="7">Il cliente ritira in sede GLS</option><option value="3">Reso al mittente</option></select><label style="display:block;margin-top:4px">Data riconsegna <input type="date" min="%3$s"></label><input type="text" class="ssfa-svtel" value="%4$s" placeholder="telefono per il preavviso" style="width:100%%;margin-top:4px"><input type="text" class="ssfa-svnote" maxlength="65" placeholder="%6$s" style="width:100%%;margin-top:4px"><button type="button" class="button button-primary button-small ssfa-svinvia" style="margin-top:4px">%7$s</button> <span class="ssfa-svesito"></span></div></div>',
 			esc_attr( strtoupper( $p['tracking'] ) ),
 			esc_attr( wp_create_nonce( 'ssfa_etichette' ) ),
 			esc_attr( gmdate( 'Y-m-d', current_time( 'timestamp' ) + DAY_IN_SECONDS ) ),
-			esc_attr( $tel )
+			esc_attr( $tel ),
+			$flex ? '📅 Prenota consegna' : '🔓 Svincola giacenza',
+			esc_attr( $flex ? 'note per GLS (es. citofono, orari, civico corretto)' : 'note per GLS (facoltative)' ),
+			$flex ? 'Prenota con GLS' : 'Invia svincolo'
 		);
 	}
 }
