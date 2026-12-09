@@ -71,6 +71,7 @@ class SSFA_Etichette {
 			}
 			$d        = (array) ( $s['destinatario'] ?? array() );
 			$pagine[] = array(
+				'id'    => $id,
 				'rif'   => (string) ( $s['riferimento'] ?? $g['rif'] ?? $p['rif'] ?? $id ),
 				'data'  => (string) ( $s['inserita'] ?? $g['ora'] ?? $p['data'] ?? '' ),
 				'nome'  => (string) ( $d['ragioneSociale'] ?? $g['nome'] ?? $p['nome'] ?? '' ),
@@ -85,13 +86,26 @@ class SSFA_Etichette {
 		if ( ! $pagine ) {
 			wp_die( 'Dati degli ordini non trovati.' );
 		}
-		if ( ! empty( $_GET['amz'] ) ) {
-			// Distinta di imballaggio ufficiale di Seller Central (si apre già pronta per la stampa).
-			$rif = array_values( array_unique( array_filter( array_column( $pagine, 'rif' ), fn( $r ) => preg_match( '/^\d{3}-\d{7}-\d{7}$/', $r ) ) ) );
-			if ( ! $rif ) {
-				wp_die( 'Nessun ordine Amazon tra quelli selezionati: usa "Stampa conferme d’ordine".' );
+		// Ordini Amazon: sempre la distinta di imballaggio ufficiale di Seller Central (50 ordini per pagina).
+		// Ordini del sito: il PDF A4 del plugin. Se sono scelti tutti e due i tipi, una pagina con i due pulsanti.
+		$is_amz = fn( $pg ) => (bool) preg_match( '/^\d{3}-\d{7}-\d{7}$/', $pg['rif'] );
+		$rif    = array_values( array_unique( array_column( array_filter( $pagine, $is_amz ), 'rif' ) ) );
+		$altre  = array_values( array_filter( $pagine, fn( $pg ) => ! $is_amz( $pg ) ) );
+		$sc     = array_map( fn( $r ) => 'https://sellercentral.amazon.it/orders/packing-slip?orderId=' . implode( ',', $r ), array_chunk( $rif, 50 ) );
+		if ( 1 === count( $sc ) && ! $altre ) {
+			wp_redirect( $sc[0] ); // phpcs:ignore
+			exit;
+		}
+		if ( $rif ) {
+			header( 'Content-Type: text/html; charset=utf-8' );
+			echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><title>Conferme d\'ordine</title><style>body{font:15px Arial,sans-serif;margin:24px}a.b{display:inline-block;margin:6px 0;padding:12px 18px;color:#fff;border-radius:6px;text-decoration:none;font-weight:600}a.b:visited{opacity:.7}</style></head><body><h2>🧾 Conferme d’ordine</h2><p>Apri e stampa ogni gruppo (diventa più chiaro dopo il clic).</p>';
+			foreach ( $sc as $n => $u ) {
+				printf( '<div><a class="b" style="background:#ff9900" href="%s" target="_blank">📦 Amazon: distinta di Seller Central%s (%d ordini)</a></div>', esc_url( $u ), count( $sc ) > 1 ? ' ' . ( $n + 1 ) . '/' . count( $sc ) : '', count( array_slice( $rif, $n * 50, 50 ) ) );
 			}
-			wp_redirect( 'https://sellercentral.amazon.it/orders/packing-slip?orderId=' . implode( ',', array_slice( $rif, 0, 50 ) ) ); // phpcs:ignore
+			if ( $altre ) {
+				printf( '<div><a class="b" style="background:#0073aa" href="%s" target="_blank">🧾 Ordini del sito: PDF (%d ordini)</a></div>', esc_url( admin_url( 'admin-post.php?action=ssfa_conferme&ids=' . implode( ',', array_column( $altre, 'id' ) ) . '&_wpnonce=' . wp_create_nonce( 'ssfa_etichette' ) ) ), count( $altre ) );
+			}
+			echo '</body></html>';
 			exit;
 		}
 		header( 'Content-Type: application/pdf' );
@@ -2358,7 +2372,7 @@ class SSFA_Etichette {
 		}
 		$lista = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf(
-			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>'
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate">🧾 Stampa conferme d’ordine</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>'
 		);
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
 		foreach ( $lista as $id => $p ) {
