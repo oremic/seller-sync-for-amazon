@@ -545,6 +545,13 @@ class SSFA_Spedizioni {
 				}
 			}
 		}
+		// Segnato a mano come consegnato (il corriere non ha aggiornato lo stato): resta consegnato.
+		$man = ( (array) get_option( self::MANUALE, array() ) )[ (string) $p['tracking'] ] ?? null;
+		if ( $man && 'consegnato' !== $p['stato'] ) {
+			$p['stato']      = 'consegnato';
+			$p['consegnato'] = $man['data'];
+			$p['evento']     = 'Segnato a mano come consegnato' . ( '' !== (string) ( $man['nota'] ?? '' ) ? ': ' . $man['nota'] : '' );
+		}
 		self::archivia( $p, $gls );
 		if ( 'amazon' === $p['canale'] && class_exists( 'SSFA_Vendite' ) ) {
 			$w = SSFA_Vendite::mappa_ordini( array( $p['ordine'] ) );
@@ -1504,6 +1511,7 @@ jQuery(function ($) {
 	/* ---------- Registro contatti col cliente (per non ricontattarlo inutilmente) ---------- */
 
 	const CONTATTI = 'ssfa_contatti';
+	const MANUALE  = 'ssfa_sped_consegnati_man'; // tracking => data e nota: consegnati segnati a mano
 
 	public static function contatto( $ordine ) {
 		return ( (array) get_option( self::CONTATTI, array() ) )[ (string) $ordine ] ?? null;
@@ -1514,7 +1522,7 @@ jQuery(function ($) {
 		$c   = self::contatto( $p['ordine'] );
 		$ord = esc_attr( $p['ordine'] );
 		if ( ! $c ) {
-			return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px;color:#8c8f94">non ancora contattato · <a href="#" class="ssfa-cont-risp">✅ ha risposto</a></div>';
+			return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px;color:#8c8f94">non ancora contattato · <a href="#" class="ssfa-cont-risp">✅ ha risposto</a>' . self::link_consegnato( $p ) . '</div>';
 		}
 		$giorni = (int) floor( ( current_time( 'timestamp' ) - strtotime( $c['data'] ) ) / DAY_IN_SECONDS );
 		$quando = wp_date( 'd/m H:i', strtotime( $c['data'] ) );
@@ -1526,7 +1534,18 @@ jQuery(function ($) {
 		if ( $giorni >= 3 && 'consegnato' !== ( $p['stato'] ?? '' ) ) {
 			$t .= ' <span class="ssfa-pill rosso" title="Sono passati ' . $giorni . ' giorni e il pacco non è ancora consegnato">⏰ ricontatta</span>';
 		}
-		return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px">' . $t . ' <a href="#" class="ssfa-cont-annulla" title="Cancella" style="color:#8c8f94">✕</a></div>';
+		return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px">' . $t . ' <a href="#" class="ssfa-cont-annulla" title="Cancella" style="color:#8c8f94">✕</a>' . self::link_consegnato( $p ) . '</div>';
+	}
+
+	/** «Già consegnato» per i pacchi che il corriere non aggiorna (es. ritirato al GLS Point), o l'annullamento. */
+	private static function link_consegnato( $p ) {
+		if ( empty( $p['tracking'] ) ) {
+			return '';
+		}
+		if ( isset( ( (array) get_option( self::MANUALE, array() ) )[ (string) $p['tracking'] ] ) ) {
+			return '<br><span class="ssfa-pill verde">📦 consegnato (segnato a mano)</span> <a href="#" class="ssfa-cont-noncons" title="Torna allo stato del corriere" style="color:#8c8f94">annulla</a>';
+		}
+		return 'consegnato' === ( $p['stato'] ?? '' ) ? '' : '<br><a href="#" class="ssfa-cont-cons" title="Il cliente ha già il pacco ma il corriere non ha aggiornato lo stato: lo archivia tra i consegnati">📦 già consegnato</a>';
 	}
 
 	public static function ajax_contatto() {
@@ -1539,6 +1558,38 @@ jQuery(function ($) {
 		$all = (array) get_option( self::CONTATTI, array() );
 		if ( '' === $o ) {
 			wp_send_json_error( 'Ordine mancante.' );
+		}
+		if ( 'consegnato' === $op || 'nonconsegnato' === $op ) {
+			// Pacco segnato a mano come consegnato (o tolto): vale anche per i prossimi controlli del corriere.
+			$d   = self::dati();
+			$man = (array) get_option( self::MANUALE, array() );
+			$k   = '';
+			foreach ( $d['pacchi'] as $kk => $pp ) {
+				if ( (string) $pp['ordine'] === $o && ! empty( $pp['tracking'] ) ) {
+					$k = $kk;
+				}
+			}
+			if ( '' === $k ) {
+				wp_send_json_error( 'Spedizione non trovata.' );
+			}
+			$t = (string) $d['pacchi'][ $k ]['tracking'];
+			if ( 'consegnato' === $op ) {
+				$nota      = mb_substr( sanitize_text_field( wp_unslash( $_POST['nota'] ?? '' ) ), 0, 120 );
+				$man[ $t ] = array( 'data' => current_time( 'Y-m-d' ), 'nota' => $nota );
+				$d['pacchi'][ $k ]['stato']      = 'consegnato';
+				$d['pacchi'][ $k ]['consegnato'] = current_time( 'Y-m-d' );
+				$d['pacchi'][ $k ]['evento']     = 'Segnato a mano come consegnato' . ( '' !== $nota ? ': ' . $nota : '' );
+			} else {
+				unset( $man[ $t ] );
+				$d['pacchi'][ $k ]['stato'] = 'in viaggio'; // al prossimo controllo torna lo stato del corriere
+				unset( $d['pacchi'][ $k ]['consegnato'] );
+				$d['coda'][] = $k;
+			}
+			// Tenuti 60 giorni, come il registro dei contatti.
+			$lim = gmdate( 'Y-m-d', current_time( 'timestamp' ) - 60 * DAY_IN_SECONDS );
+			update_option( self::MANUALE, array_filter( $man, fn( $x ) => $x['data'] >= $lim ), false );
+			self::salva( $d );
+			wp_send_json_success();
 		}
 		if ( 'annulla' === $op ) {
 			unset( $all[ $o ] );
@@ -1571,6 +1622,8 @@ jQuery(function ($) {
 			. 'var nn=' . wp_json_encode( wp_create_nonce( 'ssfa_ajax' ) ) . ';function reg($el,op,nota){var $c=$el.closest(".ssfa-avvisa").find(".ssfa-contatto");if(!$c.length)return;$.post(ajaxurl,{action:"ssfa_contatto",_ajax_nonce:nn,o:$c.data("o"),op:op,nota:nota||""},function(r){if(r&&r.success&&op!=="contattato"){location.reload();}});}'
 			. '$(document).on("click",".ssfa-avvisa .ssfa-wa,.ssfa-avvisa .ssfa-azioni .ssfa-cp,.ssfa-avvisa .ssfa-condividi",function(){reg($(this),"contattato");});'
 			. '$(document).on("click",".ssfa-cont-risp",function(e){e.preventDefault();var n=prompt("Il cliente ha risposto. Nota (facoltativa, es. ritira lunedì):","");if(n===null)return;reg($(this),"risposto",n);});'
+			. '$(document).on("click",".ssfa-cont-cons",function(e){e.preventDefault();var n=prompt("Segnare il pacco come già consegnato e archiviarlo? Nota (facoltativa, es. ritirato al point):","");if(n===null)return;reg($(this),"consegnato",n);});'
+			. '$(document).on("click",".ssfa-cont-noncons",function(e){e.preventDefault();if(confirm("Togliere «consegnato» e tornare allo stato del corriere?"))reg($(this),"nonconsegnato");});'
 			. '$(document).on("click",".ssfa-cont-annulla",function(e){e.preventDefault();if(confirm("Cancellare lo stato del contatto?"))reg($(this),"annulla");});'
 			. 'var ultimo=0;$(document).on("click",".ssfa-wa",function(e){e.preventDefault();e.stopImmediatePropagation();if(Date.now()-ultimo<1500){return;}ultimo=Date.now();if($(this).hasClass("ssfa-wa-amz")&&!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();return;}'
 			. 'window.open(tel?$(this).attr("href"):$(this).data("web"),"ssfa-whatsapp");});'
