@@ -1268,7 +1268,7 @@ class SSFA_Spedizioni {
 		$h   .= $riga( 'Indirizzo', esc_html( $tel['ind'] ?? ( $pr['Indirizzo'] ?? '' ) ) );
 		$h   .= $riga( 'CAP e località', esc_html( isset( $tel['loc'] ) ? trim( $tel['cap'] . ' ' . $tel['loc'] . ( $tel['prov'] ? ' (' . $tel['prov'] . ')' : '' ) ) : ( $pr['CAP e città'] ?? ( $p['citta'] ?? '' ) ) ) );
 		$h   .= $riga( 'Email', esc_html( $tel['email'] ?? '' ) );
-		$h   .= $riga( 'Telefono', esc_html( $tel['tel'] ?? ( $p['tel_cli'] ?? '' ) ) );
+		$h   .= $riga( 'Telefono', esc_html( ( $tel['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' ) ) );
 		$h   .= $riga( 'Sede corriere', esc_html( $pr['Sede GLS'] ?? ( $p['tel'] ?? '' ) ) );
 		$h   .= ( ! empty( $p['point'] ) ? $riga( 'GLS Point', '📍 ' . esc_html( $p['point'] ) ) : '' );
 		$h   .= '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' . ( $p['tracking'] ? '<a class="button" href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">Tracking pubblico</a>' : '' ) . ( class_exists( 'SSFA_Gls' ) ? SSFA_Gls::bottone_svincolo( $p ) : '' ) . '</div>';
@@ -1486,7 +1486,7 @@ jQuery(function ($) {
 				esc_html( $n['vis'] )
 			);
 		} else {
-			$out .= '<div class="ssfa-tel" style="color:#8c8f94">nessun telefono</div>';
+			$out .= '<div class="ssfa-tel" style="color:#8c8f94">nessun telefono' . ( empty( $p['tracking'] ) ? '' : ' · <a href="#" class="ssfa-cont-tel" title="Aggiungi a mano il telefono del cliente">➕ aggiungi</a>' ) . '</div>';
 		}
 		$out .= '<div class="ssfa-azioni">';
 		if ( $n['wa'] ) {
@@ -1559,6 +1559,26 @@ jQuery(function ($) {
 		if ( '' === $o ) {
 			wp_send_json_error( 'Ordine mancante.' );
 		}
+		if ( 'tel' === $op ) {
+			// Telefono del cliente aggiunto a mano dove manca: resta sul pacco anche ai prossimi controlli.
+			$num = preg_replace( '/[^\d+]/', '', sanitize_text_field( wp_unslash( $_POST['nota'] ?? '' ) ) );
+			if ( strlen( preg_replace( '/\D/', '', $num ) ) < 6 ) {
+				wp_send_json_error( 'Numero non valido.' );
+			}
+			$d = self::dati();
+			$k = '';
+			foreach ( $d['pacchi'] as $kk => $pp ) {
+				if ( (string) $pp['ordine'] === $o && ! empty( $pp['tracking'] ) ) {
+					$k = $kk;
+				}
+			}
+			if ( '' === $k ) {
+				wp_send_json_error( 'Spedizione non trovata.' );
+			}
+			$d['pacchi'][ $k ]['tel_cli'] = $num;
+			self::salva( $d );
+			wp_send_json_success();
+		}
 		if ( 'consegnato' === $op || 'nonconsegnato' === $op ) {
 			// Pacco segnato a mano come consegnato (o tolto): vale anche per i prossimi controlli del corriere.
 			$d   = self::dati();
@@ -1623,6 +1643,7 @@ jQuery(function ($) {
 			. '$(document).on("click",".ssfa-avvisa .ssfa-wa,.ssfa-avvisa .ssfa-azioni .ssfa-cp,.ssfa-avvisa .ssfa-condividi",function(){reg($(this),"contattato");});'
 			. '$(document).on("click",".ssfa-cont-risp",function(e){e.preventDefault();var n=prompt("Il cliente ha risposto. Nota (facoltativa, es. ritira lunedì):","");if(n===null)return;reg($(this),"risposto",n);});'
 			. '$(document).on("click",".ssfa-cont-cons",function(e){e.preventDefault();var n=prompt("Segnare il pacco come già consegnato e archiviarlo? Nota (facoltativa, es. ritirato al point):","");if(n===null)return;reg($(this),"consegnato",n);});'
+			. '$(document).on("click",".ssfa-cont-tel",function(e){e.preventDefault();var n=prompt("Telefono del cliente (es. 329 1234567):","");if(!n)return;var $c=$(this).closest(".ssfa-avvisa").find(".ssfa-contatto");$.post(ajaxurl,{action:"ssfa_contatto",_ajax_nonce:nn,o:$c.data("o"),op:"tel",nota:n},function(r){if(r&&r.success){location.reload();}else{alert(r&&r.data?r.data:"Errore");}});});'
 			. '$(document).on("click",".ssfa-cont-noncons",function(e){e.preventDefault();if(confirm("Togliere «consegnato» e tornare allo stato del corriere?"))reg($(this),"nonconsegnato");});'
 			. '$(document).on("click",".ssfa-cont-annulla",function(e){e.preventDefault();if(confirm("Cancellare lo stato del contatto?"))reg($(this),"annulla");});'
 			. 'var ultimo=0;$(document).on("click",".ssfa-wa",function(e){e.preventDefault();e.stopImmediatePropagation();if(Date.now()-ultimo<1500){return;}ultimo=Date.now();if($(this).hasClass("ssfa-wa-amz")&&!confirm("Rispondi su WhatsApp solo a un cliente che ti ha contattato lui (helpdesk): Amazon vieta di scrivere per primi ai clienti fuori dalla messaggistica di Seller Central. Aprire WhatsApp?")){e.preventDefault();return;}'
@@ -1684,7 +1705,7 @@ jQuery(function ($) {
 				$dest = '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $g['Indirizzo'] ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) );
 			}
 		}
-		$tel = $a['tel'] ?? ( $p['tel_cli'] ?? '' );
+		$tel = ( $a['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' );
 		if ( '' !== (string) $tel ) {
 			$dest .= '<br>Tel. ' . $e( self::numero( $tel )['vis'] );
 		}
@@ -2013,7 +2034,7 @@ jQuery(function ($) {
 		$ult = (array) ( $g['ev'][0] ?? array() );
 		$mot = trim( (string) ( $ult[3] ?? '' ) ); // es. "Manca civico", "Non risp al tel"
 		$ev  = strtolower( ( $p['evento'] ?? '' ) . ' ' . $mot . ' ' . implode( ' ', array_map( fn( $x ) => (string) ( $x[2] ?? '' ) . ' ' . (string) ( $x[3] ?? '' ), array_slice( (array) ( $g['ev'] ?? array() ), 0, 4 ) ) ) );
-		$tel = self::numero( $a['tel'] ?? ( $p['tel_cli'] ?? '' ) )['vis'];
+		$tel = self::numero( ( $a['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' ) )['vis'];
 		$out = array();
 		// Indirizzo dell'ordine contro quello letto da GLS: se il civico dell'ordine non c'è sull'etichetta, è la correzione.
 		if ( $a && ! empty( $pr['Indirizzo'] ) ) {
