@@ -384,6 +384,10 @@ class SSFA_Etichette {
 		if ( ! class_exists( 'SSFA_API' ) ) {
 			return array( array(), array() );
 		}
+		if ( get_transient( 'ssfa_amz_pausa' ) ) {
+			// Quota Amazon esaurita da poco: niente nuovi tentativi (si usa l'ultima copia).
+			return new WP_Error( 'ssfa_amz', 'Amazon: troppe richieste, nuova lettura tra qualche minuto.' );
+		}
 		$dasp  = array();
 		$stato = array();
 		$token = null;
@@ -402,6 +406,9 @@ class SSFA_Etichette {
 			}
 			$r = SSFA_API::request( 'GET', '/orders/2026-01-01/orders', $q );
 			if ( is_wp_error( $r ) || 200 !== $r['code'] ) {
+				if ( ! is_wp_error( $r ) && 429 === $r['code'] ) {
+					set_transient( 'ssfa_amz_pausa', 1, 10 * MINUTE_IN_SECONDS );
+				}
 				return new WP_Error( 'ssfa_amz', 'Amazon non ha risposto: ' . SSFA_API::error_text( $r ) );
 			}
 			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
