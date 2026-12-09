@@ -881,7 +881,7 @@ class SSFA_Etichette {
 
 	/** Pagina "Affidate": SDA con ritiro prenotato e GLS con giornata chiusa, fuori dalla pagina di lavoro. */
 	private static function affidate() {
-		echo '<p class="ssfa-sotto" style="font-size:14px">Spedizioni consegnate al corriere: SDA con il ritiro prenotato, GLS con la giornata chiusa. Lo stato della consegna si segue nella pagina Spedizioni.</p>';
+		echo '<p class="ssfa-sotto" style="font-size:14px">Spedizioni consegnate al corriere: SDA consegnate al corriere, GLS con la giornata chiusa. Lo stato della consegna si segue nella pagina Spedizioni.</p>';
 		$p = array_filter( self::pronte(), fn( $x ) => '' !== $x['ritiro'] );
 		printf( '<h2 style="margin-top:24px">🔵 SDA <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $p ) );
 		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
@@ -1020,6 +1020,27 @@ class SSFA_Etichette {
 		}
 		if ( 'ritiro' === $op ) {
 			self::ritiro( $ids );
+		}
+		if ( 'affida' === $op ) {
+			// Ritiro fisso SDA: nessuna prenotazione, le spedizioni passano in Affidate con la data di oggi.
+			$pr  = (array) get_option( self::PRONTE, array() );
+			$g   = current_time( 'Y-m-d' );
+			$n   = 0;
+			$amz = array();
+			foreach ( $ids as $i => $id ) {
+				if ( ! isset( $pr[ $id ] ) || '' !== $pr[ $id ]['ritiro'] ) {
+					continue;
+				}
+				$pr[ $id ]['ritiro'] = $g;
+				++$n;
+				if ( class_exists( 'SSFA_Gls' ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $pr[ $id ]['rif'] ) ) {
+					$i && usleep( 500000 );
+					$pr[ $id ]['amz'] = SSFA_Gls::conferma_sda( $pr[ $id ]['rif'], $pr[ $id ]['ldv'] );
+					$amz[]            = $pr[ $id ]['rif'] . ': ' . $pr[ $id ]['amz'];
+				}
+				update_option( self::PRONTE, $pr, false );
+			}
+			wp_send_json_success( $n . ' spedizioni SDA consegnate al corriere oggi.' . ( $amz ? ' Amazon: ' . implode( ' · ', $amz ) . '.' : '' ) );
 		}
 		if ( 'annulla' === $op ) {
 			// Annulla la LDV su spedireonline (finché non è ritirata) e rimette la spedizione in "Genera LDV".
@@ -1847,7 +1868,7 @@ class SSFA_Etichette {
 		}
 		echo '</div>';
 		if ( $sda_ok ) {
-			$big = array( 1 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>', 2 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button>', 3 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-ritiro" disabled>🚚 Prenota ritiro</button>' );
+			$big = array( 1 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>', 2 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button>', 3 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-affida" disabled>📦 Consegnate al corriere</button>' );
 		} else {
 			$big = array( 1 => '<button type="button" class="button ssfa-grande gls" id="ssfa-et-gls" disabled>🟡 Crea spedizioni</button>', 2 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="pdf">🖨️ Stampa etichette</button></span>', 3 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="chiudi">📤 Trasmetti a GLS</button></span>' );
 		}
@@ -2271,7 +2292,7 @@ class SSFA_Etichette {
 				esc_html( $p['corriere'] ),
 				(int) $p['colli'],
 				esc_html( gmdate( 'd/m', strtotime( $p['data'] ) ) ) . ( empty( $p['stampata'] ) ? '' : '<br><small>stampata ' . esc_html( gmdate( 'd/m H:i', strtotime( $p['stampata'] ) ) ) . '</small>' ), // phpcs:ignore
-				'' === $p['ritiro'] ? '<span class="ssfa-pill giallo">da prenotare</span>' : '<span class="ssfa-pill verde">' . esc_html( preg_match( '/^\d{4}-/', $p['ritiro'] ) ? gmdate( 'd/m', strtotime( $p['ritiro'] ) ) : $p['ritiro'] ) . '</span>' // phpcs:ignore
+				'' === $p['ritiro'] ? '<span class="ssfa-pill giallo">da consegnare</span>' : '<span class="ssfa-pill verde">' . esc_html( preg_match( '/^\d{4}-/', $p['ritiro'] ) ? gmdate( 'd/m', strtotime( $p['ritiro'] ) ) : $p['ritiro'] ) . '</span>' // phpcs:ignore
 			);
 		};
 		if ( 2 === $passo ) {
@@ -2300,17 +2321,16 @@ class SSFA_Etichette {
 		}
 		$lista = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf(
-			'<div class="ssfa-barra"><label>Ritiro il <input type="date" id="ssfa-et-data" min="%s"></label><input type="text" id="ssfa-et-note" maxlength="200" placeholder="Note per l\'autista (facoltative)" style="width:220px"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>',
-			esc_attr( current_time( 'Y-m-d' ) )
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>'
 		);
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
 		foreach ( $lista as $id => $p ) {
 			$riga( $id, $p, true );
 		}
 		if ( ! $lista ) {
-			echo '<tr><td colspan="7">Nessuna etichetta SDA in attesa di ritiro.</td></tr>';
+			echo '<tr><td colspan="7">Nessuna etichetta SDA da consegnare al corriere.</td></tr>';
 		}
-		echo '</tbody></table><p class="ssfa-sotto">Con il ritiro prenotato le spedizioni passano in 📦 Affidate e si seguono in 📍 Tracking. Il ritiro copre tutti i colli pronti a quell\'indirizzo.</p>';
+		echo '</tbody></table><p class="ssfa-sotto">Il corriere SDA passa ogni giorno (ritiro fisso, niente da prenotare). Quando gli consegni i pacchi premi 📦 Consegnate al corriere: passano in 📦 Affidate con la distinta da far firmare, gli ordini Amazon vengono confermati con la LDV e si seguono in 📍 Tracking.</p>';
 	}
 
 	private static function script() {
@@ -2331,6 +2351,7 @@ jQuery(function ($) {
 		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
 		$('#ssfa-et-ristampa').prop('disabled', !m).text('🖨️ Ristampa (' + m + ')');
 		$('#ssfa-et-ritiro').prop('disabled', !m).text('🚚 Prenota ritiro (' + m + ')');
+		$('#ssfa-et-affida').prop('disabled', !m).text('📦 Consegnate al corriere (' + m + ')');
 		$('.ssfa-et-segna').each(function () { var k = scelti($(this).data('tab')).length; $(this).prop('disabled', !k).text(({ stampate: '✔️ Segna come stampate', dastampare: '↺ Rimetti da stampare', rimetti: '↩️ Rimetti in Genera LDV', annulla: '❌ Annulla LDV' }[$(this).data('op')] + ' (' + k + ')')); });
 	}
 	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input, #ssfa-et-stampate input', function () {
@@ -2368,6 +2389,13 @@ jQuery(function ($) {
 		window.open(conf + ($(this).data('amz') ? '&amz=1' : '') + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
 	});
 	$('.ssfa-et-segna').on('click', function () { var k = scelti($(this).data('tab')).length; if ($(this).data('op') === 'annulla' && !confirm('Annullare ' + k + ' LDV SDA su spedireonline? Le spedizioni tornano in "Genera LDV". Quei pacchi NON vanno consegnati al corriere (se viaggiano lo stesso vengono fatturati).')) { return; } if ($(this).data('op') === 'rimetti' && !confirm('Rimettere in "Genera LDV" le spedizioni scelte? Fallo solo dopo aver annullato la LDV nel portale spedireonline, altrimenti ne crei una doppia.')) { return; } chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
+	$('#ssfa-et-affida').on('click', function () {
+		var ids = scelti('#ssfa-et-stampate');
+		if (!confirm('Segnare ' + ids.length + ' spedizioni SDA come consegnate al corriere oggi? Gli ordini Amazon vengono confermati con la LDV.')) { return; }
+		var w = window.open('', 'ssfa-distinta');
+		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Preparo la distinta…</p>'); }
+		chiama({ op: 'affida', ids: ids }, $('.ssfa-et-esito2'), $(this), function () { if (w) { w.location = dist + '&giorno=' + oggi; } location.href = aff + '&aperto=sda-' + oggi; }, function () { if (w) { w.close(); } });
+	});
 	$('#ssfa-et-ritiro').on('click', function () {
 		var ids = scelti('#ssfa-et-stampate'), d = $('#ssfa-et-data').val();
 		if (!confirm('Prenotare il ritiro SDA di ' + ids.length + ' spedizioni ' + (d ? 'per il ' + d : 'alla prima data utile') + '?')) { return; }
