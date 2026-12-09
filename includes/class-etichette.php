@@ -2061,9 +2061,11 @@ class SSFA_Etichette {
 			$no    = 'gls' === $modo && '' !== $isola;
 			$solo  = ! empty( $s['solo_amz'] );
 			printf(
-				'<tr%s data-nogls="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td style="white-space:nowrap"><small>%s</small><br>%s</td><td>%s</td></tr>',
+				'<tr%s data-nogls="%s" data-altro="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td style="white-space:nowrap"><small>%s</small><br>%s</td><td>%s</td></tr>',
 				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ) ),
 				'' !== $isola ? '1' : '',
+				// Conviene l'altro corriere: "seleziona tutti" la salta (si può sempre spuntare a mano).
+				count( $prezzi ) > 1 && isset( $prezzi[ $modo ] ) && $prezzi[ $modo ] > min( $prezzi ) + 0.009 ? '1' : '',
 				$id,
 				$no || $solo ? ' disabled' : '',
 				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ) . ( empty( $s['annullata'] ) ? '' : ' <span class="ssfa-pill giallo" title="Etichetta GLS annullata: rimessa qui con l\'indirizzo dell\'etichetta (solo GLS)">annullata</span>' ),
@@ -2406,7 +2408,7 @@ jQuery(function ($) {
 		$('.ssfa-et-segna').each(function () { var k = scelti($(this).data('tab')).length; $(this).prop('disabled', !k).text(({ stampate: '✔️ Segna come stampate', dastampare: '↺ Rimetti da stampare', rimetti: '↩️ Rimetti in Genera LDV', annulla: '❌ Annulla LDV' }[$(this).data('op')] + ' (' + k + ')')); });
 	}
 	$(document).on('change', '#ssfa-et-att input, #ssfa-et-pronte input, #ssfa-et-stampate input', function () {
-		if ($(this).hasClass('ssfa-et-tutti')) { $(this).closest('table').find('tbody input:not(:disabled)').prop('checked', this.checked); }
+		if ($(this).hasClass('ssfa-et-tutti')) { var $tb = $(this).closest('table').find('tbody'); $tb.find('input').prop('checked', false); if (this.checked) { $tb.find('tr:not([data-altro="1"]) input:not(:disabled)').prop('checked', true); } }
 		aggiorna();
 	});
 	aggiorna();
