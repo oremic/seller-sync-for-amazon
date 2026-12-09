@@ -1134,6 +1134,7 @@ class SSFA_Etichette {
 			}
 			$serv  = self::servizio();
 			$peso_d = (float) ( get_user_meta( get_current_user_id(), 'ssfa_gls_peso', true ) ?: 2 );
+			$area   = array(); // riferimento già presente su spedireonline: LDV dalla riga dell'area di preparazione
 			foreach ( array_values( $ids ) as $n => $id ) {
 				$s = $info[ $id ] ?? null;
 				if ( ! $s ) {
@@ -1162,6 +1163,11 @@ class SSFA_Etichette {
 				$n && usleep( 300000 );
 				$r = SSFA_Resi::crea_ldv( $dest, $colli, $peso, $rif, (string) ( $s['prodotto'] ?? $s['contenuto'] ?? '' ), $serv, ! empty( $ps['dim'] ) ? $ps['dim'] : array( 40, 30, 10 ) );
 				if ( is_wp_error( $r ) ) {
+					if ( 0 === strpos( $r->get_error_message(), 'ERR001' ) && ! empty( $s['servizio'] ) ) {
+						// La spedizione del negozio esiste già con il servizio: si genera quella, senza doppioni.
+						$area[] = $id;
+						continue;
+					}
 					$err[] = $rif . ': ' . $r->get_error_message();
 					continue;
 				}
@@ -1191,7 +1197,7 @@ class SSFA_Etichette {
 				}
 				++$ok;
 			}
-			$ids = array();
+			$ids = $area;
 		}
 		foreach ( array_chunk( array_values( $ids ), 100 ) as $pezzo ) {
 			$b = self::api( 'POST', '/spedizioni/genera-ldv', array( 'ids' => $pezzo, 'includiPdf' => false ), 180 );
