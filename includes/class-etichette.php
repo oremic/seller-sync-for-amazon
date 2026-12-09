@@ -20,6 +20,7 @@ class SSFA_Etichette {
 		add_action( 'wp_ajax_ssfa_etichette', array( __CLASS__, 'ajax' ) );
 		add_action( 'wp_ajax_ssfa_et_ordine', array( __CLASS__, 'ajax_ordine' ) );
 		add_action( 'admin_post_ssfa_etichette_file', array( __CLASS__, 'file' ) );
+		add_action( 'admin_post_ssfa_sda_ristampa', array( __CLASS__, 'ristampa_sda' ) );
 		add_action( 'admin_post_ssfa_conferme', array( __CLASS__, 'conferme' ) );
 		add_action( 'admin_post_ssfa_corrieri', array( __CLASS__, 'salva_corrieri' ) );
 		add_action( 'admin_post_ssfa_distinta', array( __CLASS__, 'distinta' ) );
@@ -1360,6 +1361,35 @@ class SSFA_Etichette {
 		$pr[ $id ]['idsped'] = $sid;
 		update_option( self::PRONTE, $pr, false );
 		return SSFA_Resi::cartella() . '/' . $nome;
+	}
+
+	/** Ristampa l'etichetta di qualunque LDV SDA del conto spedireonline (pagina Tracking). */
+	public static function ristampa_sda() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) || ! self::attivo() ) {
+			wp_die( 'Non autorizzato o token API spedireonline mancante.' );
+		}
+		$ldv = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $_GET['ldv'] ?? '' ) ) ); // phpcs:ignore
+		$pr  = (array) get_option( self::PRONTE, array() );
+		foreach ( $pr as $id => $x ) {
+			if ( strtoupper( (string) $x['ldv'] ) === $ldv ) {
+				$file = self::pdf_basic( $id, $pr );
+				if ( '' !== $file ) {
+					header( 'Content-Type: application/pdf' );
+					header( 'Content-Disposition: inline; filename="sda-' . $ldv . '.pdf"' );
+					readfile( $file ); // phpcs:ignore
+					exit;
+				}
+			}
+		}
+		$sid = '' !== $ldv ? SSFA_Spedireonline::id_spedizione( $ldv ) : 0;
+		$f   = $sid ? self::api( 'GET', '/spedizioni/' . $sid . '/etichetta', null, 60, true ) : null;
+		if ( ! $f || is_wp_error( $f ) || false === stripos( (string) $f['tipo'], 'pdf' ) ) {
+			wp_die( 'Etichetta non disponibile su spedireonline per la LDV ' . esc_html( $ldv ) . ' (forse annullata o di un altro conto).' );
+		}
+		header( 'Content-Type: application/pdf' );
+		header( 'Content-Disposition: inline; filename="sda-' . $ldv . '.pdf"' );
+		echo $f['raw']; // phpcs:ignore
+		exit;
 	}
 
 	/** Link per ristampare l'etichetta di una spedizione generata da qui. */

@@ -21,6 +21,7 @@ class SSFA_Gls {
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_gls_ws', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_ssfa_gls_file', array( __CLASS__, 'file' ) );
+		add_action( 'admin_post_ssfa_gls_ristampa', array( __CLASS__, 'ristampa' ) );
 		add_action( 'admin_post_ssfa_gls_bordero', array( __CLASS__, 'carica_bordero' ) );
 		add_action( 'ssfa_cron_gls_sera', array( __CLASS__, 'giro_sera' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica_sera' ) );
@@ -1576,6 +1577,66 @@ class SSFA_Gls {
 		header( 'Content-Type: application/pdf' );
 		header( 'Content-Disposition: inline; filename="' . $t . '-' . ( $k + 1 ) . '.pdf"' );
 		readfile( $p ); // phpcs:ignore
+		exit;
+	}
+
+	/**
+	 * Ristampa l'etichetta di qualunque spedizione GLS del codice cliente (anche fatta da Sell&Send):
+	 * PDF salvati se creata da qui, altrimenti chiesti a GLS collo per collo (GetPdfBySped).
+	 */
+	public static function ristampa() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) || ! self::attivo() ) {
+			wp_die( 'Non autorizzato o web service GLS non configurato.' );
+		}
+		$t     = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $_GET['trk'] ?? '' ) ) ); // phpcs:ignore
+		$x     = ( (array) get_option( self::OPZ, array() ) )[ $t ] ?? array();
+		$files = array();
+		foreach ( (array) ( $x['pdf'] ?? array() ) as $f ) {
+			$p = self::cartella() . '/' . basename( $f );
+			if ( file_exists( $p ) ) {
+				$files[] = $p;
+			}
+		}
+		$tmp = array();
+		if ( ! $files && '' !== $t ) {
+			$c = self::cred();
+			for ( $k = 1; $k <= max( 1, min( 20, (int) ( $x['colli'] ?? 20 ) ) ); $k++ ) {
+				$r = self::soap(
+					'GetPdfBySped',
+					array(
+						'SedeGls'          => $c['sede'],
+						'CodiceCliente'    => $c['cliente'],
+						'Password'         => $c['pass'],
+						'CodiceContratto'  => $c['contratto'],
+						'NumeroSpedizione' => self::numero( $t ),
+						'Bda'              => '0',
+						'NumeroCollo'      => (string) $k,
+						'TipoPorto'        => 'F',
+					),
+					60
+				);
+				$b = is_wp_error( $r ) ? '' : base64_decode( trim( $r->textContent ), true ); // phpcs:ignore
+				if ( ! $b || 0 !== strpos( $b, '%PDF' ) ) {
+					break; // collo che non esiste: le etichette sono finite
+				}
+				$p = self::cartella() . '/ristampa-' . wp_generate_password( 12, false ) . '.pdf';
+				file_put_contents( $p, $b ); // phpcs:ignore
+				$files[] = $p;
+				$tmp[]   = $p;
+			}
+		}
+		if ( ! $files ) {
+			wp_die( 'GLS non ha restituito l\'etichetta della spedizione ' . esc_html( $t ) . ' (forse è di un altro codice cliente o troppo vecchia).' );
+		}
+		$mm  = preg_match( '/^(\d{2,3})x(\d{2,3})$/', (string) get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ), $m ) ? array( (int) $m[1], (int) $m[2] ) : array( 100, 150 );
+		$pdf = self::unisci( $files, $mm[0], $mm[1] );
+		array_map( 'wp_delete_file', $tmp );
+		if ( is_wp_error( $pdf ) ) {
+			wp_die( esc_html( $pdf->get_error_message() ) );
+		}
+		header( 'Content-Type: application/pdf' );
+		header( 'Content-Disposition: inline; filename="gls-' . $t . '.pdf"' );
+		echo $pdf; // phpcs:ignore
 		exit;
 	}
 
