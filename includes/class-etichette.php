@@ -1458,7 +1458,34 @@ class SSFA_Etichette {
 				readfile( $file ); // phpcs:ignore
 				exit;
 			}
-			// Più etichette: una pagina con un PDF per spedizione (SDA le dà una per volta).
+			// Più etichette: un solo PDF da spedireonline con gli id delle spedizioni (anche quelle create con
+			// l'API Basic). Id salvati, altrimenti presi dal tracking in un colpo solo.
+			$manca = array();
+			foreach ( $bas as $id ) {
+				if ( empty( $pr[ $id ]['idsped'] ) ) {
+					$manca[] = $pr[ $id ]['ldv'];
+				}
+			}
+			if ( $manca ) {
+				$m = SSFA_Spedireonline::id_spedizioni( $manca );
+				foreach ( $bas as $id ) {
+					if ( empty( $pr[ $id ]['idsped'] ) && ! empty( $m[ strtoupper( (string) $pr[ $id ]['ldv'] ) ] ) ) {
+						$pr[ $id ]['idsped'] = $m[ strtoupper( (string) $pr[ $id ]['ldv'] ) ];
+					}
+				}
+				update_option( self::PRONTE, $pr, false );
+			}
+			$sids = array_filter( array_map( fn( $id ) => (int) ( $pr[ $id ]['idsped'] ?? 0 ), $bas ) );
+			if ( count( $sids ) === count( $bas ) ) {
+				$f = self::api( 'POST', '/etichette', array( 'ids' => array_values( array_merge( $sids, $ids ) ) ), 120, true );
+				if ( ! is_wp_error( $f ) && false !== stripos( (string) $f['tipo'], 'pdf' ) ) {
+					header( 'Content-Type: application/pdf' );
+					header( 'Content-Disposition: inline; filename="etichette-sda-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
+					echo $f['raw']; // phpcs:ignore
+					exit;
+				}
+			}
+			// Riserva (spedireonline non dà il PDF unico): una pagina con un PDF per spedizione.
 			$non = wp_create_nonce( 'ssfa_etichette' );
 			$u   = fn( $l ) => admin_url( 'admin-post.php?action=ssfa_etichette_file&formato=pdf&ids=' . implode( ',', (array) $l ) . '&_wpnonce=' . $non );
 			header( 'Content-Type: text/html; charset=utf-8' );

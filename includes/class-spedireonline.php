@@ -61,6 +61,20 @@ class SSFA_Spedireonline {
 		return is_wp_error( $b ) ? 0 : (int) ( $b['spedizione'][0]['idSpedizione'] ?? 0 );
 	}
 
+	/** Id spedizione di più LDV (50 per chiamata al tracking): ldv => id. */
+	public static function id_spedizioni( $ldv ) {
+		$m = array();
+		foreach ( array_chunk( array_values( array_unique( array_map( 'strval', (array) $ldv ) ) ), 50 ) as $pezzo ) {
+			$b = self::api_chiama( $pezzo );
+			foreach ( is_wp_error( $b ) ? array() : (array) ( $b['spedizione'] ?? array() ) as $s ) {
+				if ( ! empty( $s['idSpedizione'] ) ) {
+					$m[ strtoupper( (string) ( $s['shipNumber'] ?? $s['idLdv'] ?? '' ) ) ] = (int) $s['idSpedizione'];
+				}
+			}
+		}
+		return $m;
+	}
+
 	/** Verifica il token con una richiesta senza spedizioni reali. */
 	public static function api_prova() {
 		$b = self::api_chiama( array( '0' ) );
