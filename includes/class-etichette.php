@@ -29,6 +29,50 @@ class SSFA_Etichette {
 		add_action( 'ssfa_cron_ritardi', array( __CLASS__, 'giro_ritardi' ) );
 		add_action( 'ssfa_cron_blocchi', array( 'SSFA_Gls', 'aggiorna_bloccati' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
+		add_action( 'wp_ajax_ssfa_et_rinfresca', array( __CLASS__, 'ajax_rinfresca' ) );
+	}
+
+	/**
+	 * Mentre si disegna la pagina Etichette le letture Amazon non fanno aspettare: se sono più vecchie
+	 * di 10 minuti si usa l'ultima copia e la pagina, appena aperta, le fa rileggere in background.
+	 */
+	private static $in_pagina    = false;
+	private static $da_rinfresca = false;
+
+	const CACHE_DASPED = 'ssfa_amz_dasped_c'; // array( 't' => ora locale, 'v' => ordini da spedire )
+	const CACHE_STATO  = 'ssfa_et_amz_stato'; // array( 't' => ora locale, 'v' => stato degli ordini recenti )
+
+	/** Copia salvata: fresca se ha meno di 10 minuti. Se è vecchia e non si deve aspettare, la rilegge la pagina dopo. */
+	private static function copia( $k, $attendi ) {
+		$c = get_option( $k );
+		if ( ! is_array( $c ) || ! isset( $c['t'], $c['v'] ) ) {
+			return null;
+		}
+		if ( strtotime( current_time( 'mysql' ) ) - (int) $c['t'] < 10 * MINUTE_IN_SECONDS ) {
+			return $c['v'];
+		}
+		if ( $attendi ) {
+			return null;
+		}
+		self::$da_rinfresca = true;
+		return $c['v'];
+	}
+
+	/** Rilettura in background delle due liste Amazon, chiesta dalla pagina appena aperta (una alla volta). */
+	public static function ajax_rinfresca() {
+		check_ajax_referer( 'ssfa_etichette' );
+		if ( ! current_user_can( 'manage_woocommerce' ) || get_transient( 'ssfa_et_rinfresca' ) ) {
+			wp_send_json_success();
+		}
+		set_transient( 'ssfa_et_rinfresca', 1, 2 * MINUTE_IN_SECONDS );
+		self::leggi_amazon();
+		delete_transient( 'ssfa_et_rinfresca' );
+		wp_send_json_success();
+	}
+
+	/** Ora (locale) dell'ultima lettura della lista "da spedire" di Amazon. */
+	private static function ora_dasped() {
+		return (int) ( ( (array) get_option( self::CACHE_DASPED, array() ) )['t'] ?? 0 );
 	}
 
 	/* ---------- Conferme d'ordine A4 (stampante da ufficio) ---------- */
@@ -322,27 +366,36 @@ class SSFA_Etichette {
 	 * riferimento => dati. Tenuti 10 minuti; $fresco = rilegge subito.
 	 */
 	public static function amazon_da_spedire( $fresco = false ) {
-		$k = 'ssfa_amz_dasped';
 		if ( ! $fresco ) {
-			$c = get_transient( $k );
+			$c = self::copia( self::CACHE_DASPED, ! self::$in_pagina );
 			if ( is_array( $c ) ) {
 				return $c;
 			}
 		}
+		$r = self::leggi_amazon();
+		return is_wp_error( $r ) ? $r : $r[0];
+	}
+
+	/**
+	 * Una sola lettura (per la quota di Amazon) degli ordini spediti da noi negli ultimi 30 giorni:
+	 * array( da spedire, stato di tutti ). Le salva entrambe con la stessa ora.
+	 */
+	private static function leggi_amazon() {
 		if ( ! class_exists( 'SSFA_API' ) ) {
-			return array();
+			return array( array(), array() );
 		}
-		$out   = array();
+		$dasp  = array();
+		$stato = array();
 		$token = null;
 		$giri  = 0;
+		$dal   = gmdate( 'Y-m-d\TH:i:s\Z', time() - 30 * DAY_IN_SECONDS ); // fisso: le pagine successive devono avere gli stessi parametri
 		do {
 			$q = array(
-				'marketplaceIds'      => ssfa_settings()['marketplace_id'],
-				'createdAfter'        => gmdate( 'Y-m-d\TH:i:s\Z', time() - 30 * DAY_IN_SECONDS ),
-				'fulfillmentStatuses' => 'UNSHIPPED,PARTIALLY_SHIPPED',
-				'fulfilledBy'         => 'MERCHANT',
-				'includedData'        => 'RECIPIENT,FULFILLMENT',
-				'maxResultsPerPage'   => 100,
+				'marketplaceIds'    => ssfa_settings()['marketplace_id'],
+				'createdAfter'      => $dal,
+				'fulfilledBy'       => 'MERCHANT',
+				'includedData'      => 'RECIPIENT,PACKAGES,FULFILLMENT',
+				'maxResultsPerPage' => 100,
 			);
 			if ( $token ) {
 				$q['paginationToken'] = $token;
@@ -352,13 +405,27 @@ class SSFA_Etichette {
 				return new WP_Error( 'ssfa_amz', 'Amazon non ha risposto: ' . SSFA_API::error_text( $r ) );
 			}
 			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
-				$a   = (array) ( $o['recipient']['deliveryAddress'] ?? array() );
+				if ( empty( $o['orderId'] ) ) {
+					continue;
+				}
 				$sku = array();
 				foreach ( (array) ( $o['orderItems'] ?? array() ) as $it ) {
 					$sku[] = (int) ( $it['quantityOrdered'] ?? 1 ) . '× ' . ( $it['product']['sellerSku'] ?? '' );
 				}
-				$pv                      = (string) ( $a['stateOrRegion'] ?? '' );
-				$out[ $o['orderId'] ] = array(
+				$st                     = (string) ( $o['fulfillment']['fulfillmentStatus'] ?? '' );
+				$pk                     = ( $o['packages'] ?? array() )[0] ?? array();
+				$stato[ $o['orderId'] ] = array(
+					'st'   => $st,
+					'corr' => (string) ( $pk['carrier'] ?? '' ),
+					'trk'  => (string) ( $pk['trackingNumber'] ?? '' ),
+					'sku'  => implode( ', ', $sku ),
+				);
+				if ( ! in_array( $st, array( 'UNSHIPPED', 'PARTIALLY_SHIPPED' ), true ) ) {
+					continue;
+				}
+				$a                     = (array) ( $o['recipient']['deliveryAddress'] ?? array() );
+				$pv                    = (string) ( $a['stateOrRegion'] ?? '' );
+				$dasp[ $o['orderId'] ] = array(
 					'data'  => get_date_from_gmt( gmdate( 'Y-m-d H:i:s', strtotime( (string) ( $o['createdTime'] ?? 'now' ) ) ), 'Y-m-d\TH:i:s' ),
 					'entro' => (string) ( $o['fulfillment']['shipByWindow']['latestDateTime'] ?? '' ),
 					'sku'   => implode( ', ', $sku ),
@@ -372,9 +439,11 @@ class SSFA_Etichette {
 			if ( $token ) {
 				usleep( 600000 );
 			}
-		} while ( $token && ++$giri < 5 );
-		set_transient( $k, $out, 10 * MINUTE_IN_SECONDS );
-		return $out;
+		} while ( $token && ++$giri < 10 );
+		$t = strtotime( current_time( 'mysql' ) );
+		update_option( self::CACHE_DASPED, array( 't' => $t, 'v' => $dasp ), false );
+		update_option( self::CACHE_STATO, array( 't' => $t, 'v' => $stato ), false );
+		return array( $dasp, $stato );
 	}
 
 	/**
@@ -720,64 +789,26 @@ class SSFA_Etichette {
 
 	/**
 	 * Stato su Amazon degli ordini in attesa (per non spedire due volte quelli già partiti con un altro corriere):
-	 * riferimento => array( st, corr, trk ). Una lettura della lista ordini, tenuta 10 minuti.
+	 * riferimento => array( st, corr, trk ). Una lettura degli ordini spediti da noi negli ultimi 30 giorni, tenuta 10 minuti.
+	 * $fresco = rilegge subito.
 	 */
-	public static function stato_amazon( $att ) {
+	public static function stato_amazon( $att, $fresco = false ) {
 		$rif = array();
-		$da  = time();
 		foreach ( (array) $att as $s ) {
 			if ( preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) ( $s['riferimento'] ?? '' ) ) ) {
 				$rif[ $s['riferimento'] ] = true;
-				$da                       = min( $da, strtotime( (string) ( $s['inserita'] ?? 'now' ) ) ?: time() );
 			}
 		}
-		if ( ! $rif || ! class_exists( 'SSFA_API' ) ) {
+		if ( ! $rif ) {
 			return array();
 		}
-		$k   = 'ssfa_et_amz2_' . md5( implode( ',', array_keys( $rif ) ) );
-		$out = get_transient( $k );
-		if ( is_array( $out ) ) {
-			return $out;
+		$tutti = $fresco ? null : self::copia( self::CACHE_STATO, ! self::$in_pagina );
+		if ( ! is_array( $tutti ) ) {
+			$r = self::leggi_amazon();
+			// Amazon non risponde: l'ultima copia, se c'è (senza dati Amazon la pagina funziona come prima).
+			$tutti = is_wp_error( $r ) ? (array) ( ( (array) get_option( self::CACHE_STATO, array() ) )['v'] ?? array() ) : $r[1];
 		}
-		$out   = array();
-		$token = null;
-		$giri  = 0;
-		do {
-			$q = array(
-				'marketplaceIds'    => ssfa_settings()['marketplace_id'],
-				'createdAfter'      => gmdate( 'Y-m-d\TH:i:s\Z', $da - 20 * DAY_IN_SECONDS ),
-				'includedData'      => 'PACKAGES,FULFILLMENT',
-				'maxResultsPerPage' => 100,
-			);
-			if ( $token ) {
-				$q['paginationToken'] = $token;
-			}
-			$r = SSFA_API::request( 'GET', '/orders/2026-01-01/orders', $q );
-			if ( is_wp_error( $r ) || 200 !== $r['code'] ) {
-				return array(); // senza dati Amazon la pagina funziona come prima
-			}
-			foreach ( (array) ( $r['body']['orders'] ?? array() ) as $o ) {
-				if ( isset( $rif[ $o['orderId'] ?? '' ] ) ) {
-					$pk                    = ( $o['packages'] ?? array() )[0] ?? array();
-					$sku                   = array();
-					foreach ( (array) ( $o['orderItems'] ?? array() ) as $it ) {
-						$sku[] = (int) ( $it['quantityOrdered'] ?? 1 ) . '× ' . ( $it['product']['sellerSku'] ?? '' );
-					}
-					$out[ $o['orderId'] ] = array(
-						'st'   => (string) ( $o['fulfillment']['fulfillmentStatus'] ?? '' ),
-						'corr' => (string) ( $pk['carrier'] ?? '' ),
-						'trk'  => (string) ( $pk['trackingNumber'] ?? '' ),
-						'sku'  => implode( ', ', $sku ),
-					);
-				}
-			}
-			$token = $r['body']['pagination']['nextToken'] ?? null;
-			if ( $token ) {
-				usleep( 600000 );
-			}
-		} while ( $token && ++$giri < 10 );
-		set_transient( $k, $out, 10 * MINUTE_IN_SECONDS );
-		return $out;
+		return array_intersect_key( $tutti, $rif );
 	}
 
 	/** Già spedito (o annullato) su Amazon: motivo da mostrare, altrimenti ''. */
@@ -795,7 +826,9 @@ class SSFA_Etichette {
 			$da = self::amazon_da_spedire();
 		}
 		$rif = (string) ( $s['riferimento'] ?? '' );
-		if ( is_array( $da ) && empty( $s['solo_amz'] ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) && ! isset( $da[ $rif ] ) ) {
+		// La lista conta solo per gli ordini già arrivati quando è stata letta (può essere una copia di qualche minuto fa).
+		$ins = strtotime( (string) ( $s['inserita'] ?? '' ) );
+		if ( is_array( $da ) && empty( $s['solo_amz'] ) && preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif ) && ! isset( $da[ $rif ] ) && ( ! $ins || $ins < self::ora_dasped() ) ) {
 			$a = $amz[ $rif ] ?? null;
 			return $a && 'CANCELLED' === $a['st'] ? 'ordine annullato su Amazon' : 'non più da spedire su Amazon' . ( $a && $a['trk'] ? ' (' . trim( $a['corr'] . ' ' . $a['trk'] ) . ')' : '' );
 		}
@@ -1837,6 +1870,7 @@ class SSFA_Etichette {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
+		self::$in_pagina = true;
 		$gls_on = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo();
 		$vista  = sanitize_key( $_GET['vista'] ?? '' ); // phpcs:ignore
 		if ( ! in_array( $vista, array( 'gls', 'sda', 'tracking', 'affidate', 'corrieri' ), true ) ) {
@@ -1958,6 +1992,9 @@ class SSFA_Etichette {
 		echo '</div></div>';
 		self::script();
 		self::anteprima_js();
+		if ( self::$da_rinfresca ) {
+			echo '<script>jQuery(function($){$.post(ajaxurl,{action:"ssfa_et_rinfresca",_ajax_nonce:' . wp_json_encode( wp_create_nonce( 'ssfa_etichette' ) ) . '});});</script>';
+		}
 	}
 
 	/** Passo 1 (GLS e SDA): spedizioni in attesa da spedireonline, con pallini GLS, costo stimato e cestino. */

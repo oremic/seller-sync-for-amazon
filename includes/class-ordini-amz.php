@@ -25,6 +25,33 @@ class SSFA_Ordini_Amz {
 		add_action( 'admin_notices', array( __CLASS__, 'oggi_in_ordini' ) );
 		// La scheda "Ordini di oggi" resta sempre visibile (non si nasconde dalle Impostazioni schermata).
 		add_filter( 'get_user_option_metaboxhidden_dashboard', fn( $h ) => is_array( $h ) ? array_values( array_diff( $h, array( 'ssfa_oggi' ) ) ) : $h );
+		// Pagine del plugin più leggere: niente script di altri plugin (editor, media, palette comandi…).
+		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'alleggerisci' ), PHP_INT_MAX );
+		add_action( 'admin_print_scripts', array( __CLASS__, 'alleggerisci' ), 1 );
+		add_action( 'admin_print_footer_scripts', array( __CLASS__, 'alleggerisci' ), 1 );
+	}
+
+	/**
+	 * Sulle pagine del plugin (Ordini, Costi, Riordino, Etichette, Fatture, Amazon Sync) WordPress e gli altri
+	 * plugin caricano oltre 6 MB di script che qui non servono (editor a blocchi, media, palette comandi,
+	 * banner): restano solo jQuery, gli script base dell'amministrazione e quelli del plugin.
+	 */
+	public static function alleggerisci() {
+		$p = sanitize_key( $_GET['page'] ?? '' ); // phpcs:ignore
+		if ( ! in_array( $p, array( self::SLUG, 'ssfa-costi', 'ssfa-riordino', 'ssfa-etichette', 'ssfa-fatture', 'seller-sync-for-amazon' ), true ) ) {
+			return;
+		}
+		$ok = array( 'jquery', 'jquery-core', 'jquery-migrate', 'common', 'admin-bar', 'utils', 'svg-painter', 'wp-auth-check', 'heartbeat', 'hoverIntent', 'hoverintent-js', 'delete-cache-button' );
+		foreach ( wp_scripts()->queue as $h ) {
+			if ( ! in_array( $h, $ok, true ) && 0 !== strpos( $h, 'ssfa' ) ) {
+				wp_dequeue_script( $h );
+			}
+		}
+		foreach ( wp_styles()->queue as $h ) {
+			if ( preg_match( '/^(wp-components|wp-commands|wp-block-|wp-edit-blocks|wp-format-library|wp-reset-editor|media-views|imgareaselect|thickbox|editor-buttons|wp-mediaelement|mediaelement|wc-|woocommerce|jetpack)/', $h ) ) {
+				wp_dequeue_style( $h );
+			}
+		}
 	}
 
 	/** Scheda discreta in Bacheca: ordini di oggi (Amazon e sito). */
@@ -123,7 +150,7 @@ class SSFA_Ordini_Amz {
 
 	public static function menu() {
 		add_menu_page( 'Ordini AMZ', 'Ordini AMZ', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
-		add_submenu_page( self::SLUG, 'Ordini Amazon', 'Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
+		add_submenu_page( self::SLUG, 'Ordini Amazon', '🛒 Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
 		add_submenu_page( self::SLUG, 'Riordino', '📦 Riordino', 'manage_woocommerce', 'ssfa-riordino', array( __CLASS__, 'pagina_riordino' ) );
 		add_submenu_page( self::SLUG, 'Etichette', '🏷️ Etichette', 'manage_woocommerce', 'ssfa-etichette', array( 'SSFA_Etichette', 'pagina' ) );
