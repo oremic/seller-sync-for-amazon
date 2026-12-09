@@ -514,6 +514,10 @@ class SSFA_Etichette {
 			$rif[ (string) ( $s['riferimento'] ?? '' ) ]     = true;
 			$rif[ (string) ( $s['idOrdineNegozio'] ?? '' ) ] = true;
 		}
+		// Già rifatte con SDA (LDV generate da qui, anche dall'area di preparazione).
+		foreach ( (array) get_option( self::PRONTE, array() ) as $x ) {
+			$rif[ (string) ( $x['rif'] ?? '' ) ] = true;
+		}
 		// Già rifatte con GLS (anche unite a un altro ordine).
 		if ( class_exists( 'SSFA_Gls' ) ) {
 			foreach ( SSFA_Gls::elenco() as $x ) {
@@ -2119,7 +2123,7 @@ class SSFA_Etichette {
 		}
 		$sda = array();
 		foreach ( (array) get_option( self::PRONTE, array() ) as $x ) {
-			$sda[ (string) ( $x['rif'] ?? '' ) ] = 'LDV SDA ' . ( $x['ldv'] ?? '' ) . ( '' === (string) ( $x['ritiro'] ?? '' ) ? ' senza ritiro prenotato' : ' con ritiro prenotato' );
+			$sda[ (string) ( $x['rif'] ?? '' ) ] = 'LDV SDA ' . ( $x['ldv'] ?? '' ) . ( '' === (string) ( $x['ritiro'] ?? '' ) ? ' da consegnare al corriere' : ' consegnata al corriere' );
 		}
 		$out = array();
 		foreach ( $amz as $r => $o ) {
