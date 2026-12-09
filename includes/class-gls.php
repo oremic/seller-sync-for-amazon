@@ -2118,11 +2118,11 @@ jQuery(function ($) {
 			$fl   = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
 			$out .= '<div style="margin-top:6px">' . ( $fl
 				? '<a class="button button-small button-primary" href="' . esc_url( $fl ) . '" target="_blank" rel="noopener" title="Pagina GLS per scegliere data, punto di ritiro o altre opzioni">📅 FlexDelivery</a>'
-				: '<button type="button" class="button button-small ssfa-flex-incolla" data-trk="' . esc_attr( strtoupper( $p['tracking'] ) ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_etichette' ) ) . '" title="Incolla l\'email GLS «abbiamo provato a consegnare»: si apre la pagina per scegliere la consegna">📅 FlexDelivery</button>' ) . '</div>';
+				: '<button type="button" class="button button-small ssfa-flex-incolla" data-trk="' . esc_attr( strtoupper( $p['tracking'] ) ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_etichette' ) ) . '" data-sc="' . ( 'amazon' === ( $p['canale'] ?? '' ) ? esc_url( 'https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&ss=' . rawurlencode( (string) $p['ordine'] ) ) : '' ) . '" title="Apre i Messaggi acquirente dell\'ordine: incolla l\'email GLS «abbiamo provato a consegnare» e si apre la pagina GLS per scegliere la consegna">📅 FlexDelivery</button>' ) . '</div>';
 			static $jsf = false;
 			if ( ! $jsf ) {
 				$jsf  = true;
-				$out .= '<script>jQuery(function($){if(window.ssfaFlex){return;}window.ssfaFlex=1;$(document).on("click",".ssfa-flex-incolla",function(){var $b=$(this),t=prompt("Incolla l\'email GLS «abbiamo provato a consegnare» (o solo il link flexdelivery) della spedizione "+$b.data("trk")+":","");if(!t)return;var w=window.open("","_blank");'
+				$out .= '<script>jQuery(function($){if(window.ssfaFlex){return;}window.ssfaFlex=1;$(document).on("click",".ssfa-flex-incolla",function(){var $b=$(this);if($b.data("sc")){window.open($b.data("sc"),"ssfa-sc");}var t=prompt(($b.data("sc")?"Ho aperto i Messaggi acquirente di questo ordine su Seller Central: apri l\'email GLS «abbiamo provato a consegnare», copiala e incollala qui":"Incolla l\'email GLS «abbiamo provato a consegnare» (o solo il link flexdelivery)")+" — spedizione "+$b.data("trk")+":","");if(!t)return;var w=window.open("","_blank");'
 					. '$.post(ajaxurl,{action:"ssfa_gls_ws",_ajax_nonce:$b.data("n"),op:"flex",trk:$b.data("trk"),testo:t},function(r){if(r&&r.success){if(w){w.location=r.data;}$b.replaceWith($("<a class=\"button button-small button-primary\" target=\"_blank\" rel=\"noopener\">📅 FlexDelivery</a>").attr("href",r.data));}else{if(w){w.close();}alert(r&&r.data?r.data:"Errore");}}).fail(function(){if(w){w.close();}alert("Errore di rete");});});});</script>';
 			}
 		}
