@@ -1974,10 +1974,10 @@ jQuery(function ($) {
 	}
 
 	/**
-	 * Tracking GLS nell'ordine del sito (colonna "Monitoraggio della spedizione" di Advanced Shipment
+	 * Tracking GLS o SDA nell'ordine del sito (colonna "Monitoraggio della spedizione" di Advanced Shipment
 	 * Tracking: il cliente lo vede nell'ordine e nelle email). Non lo aggiunge due volte.
 	 */
-	public static function tracking_ordine( $w, $t ) {
+	public static function tracking_ordine( $w, $t, $prov = 'gls-italy' ) {
 		if ( ! function_exists( 'ast_insert_tracking_number' ) ) {
 			return false;
 		}
@@ -1986,7 +1986,7 @@ jQuery(function ($) {
 				return false;
 			}
 		}
-		ast_insert_tracking_number( $w->get_id(), $t, 'gls-italy', time(), 0 );
+		ast_insert_tracking_number( $w->get_id(), $t, $prov, time(), 0 );
 		return true;
 	}
 

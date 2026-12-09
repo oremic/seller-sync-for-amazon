@@ -1044,7 +1044,8 @@ class SSFA_Etichette {
 			$pr  = (array) get_option( self::PRONTE, array() );
 			$g   = current_time( 'Y-m-d' );
 			$n   = 0;
-			$amz = array();
+			$amz  = array();
+			$sito = 0;
 			foreach ( $ids as $i => $id ) {
 				if ( ! isset( $pr[ $id ] ) || '' !== $pr[ $id ]['ritiro'] ) {
 					continue;
@@ -1055,10 +1056,18 @@ class SSFA_Etichette {
 					$i && usleep( 500000 );
 					$pr[ $id ]['amz'] = SSFA_Gls::conferma_sda( $pr[ $id ]['rif'], $pr[ $id ]['ldv'] );
 					$amz[]            = $pr[ $id ]['rif'] . ': ' . $pr[ $id ]['amz'];
+				} elseif ( ! preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $pr[ $id ]['rif'] ) && function_exists( 'wc_get_orders' ) && ( $w = self::trova_ordine( (string) $pr[ $id ]['rif'] ) ) instanceof WC_Order ) { // phpcs:ignore
+					// Ordine del sito: tracking SDA nell'ordine, nota al cliente col link e Completato (come per GLS).
+					class_exists( 'SSFA_Gls' ) && SSFA_Gls::tracking_ordine( $w, $pr[ $id ]['ldv'], 'sda' );
+					if ( $w->has_status( array( 'processing', 'on-hold' ) ) ) {
+						$w->add_order_note( 'Spedito con SDA, tracking ' . $pr[ $id ]['ldv'] . ': ' . SSFA_Spedizioni::link( $pr[ $id ]['ldv'], 'SDA' ), 1 );
+						$w->update_status( 'completed', 'Affidato a SDA (' . $pr[ $id ]['ldv'] . ').' );
+						++$sito;
+					}
 				}
 				update_option( self::PRONTE, $pr, false );
 			}
-			wp_send_json_success( $n . ' spedizioni SDA consegnate al corriere oggi.' . ( $amz ? ' Amazon: ' . implode( ' · ', $amz ) . '.' : '' ) );
+			wp_send_json_success( $n . ' spedizioni SDA consegnate al corriere oggi.' . ( $amz ? ' Amazon: ' . implode( ' · ', $amz ) . '.' : '' ) . ( $sito ? ' ' . $sito . ' ordini del sito segnati Completati con il tracking.' : '' ) );
 		}
 		if ( 'annulla' === $op ) {
 			// Annulla la LDV su spedireonline (finché non è ritirata) e rimette la spedizione in "Genera LDV".
