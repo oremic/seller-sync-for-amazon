@@ -149,11 +149,14 @@ class SSFA_Ordini_Amz {
 	}
 
 	public static function menu() {
-		add_menu_page( 'Ordini AMZ', 'Ordini AMZ', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
+		// Pallino col lavoro da fare in Etichette (da creare + da stampare), anche sulla voce principale.
+		$n    = class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::da_fare() : 0;
+		$pall = $n ? ' <span class="awaiting-mod count-' . $n . '"><span class="pending-count">' . $n . '</span></span>' : '';
+		add_menu_page( 'Ordini AMZ', 'Ordini AMZ' . $pall, 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
 		add_submenu_page( self::SLUG, 'Ordini Amazon', '🛒 Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );
 		add_submenu_page( self::SLUG, 'Riordino', '📦 Riordino', 'manage_woocommerce', 'ssfa-riordino', array( __CLASS__, 'pagina_riordino' ) );
-		add_submenu_page( self::SLUG, 'Etichette', '🏷️ Etichette', 'manage_woocommerce', 'ssfa-etichette', array( 'SSFA_Etichette', 'pagina' ) );
+		add_submenu_page( self::SLUG, 'Etichette', '🏷️ Etichette' . $pall, 'manage_woocommerce', 'ssfa-etichette', array( 'SSFA_Etichette', 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Fatture acquisto', '🧾 Fatture acquisto', 'manage_woocommerce', 'ssfa-fatture', array( 'SSFA_Fatture', 'pagina' ) );
 	}
 

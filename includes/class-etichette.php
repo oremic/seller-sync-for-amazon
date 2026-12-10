@@ -1007,7 +1007,34 @@ class SSFA_Etichette {
 	public static function giro_scarica() {
 		if ( self::attivo() ) {
 			self::scarica();
+			// Numero nel menu: aggiornato anche senza aprire la pagina (con le copie Amazon già salvate).
+			self::$in_pagina = true;
+			$att             = self::in_attesa();
+			if ( ! is_wp_error( $att ) ) {
+				self::salva_da_creare( $att );
+			}
 		}
+	}
+
+	const DAFARE = 'ssfa_et_dafare'; // spedizioni ancora senza etichetta (per il numero nel menu)
+
+	/** Conta le spedizioni ancora da creare (non già spedite, non nel cestino) e lo salva per il menu. */
+	private static function salva_da_creare( $att ) {
+		$amz = self::stato_amazon( $att );
+		$ces = self::cestino();
+		$n   = count( array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) ) );
+		if ( (int) get_option( self::DAFARE, -1 ) !== $n ) {
+			update_option( self::DAFARE, $n, true );
+		}
+	}
+
+	/** Numero per il menu: spedizioni da creare + etichette GLS e SDA da stampare. Solo dati salvati (nessuna chiamata). */
+	public static function da_fare() {
+		$n = max( 0, (int) get_option( self::DAFARE, 0 ) );
+		if ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ) {
+			$n += SSFA_Gls::conteggi()['da'];
+		}
+		return $n + count( array_filter( self::pronte(), fn( $p ) => empty( $p['stampata'] ) && '' === $p['ritiro'] ) );
 	}
 
 	public static function pianifica() {
@@ -1946,6 +1973,7 @@ class SSFA_Etichette {
 			$sc = count( array_filter( $rit, fn( $x ) => $x['scad'] ) );
 			echo '<div class="notice notice-error inline" style="margin:8px 16px"><p><strong>⚠️ ' . count( $rit ) . ' ordini Amazon da spedire OGGI' . ( $sc ? ' (' . $sc . ' già in ritardo)' : '' ) . '</strong>: Amazon conta i ritardi. ' . esc_html( implode( ' · ', array_map( fn( $x ) => $x['rif'] . ' ' . $x['loc'] . ' → ' . $x['dove'], $rit ) ) ) . '</p></div>';
 		}
+		self::salva_da_creare( $att );
 		$ces = self::cestino();
 		$lav = array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) && ( 'sda' !== $vista || ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) ) );
 		$sda_ok = 'sda' === $vista;
