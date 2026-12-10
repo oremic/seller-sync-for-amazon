@@ -2162,6 +2162,9 @@ jQuery(function ($) {
 			if ( 'giacenza' === $stato && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
 				continue; // giacenza già svincolata: niente da chiedere a GLS
 			}
+			if ( in_array( $stato, array( 'giacenza', 'problema' ), true ) && class_exists( 'SSFA_Gls' ) && SSFA_Gls::flex_prenotato( $p['tracking'] ) ) {
+				continue; // il cliente ha già scelto la consegna su FlexDelivery: niente da chiedere a GLS
+			}
 			if ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'non affidato' ), true ) ) {
 				$out[] = array( 'tipo' => $stato ) + $p;
 			}
@@ -2257,7 +2260,8 @@ jQuery(function ($) {
 					$h = self::ore_lavorative( $partito, $ora );
 					if ( $h > 72 ) {
 						$sv              = 'giacenza' === ( $a['stato'] ?? '' ) && class_exists( 'SSFA_Gls' ) ? SSFA_Gls::svincolato( $riga['tracking'] ) : null;
-						$out['aperti'][] = $riga + array( 'ore' => $h, 'stato' => $sv ? 'giacenza svincolata il ' . gmdate( 'd/m', strtotime( $sv['data'] ) ) . ', in riconsegna' : ( $a['stato'] ?? '' ) );
+						$fx              = class_exists( 'SSFA_Gls' ) ? SSFA_Gls::flex_prenotato( $riga['tracking'] ) : '';
+						$out['aperti'][] = $riga + array( 'ore' => $h, 'stato' => $sv ? 'giacenza svincolata il ' . gmdate( 'd/m', strtotime( $sv['data'] ) ) . ', in riconsegna' : ( $fx ? 'riconsegna già prenotata dal cliente (FlexDelivery)' : ( $a['stato'] ?? '' ) ) );
 					}
 				}
 			}
