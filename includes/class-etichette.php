@@ -982,7 +982,7 @@ class SSFA_Etichette {
 		return ( (array) get_option( self::TEL, array() ) )[ $ldv ] ?? null;
 	}
 
-	/** Avvia su spedireonline lo scarico dei nuovi ordini dai negozi collegati (pulsante e ogni 30 minuti). */
+	/** Avvia su spedireonline lo scarico dei nuovi ordini dai negozi collegati (pulsante e ogni 5 minuti). */
 	public static function scarica() {
 		$n = self::api( 'GET', '/negozi' );
 		if ( is_wp_error( $n ) ) {
@@ -1003,11 +1003,24 @@ class SSFA_Etichette {
 		return $t;
 	}
 
-	/** Ogni 30 minuti: nuovi ordini dai negozi in spedireonline (così compaiono in "Crea" senza premere). */
+	/** Ogni 5 minuti: nuovi ordini dai negozi in spedireonline (così compaiono in "Crea" senza premere). */
 	public static function giro_scarica() {
 		if ( self::attivo() ) {
 			self::scarica();
-			// Numero nel menu: aggiornato anche senza aprire la pagina (con le copie Amazon già salvate).
+			// Di notte solo lo scarico (2 chiamate leggere): niente letture Amazon né conteggi.
+			$ora = (int) current_time( 'G' );
+			if ( $ora < 7 || $ora >= 22 ) {
+				return;
+			}
+			// Ordini Amazon riletti solo se la copia ha più di 10 minuti (quota Amazon: al massimo una lettura ogni 10 minuti).
+			if ( null === self::copia( self::CACHE_DASPED, true ) ) {
+				self::leggi_amazon();
+			}
+			// Numero nel menu, aggiornato anche senza aprire la pagina; ma Sell&Send (7 pagine web) non si rilegge da qui:
+			// il conteggio si aggiorna solo finché la sua copia, fatta aprendo la pagina, è valida.
+			if ( class_exists( 'SSFA_Sellsend' ) && SSFA_Sellsend::attivo() && false === get_transient( 'ssfa_ss_ordini' ) ) {
+				return;
+			}
 			self::$in_pagina = true;
 			$att             = self::in_attesa();
 			if ( ! is_wp_error( $att ) ) {
@@ -1046,9 +1059,9 @@ class SSFA_Etichette {
 			wp_schedule_event( $t < time() ? $t + DAY_IN_SECONDS : $t, 'daily', 'ssfa_cron_ritardi' );
 		}
 		$ev = wp_get_scheduled_event( 'ssfa_cron_scarica' );
-		if ( ! $ev || 'ssfa_30min' !== $ev->schedule ) {
+		if ( ! $ev || 'ssfa_5min' !== $ev->schedule ) {
 			wp_clear_scheduled_hook( 'ssfa_cron_scarica' );
-			wp_schedule_event( time() + 120, 'ssfa_30min', 'ssfa_cron_scarica' );
+			wp_schedule_event( time() + 120, 'ssfa_5min', 'ssfa_cron_scarica' );
 		}
 	}
 
@@ -1845,7 +1858,7 @@ class SSFA_Etichette {
 		$det( 'sda-acc', '🔑 Accesso spedireonline (SDA)', ! empty( $s['so_token'] ) ? '✅ token API salvato' . ( ! empty( $s['so_api_user'] ) ? ' · utente API salvato' : '' ) : 'token API mancante', $riga( 'spedireonline.net', SSFA_Admin::campi_corriere( 'sda' ) ) );
 		$det( 'sda-tar', '💶 Tariffe SDA', null === $es( 'sda' ) ? 'da impostare' : '1 collo 2 kg ≈ ' . number_format_i18n( $es( 'sda' ), 2 ) . ' €', $buf( fn() => $tariffe( 'sda', array( '🔵 SDA', '#0b5fa5' ) ) ) );
 		if ( $au ) {
-			$det( 'sda-auto', '⏱️ Automatismi SDA', ! empty( $au['sda_sera'] ) ? '✅ ritiro serale' : 'ritiro serale spento', sprintf( '<p><label><input type="checkbox" name="auto[sda_sera]" value="1"%s> <strong>Ritiro SDA automatico ogni sera</strong></label> alla stessa ora dell\'invio GLS (%s) — prenota il ritiro SDA (prima data utile) delle LDV stampate e non ancora affidate. Gli ordini Amazon con LDV SDA li conferma spedireonline.</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 30 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea).%s Funziona anche a computer spento: lo fa il server.</p>', checked( ! empty( $au['sda_sera'] ), true, false ), esc_html( $au['ora'] ), is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : '' ) );
+			$det( 'sda-auto', '⏱️ Automatismi SDA', ! empty( $au['sda_sera'] ) ? '✅ ritiro serale' : 'ritiro serale spento', sprintf( '<p><label><input type="checkbox" name="auto[sda_sera]" value="1"%s> <strong>Ritiro SDA automatico ogni sera</strong></label> alla stessa ora dell\'invio GLS (%s) — prenota il ritiro SDA (prima data utile) delle LDV stampate e non ancora affidate. Gli ordini Amazon con LDV SDA li conferma spedireonline.</p><p class="ssfa-sotto" style="margin:8px 0 0">Ogni 5 minuti il sito scarica da solo i nuovi ordini dei negozi in spedireonline (passo Crea).%s Funziona anche a computer spento: lo fa il server.</p>', checked( ! empty( $au['sda_sera'] ), true, false ), esc_html( $au['ora'] ), is_array( $sca ) ? ' Ultimo scarico: ' . esc_html( wp_date( 'd/m H:i', strtotime( $sca['data'] ) ) ) . '.' : '' ) );
 		}
 		echo '</div>';
 
