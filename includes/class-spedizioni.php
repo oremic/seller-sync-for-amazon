@@ -1694,22 +1694,64 @@ jQuery(function ($) {
 		) : '' );
 	}
 
-	/** Indirizzo completo del destinatario (dall'ordine, o dai dati GLS) con telefono, in HTML. */
+	/** Indirizzo di spedizione dell'ordine originale (WooCommerce, anche per gli ordini Amazon importati): array o null. */
+	private static function indirizzo_ordine( $p ) {
+		if ( ! function_exists( 'wc_get_orders' ) ) {
+			return null;
+		}
+		$o = null;
+		if ( 'amazon' === ( $p['canale'] ?? '' ) ) {
+			$os = wc_get_orders( array( 'limit' => 1, 'type' => 'shop_order', 'meta_key' => '_ssfa_amazon_id', 'meta_value' => (string) $p['ordine'] ) ); // phpcs:ignore
+			$o  = $os[0] ?? null;
+		} elseif ( ! empty( $p['id'] ) ) {
+			$o = wc_get_order( (int) $p['id'] );
+		}
+		if ( ! $o instanceof WC_Order ) {
+			return null;
+		}
+		// Come l'anteprima ordine: spedizione, o fatturazione se la spedizione è vuota (ordini Amazon importati).
+		$sp = $o->get_address( 'shipping' );
+		$x  = ! empty( $sp['address_1'] ) ? $sp : $o->get_address( 'billing' );
+		$ind = trim( ( $x['address_1'] ?? '' ) . ' ' . ( $x['address_2'] ?? '' ) );
+		if ( '' === $ind ) {
+			return null;
+		}
+		return array(
+			'nome' => trim( ( $x['first_name'] ?? '' ) . ' ' . ( $x['last_name'] ?? '' ) ) ?: (string) ( $x['company'] ?? '' ),
+			'ind'  => $ind,
+			'loc'  => trim( ( $x['postcode'] ?? '' ) . ' ' . ( $x['city'] ?? '' ) . ( ! empty( $x['state'] ) ? ' (' . $x['state'] . ')' : '' ) ),
+			'tel'  => $o->get_shipping_phone() ?: $o->get_billing_phone(),
+		);
+	}
+
+	/**
+	 * Indirizzo completo del destinatario con telefono, in HTML, per la riconsegna: quello dell'ordine
+	 * (salvato quando si crea l'etichetta, o dall'ordine del sito); senza, i dati GLS della spedizione.
+	 * Se nell'indirizzo manca il numero civico lo segnala in rosso.
+	 */
 	private static function destinazione( $p ) {
-		$e    = fn( $t ) => esc_html( (string) $t );
-		$a    = ( (array) get_option( 'ssfa_so_tel', array() ) )[ $p['tracking'] ] ?? array();
-		$dest = $e( $p['citta'] ?? '' );
-		if ( $a ) {
-			$dest = '<b>' . $e( $a['nome'] ?? '' ) . '</b><br>' . $e( $a['ind'] ?? '' ) . '<br>' . $e( trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ) );
+		$e   = fn( $t ) => esc_html( (string) $t );
+		$a   = ( (array) get_option( 'ssfa_so_tel', array() ) )[ $p['tracking'] ] ?? array();
+		$ord = ! empty( $a['ind'] ) ? array(
+			'nome' => $a['nome'] ?? '',
+			'ind'  => $a['ind'],
+			'loc'  => trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ),
+			'tel'  => $a['tel'] ?? '',
+		) : self::indirizzo_ordine( $p );
+		if ( $ord ) {
+			$dest = '<span style="color:#475467;font-size:12px;">Indirizzo dell\'ordine:</span><br><b>' . $e( $ord['nome'] ) . '</b><br>' . $e( $ord['ind'] ) . '<br>' . $e( $ord['loc'] );
+			$via  = $ord['ind'];
 		} else {
 			// Etichetta fatta fuori dal plugin (es. Sell&Send): indirizzo dai dati GLS della spedizione.
-			$g = self::eventi_gls( $p['tracking'] );
-			$g = is_wp_error( $g ) ? array() : (array) ( $g['prova'] ?? array() );
-			if ( ! empty( $g['Indirizzo'] ) ) {
-				$dest = '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $g['Indirizzo'] ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) );
-			}
+			$g    = self::eventi_gls( $p['tracking'] );
+			$g    = is_wp_error( $g ) ? array() : (array) ( $g['prova'] ?? array() );
+			$via  = (string) ( $g['Indirizzo'] ?? '' );
+			$dest = '' !== $via ? '<b>' . $e( $g['Destinatario'] ?? '' ) . '</b><br>' . $e( $via ) . '<br>' . $e( $g['CAP e città'] ?? ( $p['citta'] ?? '' ) ) : $e( $p['citta'] ?? '' );
 		}
-		$tel = ( $a['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' );
+		if ( '' !== $via && ! preg_match( '/\d/', $via ) ) {
+			$dest .= '<br><b style="color:#b42318;font-size:12px;">⚠️ Nell\'ordine manca il numero civico: chiedetelo al destinatario al telefono.</b>';
+		}
+		$tel = ( $ord['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' );
 		if ( '' !== (string) $tel ) {
 			$dest .= '<br>Tel. ' . $e( self::numero( $tel )['vis'] );
 		}
@@ -2290,6 +2332,20 @@ jQuery(function ($) {
 		// Tempi di consegna.
 		$pct = fn( $x ) => $st['consegnati'] ? round( 100 * $x / $st['consegnati'] ) . '%' : '—';
 		$h  .= '<h3 style="margin:26px 0 2px;font-size:16px;">Tempi di consegna — ultimi 30 giorni</h3><p style="margin:0 0 8px;font-size:12px;color:#475467;">Dalla partenza dalla sede mittente alla consegna (o all\'arrivo al GLS Point), in tempo lavorativo lunedì–venerdì (sabato e domenica non contano).</p>';
+		$righe = function ( $titolo, $elenco, $aperti ) use ( $e, $td, $th ) {
+			if ( ! $elenco ) {
+				return '';
+			}
+			$o = '<h4 style="margin:16px 0 6px;font-size:14px;' . ( $aperti ? 'color:#b42318;' : '' ) . '">' . ( $aperti ? '⚠️ ' : '' ) . $e( $titolo ) . ' (' . count( $elenco ) . ')</h4><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Partita</th><th style="' . $th . '">' . ( $aperti ? 'Stato' : 'Consegnata' ) . '</th><th style="' . $th . '">Tempo (lun–ven)</th></tr>';
+			foreach ( array_slice( $elenco, 0, 40 ) as $r ) {
+				$o .= '<tr><td style="' . $td . '">' . $e( $r['tracking'] ) . '</td><td style="' . $td . '">' . $e( $r['ordine'] ) . '</td><td style="' . $td . '">' . $e( gmdate( 'd/m H:i', $r['partito'] ) ) . '</td><td style="' . $td . '">' . $e( $aperti ? $r['stato'] : gmdate( 'd/m H:i', $r['arrivo'] ) . ( $r['luogo'] ? ' · ' . $r['luogo'] : '' ) ) . '</td><td style="' . $td . 'font-weight:600;white-space:nowrap;">' . $e( self::giorni_ore( $r['ore'] ) ) . '</td></tr>';
+			}
+			return $o . '</table>';
+		};
+		// In cima e in evidenza: spedizioni partite da oltre 72 ore lavorative e non ancora consegnate.
+		if ( $st['aperti'] ) {
+			$h .= '<div style="border:2px solid #b42318;background:#fef3f2;border-radius:8px;padding:4px 12px 10px;margin:8px 0 14px;">' . $righe( 'Non ancora consegnate da oltre 72 ore', $st['aperti'], true ) . '</div>';
+		}
 		// Fasce separate: la loro somma è il totale delle consegnate.
 		$o24   = $st['oltre'][24];
 		$o48   = $st['oltre'][48];
@@ -2313,18 +2369,8 @@ jQuery(function ($) {
 		if ( $st['ritardi'] ) {
 			$h .= '<p style="margin:6px 0 0;font-size:13px;">' . $st['ritardi'] . ' consegne hanno avuto il passaggio «la spedizione non è arrivata presso la sede GLS destinataria».</p>';
 		}
-		$righe = function ( $titolo, $elenco, $aperti ) use ( $e, $td, $th ) {
-			if ( ! $elenco ) {
-				return '';
-			}
-			$o = '<h4 style="margin:16px 0 6px;font-size:14px;">' . $e( $titolo ) . ' (' . count( $elenco ) . ')</h4><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Partita</th><th style="' . $th . '">' . ( $aperti ? 'Stato' : 'Consegnata' ) . '</th><th style="' . $th . '">Tempo (lun–ven)</th></tr>';
-			foreach ( array_slice( $elenco, 0, 40 ) as $r ) {
-				$o .= '<tr><td style="' . $td . '">' . $e( $r['tracking'] ) . '</td><td style="' . $td . '">' . $e( $r['ordine'] ) . '</td><td style="' . $td . '">' . $e( gmdate( 'd/m H:i', $r['partito'] ) ) . '</td><td style="' . $td . '">' . $e( $aperti ? $r['stato'] : gmdate( 'd/m H:i', $r['arrivo'] ) . ( $r['luogo'] ? ' · ' . $r['luogo'] : '' ) ) . '</td><td style="' . $td . 'font-weight:600;white-space:nowrap;">' . $e( self::giorni_ore( $r['ore'] ) ) . '</td></tr>';
-			}
-			return $o . '</table>';
-		};
+
 		$h .= $righe( 'Consegnate oltre 72 ore', $st['lenti'], false );
-		$h .= $righe( 'Non ancora consegnate da oltre 72 ore', $st['aperti'], true );
 		$h .= '<p style="margin:24px 0 0;font-size:14px;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
 		return array(
 			'n'       => $n,
