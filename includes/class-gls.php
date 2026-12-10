@@ -742,6 +742,12 @@ class SSFA_Gls {
 		$n = (int) get_option( 'ssfa_gls_bda_' . (int) $s['id'], 0 );
 		update_option( 'ssfa_gls_bda_' . (int) $s['id'], $n + 1, false );
 		$bda = substr( (string) (int) $s['id'] . ( $n ? 'R' . $n : '' ), 0, 11 );
+		// Note sotto l'indirizzo (le legge l'autista, max 40): telefono, aggiunte all'indirizzo (scala, piano…), ordine se ci sta.
+		$nota = trim( ( '' !== $tel ? 'tel:' . $tel : '' ) . ' ' . $extra );
+		$nota = mb_substr( $nota, 0, 40 );
+		if ( mb_strlen( trim( $nota . ' Ord. ' . $rif ) ) <= 40 ) {
+			$nota = trim( $nota . ' Ord. ' . $rif );
+		}
 		$xml = '<Info>' . self::login() . '<AddParcelResult>S</AddParcelResult>';
 		for ( $i = 0; $i < $colli; $i++ ) {
 			$xml .= '<Parcel>'
@@ -755,7 +761,7 @@ class SSFA_Gls {
 				. '<Colli>1</Colli>'
 				. '<PesoReale>' . number_format( $per, 1, ',', '' ) . '</PesoReale>'
 				. ( ! empty( $s['contrassegno'] ) && 0 === $i ? '<ImportoContrassegno>' . number_format( (float) $s['contrassegno'], 2, ',', '' ) . '</ImportoContrassegno><ModalitaIncasso>CONT</ModalitaIncasso>' : '' )
-				. '<NoteSpedizione>' . self::x( ( '' !== $extra ? $extra . ' - ' : '' ) . 'Ord. ' . $rif, 40 ) . '</NoteSpedizione>'
+				. '<NoteSpedizione>' . self::x( $nota, 40 ) . '</NoteSpedizione>'
 				. '<TipoPorto>F</TipoPorto>'
 				. '<RiferimentoCliente>' . self::x( $rif, 60 ) . '</RiferimentoCliente>'
 				. '<TipoCollo>0</TipoCollo>'
