@@ -1194,7 +1194,7 @@ class SSFA_Spedizioni {
 			printf(
 				'<tr class="ssfa-trk-riga" data-k="' . esc_attr( $kp ) . '" style="cursor:pointer"><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td class="ssfa-info">%s</td><td>%s</td>%s</tr>',
 				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' : '—', // phpcs:ignore
-				( class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::link_ordine( (string) $p['ordine'], (int) ( $p['id'] ?? 0 ) ) : esc_html( $p['ordine'] ) ) . ( '' !== $nome( $kp, $p ) ? ' <span style="color:#50575e">· ' . esc_html( $nome( $kp, $p ) ) . '</span>' : '' ), // phpcs:ignore
+				( class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::link_ordine( (string) $p['ordine'], (int) ( $p['id'] ?? 0 ) ) : esc_html( $p['ordine'] ) ) . ( '' !== $nome( $kp, $p ) ? '<br><span style="color:#50575e">' . esc_html( $nome( $kp, $p ) ) . '</span>' : '' ), // phpcs:ignore
 				esc_html( $p['prodotti'] ),
 				esc_html( $p['tracking'] ? self::data( $p['spedito'] ) : 'entro ' . self::data( $p['spedire'] ) ),
 				$rit ? 'color:#d63638;font-weight:600' : '',
