@@ -289,6 +289,7 @@ class SSFA_Pesi {
 		$reale = 0;
 		$cm3   = 0;
 		$n     = 0;
+		$sfusi = false; // articoli senza scatola propria: un solo imballo per tutti
 		$box   = array( 0, 0, 0 ); // scatola del prodotto più grande
 		foreach ( preg_split( '/\s*,\s*/', (string) $testo ) as $r ) {
 			if ( ! preg_match( '/^(\d+)\s*×\s*(.+)$/u', trim( $r ), $m ) ) {
@@ -301,14 +302,20 @@ class SSFA_Pesi {
 			if ( ! empty( $p['box'][0] ) && $p['box'][0] * $p['box'][1] * $p['box'][2] > $box[0] * $box[1] * $box[2] ) {
 				$box = $p['box'];
 			}
-			$reale += (int) $m[1] * $p['netto'];
+			// Ogni pezzo con la sua scatola (es. pacchi di teglie, uniti col nastro in un collo): imballo contato per ogni scatola.
+			if ( ! empty( $p['box'][0] ) ) {
+				$reale += (int) $m[1] * ( $p['netto'] + (float) self::opz()['imballo'] );
+			} else {
+				$reale += (int) $m[1] * $p['netto'];
+				$sfusi  = true;
+			}
 			$cm3   += (int) $m[1] * $p['cm3'];
 			$n     += (int) $m[1];
 		}
 		if ( ! $n ) {
 			return null;
 		}
-		$reale = round( $reale + (float) self::opz()['imballo'], 2 );
+		$reale = round( $reale + ( $sfusi ? (float) self::opz()['imballo'] : 0 ), 2 );
 		$vg    = self::volume_kg( $cm3, 'gls' );
 		$vs    = self::volume_kg( $cm3, 'sda' );
 		// Misure del pacco (cm): base della scatola più grande, altezza che dà il volume totale.
