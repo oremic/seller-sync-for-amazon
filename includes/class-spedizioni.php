@@ -1193,7 +1193,7 @@ class SSFA_Spedizioni {
 			$rit = $p['entro'] && ( ! empty( $p['consegnato'] ) ? $p['consegnato'] > $p['entro'] : $p['entro'] < $oggi );
 			printf(
 				'<tr class="ssfa-trk-riga" data-k="' . esc_attr( $kp ) . '" style="cursor:pointer"><td>%s</td><td>%s<br><small>%s</small></td><td>%s</td><td class="num" style="%s">%s</td><td>%s</td><td class="ssfa-info">%s</td><td>%s</td>%s</tr>',
-				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' . self::link_ristampa( $p['tracking'], $c ) : '—', // phpcs:ignore
+				$p['tracking'] ? '<a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank" title="' . esc_attr( $p['tracking'] ) . '"><span class="ssfa-pill" style="background:' . ( 'SDA' === $c ? '#0b5fa5' : '#061ab1' ) . ';color:#fff">' . esc_html( 'altro' === $c ? ( $p['corriere'] ?: '?' ) : $c ) . '</span></a>' : '—', // phpcs:ignore
 				( class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::link_ordine( (string) $p['ordine'], (int) ( $p['id'] ?? 0 ) ) : esc_html( $p['ordine'] ) ) . ( '' !== $nome( $kp, $p ) ? ' <span style="color:#50575e">· ' . esc_html( $nome( $kp, $p ) ) . '</span>' : '' ), // phpcs:ignore
 				esc_html( $p['prodotti'] ),
 				esc_html( $p['tracking'] ? self::data( $p['spedito'] ) : 'entro ' . self::data( $p['spedire'] ) ),
@@ -1462,6 +1462,18 @@ jQuery(function ($) {
 	 * Per Amazon WhatsApp è solo per rispondere a chi ti ha scritto lui (helpdesk): chiede conferma.
 	 */
 	/** Pulsante per ristampare l'etichetta di una spedizione GLS o SDA ('' se il corriere non lo permette). */
+	/** Pulsante "Ristampa etichetta" della spedizione di un ordine (per l'anteprima ordine), '' se non c'è. */
+	public static function ristampa_ordine( $rif ) {
+		foreach ( self::dati()['pacchi'] as $p ) {
+			if ( (string) $p['ordine'] === (string) $rif && ! empty( $p['tracking'] ) ) {
+				$c = self::is_sda( $p['corriere'] ) ? 'SDA' : ( false !== stripos( (string) $p['corriere'], 'gls' ) ? 'GLS' : '' );
+				$l = self::link_ristampa( $p['tracking'], $c );
+				return '' === $l ? '' : str_replace( array( '<br><a class="button button-small" style="margin-top:4px"', '>🖨️</a>' ), array( '<a class="button"', '>🖨️ Ristampa etichetta</a>' ), $l );
+			}
+		}
+		return '';
+	}
+
 	public static function link_ristampa( $trk, $corr ) {
 		if ( 'GLS' === $corr && class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ) {
 			$u = 'admin-post.php?action=ssfa_gls_ristampa&trk=';

@@ -2403,7 +2403,7 @@ class SSFA_Etichette {
 		if ( $o->get_customer_note() ) {
 			$h .= '<p style="background:#fcf9e8;padding:6px 10px;border-left:3px solid #dba617">📝 ' . esc_html( $o->get_customer_note() ) . '</p>';
 		}
-		$h .= '<p style="display:flex;gap:8px;margin:10px 0 0"><a class="button button-primary" href="' . esc_url( $o->get_edit_order_url() ) . '" target="_blank">Apri ordine</a>' . $sc . '</p>';
+		$h .= '<p style="display:flex;gap:8px;margin:10px 0 0"><a class="button button-primary" href="' . esc_url( $o->get_edit_order_url() ) . '" target="_blank">Apri ordine</a>' . $sc . ( class_exists( 'SSFA_Spedizioni' ) ? SSFA_Spedizioni::ristampa_ordine( $amz ? $rif : $o->get_order_number() ) : '' ) . '</p>';
 		wp_send_json_success( $h );
 	}
 
