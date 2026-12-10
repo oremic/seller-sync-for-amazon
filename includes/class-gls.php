@@ -966,7 +966,8 @@ class SSFA_Gls {
 			$es  = self::testo( $p, 'esito' );
 			foreach ( $trks as $t ) {
 				if ( self::numero( $t ) === $num ) {
-					if ( 'OK' === strtoupper( $es ) ) {
+					// "Già Chiusa in precedenza": chiusa altrove (Sell&Send, sede GLS), quindi affidata: si prosegue come OK.
+					if ( 'OK' === strtoupper( $es ) || preg_match( '/gi.{0,2}\s*chius/iu', $es ) ) {
 						$tutte[ $t ]['stato']  = 'chiusa';
 						$tutte[ $t ]['chiusa'] = current_time( 'mysql', true );
 						$amz[]                 = $t;
