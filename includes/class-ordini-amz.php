@@ -151,7 +151,7 @@ class SSFA_Ordini_Amz {
 	public static function menu() {
 		// Pallino col lavoro da fare in Etichette (da creare + da stampare), anche sulla voce principale.
 		$n    = class_exists( 'SSFA_Etichette' ) ? SSFA_Etichette::da_fare() : 0;
-		$pall = $n ? ' <span class="awaiting-mod count-' . $n . '"><span class="pending-count">' . $n . '</span></span>' : '';
+		$pall = $n ? ' <span class="awaiting-mod count-' . $n . '" style="background:#00a32a;color:#fff"><span class="pending-count">' . $n . '</span></span>' : '';
 		add_menu_page( 'Ordini AMZ', 'Ordini AMZ' . $pall, 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ), 'dashicons-amazon', 56 );
 		add_submenu_page( self::SLUG, 'Ordini Amazon', '🛒 Ordini', 'manage_woocommerce', self::SLUG, array( __CLASS__, 'pagina' ) );
 		add_submenu_page( self::SLUG, 'Costi', '💶 Costi', 'manage_woocommerce', 'ssfa-costi', array( __CLASS__, 'pagina_costi' ) );

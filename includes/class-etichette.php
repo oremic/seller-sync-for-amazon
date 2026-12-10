@@ -2354,7 +2354,7 @@ class SSFA_Etichette {
 		$rif = sanitize_text_field( wp_unslash( $_POST['rif'] ?? '' ) );
 		$o   = self::trova_ordine( $rif, absint( $_POST['wc'] ?? 0 ) );
 		$amz = preg_match( '/^\d{3}-\d{7}-\d{7}$/', $rif );
-		$sc  = $amz ? '<a class="button" href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $rif ) . '" target="_blank">Apri su Seller Central</a>' : '';
+		$sc  = $amz ? '<a class="button" href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $rif ) . '" target="_blank">Apri su Seller Central</a> <a class="button" href="https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&amp;ss=' . rawurlencode( $rif ) . '" target="_blank" rel="noopener" title="Messaggi con l\'acquirente di questo ordine">✉️ Messaggi</a>' : '';
 		if ( ! $o ) {
 			wp_send_json_success( '<h2>Ordine ' . esc_html( $rif ) . '</h2><p>Non è ancora tra gli ordini del sito' . ( $amz ? ' (si importa dopo il pagamento Amazon).' : '.' ) . '</p><p>' . $sc . '</p>' );
 		}
