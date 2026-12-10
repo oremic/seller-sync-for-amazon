@@ -1738,7 +1738,11 @@ jQuery(function ($) {
 			'loc'  => trim( ( $a['cap'] ?? '' ) . ' ' . ( $a['loc'] ?? '' ) . ( ! empty( $a['prov'] ) ? ' (' . $a['prov'] . ')' : '' ) ),
 			'tel'  => $a['tel'] ?? '',
 		) : self::indirizzo_ordine( $p );
-		if ( $ord ) {
+		if ( $ord && ! empty( $a['ind_ordine'] ) ) {
+			// Indirizzo corretto per l'etichetta GLS: per la riconsegna conta quello originale dell'ordine.
+			$dest = '<span style="color:#475467;font-size:12px;">Indirizzo dell\'ordine:</span><br><b>' . $e( $ord['nome'] ) . '</b><br>' . $e( $a['ind_ordine'] ) . '<br><span style="color:#b42318;font-size:12px;">Sull\'etichetta: ' . $e( $ord['ind'] . ', ' . $ord['loc'] ) . '</span>';
+			$via  = $a['ind_ordine'];
+		} elseif ( $ord ) {
 			$dest = '<span style="color:#475467;font-size:12px;">Indirizzo dell\'ordine:</span><br><b>' . $e( $ord['nome'] ) . '</b><br>' . $e( $ord['ind'] ) . '<br>' . $e( $ord['loc'] );
 			$via  = $ord['ind'];
 		} else {

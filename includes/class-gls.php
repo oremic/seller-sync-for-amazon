@@ -835,6 +835,9 @@ class SSFA_Gls {
 				'prov'  => (string) ( $d['provincia'] ?? '' ),
 				'email' => (string) ( $d['email'] ?? '' ),
 			);
+			if ( ! empty( $s['ind_ordine'] ) ) {
+				$tt[ $trk ]['ind_ordine'] = (string) $s['ind_ordine']; // indirizzo corretto per GLS: l'originale dell'ordine
+			}
 			update_option( SSFA_Etichette::TEL, $tt, false );
 		}
 		return array( $trk, $avviso );
@@ -1260,7 +1263,10 @@ class SSFA_Gls {
 				continue;
 			}
 			if ( $nuovo && 1 === count( $ids ) ) {
-				$s['destinatario'] = array_merge( (array) ( $s['destinatario'] ?? array() ), array_filter( $nuovo, 'strlen' ) );
+				$orig              = (array) ( $s['destinatario'] ?? array() );
+				$s['destinatario'] = array_merge( $orig, array_filter( $nuovo, 'strlen' ) );
+				// L'indirizzo dell'ordine resta salvato (per la riconsegna e per le email alle sedi).
+				$s['ind_ordine']   = trim( ( $orig['indirizzo'] ?? '' ) . ', ' . ( $orig['cap'] ?? '' ) . ' ' . ( $orig['localita'] ?? '' ) . ( ! empty( $orig['provincia'] ) ? ' (' . $orig['provincia'] . ')' : '' ), ' ,' );
 			}
 			$rif = (string) ( $s['riferimento'] ?? $s['id'] );
 			if ( isset( $gia[ (int) $s['id'] ] ) || '' !== SSFA_Etichette::gia_spedito( $s, $amz ) ) {
@@ -1722,7 +1728,8 @@ class SSFA_Gls {
 				foreach ( $v['sugg'] as $g ) {
 					$opt .= '<option value="' . esc_attr( $g ) . '">';
 				}
-				$civ = preg_match( '/\b(\d+\s*[a-z]?)\s*$/i', (string) ( $d['indirizzo'] ?? '' ), $m ) ? $m[1] : '';
+				// Civico dell'indirizzo del cliente (anche "30/B", "12 A"), da aggiungere alla via proposta da GLS.
+				$civ = preg_match( '/\b(\d+\s*[a-z]?(?:\s*\/\s*[a-z0-9]+)?)\s*$/i', self::dividi( (string) ( $d['indirizzo'] ?? '' ) )[0], $m ) ? preg_replace( '/\s+/', '', $m[1] ) : '';
 				if ( 'ok' === $v['esito'] ) {
 					$prob = '<strong>' . ( 'modifica manuale' === $f['motivo'] ? '✏️ Modifica indirizzo' : 'Indirizzo ora riconosciuto' ) . '</strong><br><small>GLS riconosce l\'indirizzo attuale: cambialo se serve, poi 🔎 Prova e 🟡 Crea GLS.</small>';
 				} elseif ( 'comune' === $v['esito'] ) {
