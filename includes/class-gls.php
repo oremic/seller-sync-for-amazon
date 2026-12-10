@@ -2094,6 +2094,38 @@ jQuery(function ($) {
 	}
 
 	/** Pulsante "Svincola" per un pacco GLS in giacenza (pagina Spedizioni). */
+	/**
+	 * Il cliente ha già scelto su FlexDelivery? Legge la pagina GLS del link salvato (al massimo ogni 2 ore):
+	 * "disposizioni fornite … trasferite alla Sede" = già prenotato. Restituisce la data in cui l'ha visto, o ''.
+	 */
+	public static function flex_prenotato( $trk ) {
+		$trk = strtoupper( (string) $trk );
+		$fl  = (array) get_option( 'ssfa_gls_flex', array() );
+		if ( empty( $fl[ $trk ]['url'] ) ) {
+			return '';
+		}
+		if ( ! empty( $fl[ $trk ]['fatto'] ) ) {
+			return $fl[ $trk ]['fatto'];
+		}
+		if ( get_transient( 'ssfa_flex_ck_' . $trk ) ) {
+			return '';
+		}
+		set_transient( 'ssfa_flex_ck_' . $trk, 1, 2 * HOUR_IN_SECONDS );
+		// La pagina reindirizza tenendo la sessione in un cookie; senza lingua del browser risponde in inglese.
+		$arg = array( 'timeout' => 15, 'redirection' => 0, 'headers' => array( 'Accept-Language' => 'it-IT,it' ) );
+		$r   = wp_remote_get( $fl[ $trk ]['url'], $arg );
+		$loc = is_wp_error( $r ) ? '' : (string) wp_remote_retrieve_header( $r, 'location' );
+		if ( '' !== $loc ) {
+			$r = wp_remote_get( 0 === strpos( $loc, '/' ) ? 'https://www.gls-italy.com' . $loc : $loc, $arg + array( 'cookies' => wp_remote_retrieve_cookies( $r ) ) );
+		}
+		if ( is_wp_error( $r ) || ! preg_match( '/disposizioni fornite sono state trasferite|dispositions have been sent/i', wp_strip_all_tags( wp_remote_retrieve_body( $r ) ) ) ) {
+			return '';
+		}
+		$fl[ $trk ]['fatto'] = current_time( 'Y-m-d H:i' );
+		update_option( 'ssfa_gls_flex', $fl, false );
+		return $fl[ $trk ]['fatto'];
+	}
+
 	public static function bottone_svincolo( $p ) {
 		if ( ! self::attivo() || false === stripos( (string) ( $p['corriere'] ?? '' ), 'gls' ) ) {
 			return '';
@@ -2120,6 +2152,11 @@ jQuery(function ($) {
 				. '$.post(ajaxurl,{action:"ssfa_gls_ws",_ajax_nonce:$f.data("n"),op:"svincolo",trk:t,tipo:tipo,data:d,tel:$f.find(".ssfa-svtel").val(),note:$f.find(".ssfa-svnote").val()},function(r){$es.text((r&&r.success?"✅ ":"❌ ")+(r&&r.data?r.data:"errore"));if(!(r&&r.success)){$b.prop("disabled",false);}}).fail(function(){$es.text("❌ errore di rete");$b.prop("disabled",false);});});});</script>';
 		}
 		$tel = preg_replace( '/\D/', '', (string) ( $p['tel_cli'] ?? '' ) );
+		if ( $flex && ( $vista = self::flex_prenotato( $p['tracking'] ) ) ) { // phpcs:ignore
+			// Il cliente ha già scelto su FlexDelivery: niente altre disposizioni (si sovrapporrebbero alla sua).
+			$fl = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
+			return '<div style="margin-top:6px"><span class="ssfa-pill verde" title="Le disposizioni del cliente sono passate alla sede GLS: il tracking si aggiorna quando la sede le elabora">✅ FlexDelivery già prenotato dal cliente</span> <a href="' . esc_url( $fl ) . '" target="_blank" rel="noopener" style="font-size:11px">vedi</a><br><small style="color:#646970">visto il ' . esc_html( gmdate( 'd/m H:i', strtotime( $vista ) ) ) . '</small></div>';
+		}
 		if ( $flex ) {
 			// FlexDelivery: la pagina GLS con tutte le opzioni si apre solo col link personale dell'email.
 			$fl   = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
