@@ -1708,6 +1708,17 @@ class SSFA_Etichette {
 	 * Costo stimato: noli dei colli + supplementi che si applicano. $casi: ztl, dis, isola, cod (true/false).
 	 * I supplementi in % si calcolano sui noli; "a mano" non entra nella stima.
 	 */
+	const SDA_DIS = 'ssfa_sda_disagiati'; // CAP delle località disagiate SDA (elenco Poste + aggiunte a mano)
+
+	/** Il CAP è una località disagiata per SDA? (elenco nella scheda Corrieri) */
+	public static function sda_dis( $cap ) {
+		static $l = null;
+		if ( null === $l ) {
+			$l = array_flip( (array) get_option( self::SDA_DIS, array() ) );
+		}
+		return isset( $l[ trim( (string) $cap ) ] );
+	}
+
 	/** CAP di Sardegna (07-09), Calabria (87-89) e Sicilia (90-98): zone del supplemento SCS di SDA. */
 	public static function is_scs( $cap ) {
 		return (bool) preg_match( '/^(0[789]|8[789]|9[0-8])\d{3}$/', trim( (string) $cap ) );
@@ -1769,6 +1780,12 @@ class SSFA_Etichette {
 			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
 		}
 		update_option( self::CORRIERI, $c, false );
+		if ( isset( $_POST['sda_dis'] ) ) {
+			preg_match_all( '/\b\d{5}\b/', sanitize_textarea_field( wp_unslash( $_POST['sda_dis'] ) ), $m ); // phpcs:ignore
+			$l = array_values( array_unique( $m[0] ) );
+			sort( $l );
+			update_option( self::SDA_DIS, $l, false );
+		}
 		if ( isset( $_POST['gls_sede'], $_POST['so_email'], $_POST['ss_email'] ) && class_exists( 'SSFA_Admin' ) ) {
 			$old = (array) get_option( 'ssfa_settings', array() );
 			update_option( 'ssfa_settings', array_merge( $old, SSFA_Admin::corrieri_da_post( ssfa_settings() ) ), false );
@@ -1821,6 +1838,10 @@ class SSFA_Etichette {
 				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
 			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%1$s][oltre_kg]" value="%2$s" style="width:80px"> € per ogni kg in più, supplemento <input name="c[%1$s][oltre_extra]" value="%3$s" style="width:70px"> € per kg</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ), esc_attr( $v( (float) ( $t['oltre_extra'] ?? 0 ) ) ) );
+			if ( 'sda' === $k ) {
+				$dl = (array) get_option( self::SDA_DIS, array() );
+				printf( '<p style="margin-top:10px"><label><strong>CAP disagiati SDA</strong> (%d) — elenco Poste «Località disagiate» più quelli visti in fattura; separati da spazio o virgola.<textarea name="sda_dis" rows="3" style="display:block;width:100%%;margin-top:4px;font-family:monospace;font-size:12px">%s</textarea></label><small>Aggiornalo quando Poste pubblica un nuovo elenco (business.poste.it, «Elenco CAP Località Disagiate»).</small></p>', count( $dl ), esc_textarea( implode( ' ', $dl ) ) );
+			}
 			echo '<table class="widefat striped"><thead><tr><th>Supplemento</th><th>Importo</th><th>€ / %</th><th>Si applica</th></tr></thead><tbody>';
 			foreach ( $supp as $s ) {
 				$opt = '';
@@ -1920,7 +1941,7 @@ class SSFA_Etichette {
 .ssfa-grande.gls{background:#ffd100!important;border-color:#e0b800!important;color:#061ab1!important}.ssfa-grande.sda{background:#0b5fa5!important;border-color:#0b5fa5!important;color:#fff!important}
 .ssfa-grande:disabled{opacity:.45}
 .ssfa-pan .ssfa-barra{border-left:0;border-right:0;margin:0 0 10px}.ssfa-pan table.ssfa-tab{margin:0 12px;width:calc(100% - 24px)}.ssfa-pan .ssfa-sotto,.ssfa-pan h3{margin-left:14px;margin-right:14px}
-.ssfa-dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 5px 0 0;vertical-align:-1px;cursor:help}.ssfa-dot.dis{background:#d63638}.ssfa-dot.ztl{background:#f59e0b}
+.ssfa-dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 5px 0 0;vertical-align:-1px;cursor:help}.ssfa-dot.dis{background:#d63638}.ssfa-dot.dis-sda{background:#0b5fa5}.ssfa-dot.ztl{background:#f59e0b}
 .ssfa-chip{padding:4px 10px;border-radius:14px;border:1px solid #c3c4c7;background:#f6f7f7;text-decoration:none;color:#1d2327;font-size:12px}.ssfa-chip.on{background:#061ab1;border-color:#061ab1;color:#fff}
 </style>';
 	}
@@ -2144,7 +2165,9 @@ class SSFA_Etichette {
 			$isola && ++$n_isole;
 			$err   = 'ERRORE' === ( $s['stato'] ?? '' );
 			$v     = $gls_on && 'gls' === $modo ? SSFA_Gls::verifica( $d ) : array();
-			$dots  = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata (GLS)"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
+			$dis_sda = self::sda_dis( $d['cap'] ?? '' );
+			$dots    = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata GLS: supplemento GLS"></span>' : '' ) . ( $dis_sda ? '<span class="ssfa-dot dis-sda" title="Località disagiata SDA (CAP nell\'elenco Poste): +3,50 € con SDA"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
+			$dis_qui = 'sda' === $modo ? $dis_sda : ! empty( $v['dis'] ); // per il colore della riga
 			$colli = max( 1, (int) ( $s['colli'] ?? 1 ) );
 			$ps    = class_exists( 'SSFA_Pesi' ) ? SSFA_Pesi::di( $s, $amz ) : null;
 			$reale = (float) ( $s['peso'] ?? 0 ) ?: ( $ps ? $ps['reale'] : 0 );
@@ -2158,7 +2181,7 @@ class SSFA_Etichette {
 					continue; // isole minori: solo SDA · ordini del sito: solo GLS
 				}
 				$pc = $ps ? max( $reale, $ps[ $cr ] ) : ( $reale ?: $peso_d * $colli );
-				$pr = self::costo( $cr, $pc / $colli, $colli, $casi );
+				$pr = self::costo( $cr, $pc / $colli, $colli, 'sda' === $cr ? array( 'dis' => $dis_sda ) + $casi : $casi );
 				if ( null !== $pr ) {
 					$prezzi[ $cr ] = $pr;
 				}
@@ -2168,7 +2191,7 @@ class SSFA_Etichette {
 			$solo  = ! empty( $s['solo_amz'] );
 			printf(
 				'<tr%s data-nogls="%s" data-altro="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td style="white-space:nowrap"><small>%s</small><br>%s</td><td>%s</td></tr>',
-				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : '' ) ),
+				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : ( $dis_qui ? ' style="background:#fff1e0" title="Località disagiata: supplemento del corriere"' : '' ) ) ),
 				'' !== $isola ? '1' : '',
 				// Conviene l'altro corriere: "seleziona tutti" la salta (si può sempre spuntare a mano).
 				count( $prezzi ) > 1 && isset( $prezzi[ $modo ] ) && $prezzi[ $modo ] > min( $prezzi ) + 0.009 ? '1' : '',
