@@ -1744,7 +1744,9 @@ class SSFA_Gls {
 				} else {
 					$prob = '<strong>Via non trovata</strong>' . ( $v['sugg'] ? '<br><small>GLS propone: ' . esc_html( implode( ' · ', array_slice( $v['sugg'], 0, 5 ) ) ) . '</small>' : '' );
 				}
-				$ind = ( 'indirizzo' === $v['esito'] && $v['sugg'] ) ? $v['sugg'][0] . ( '' !== $civ ? ' ' . $civ : '' ) : (string) ( $d['indirizzo'] ?? '' );
+				// Via proposta da GLS + civico + aggiunte del cliente (scala, piano…: all'etichetta vanno nelle note).
+			$agg = self::dividi( (string) ( $d['indirizzo'] ?? '' ) )[1];
+			$ind = ( 'indirizzo' === $v['esito'] && $v['sugg'] ) ? $v['sugg'][0] . ( '' !== $civ ? ' ' . $civ : '' ) . ( '' !== $agg ? ', ' . $agg : '' ) : (string) ( $d['indirizzo'] ?? '' );
 				printf(
 					'<tr data-id="%1$d"><td><strong>%2$s</strong></td><td>%3$s<br><small>%4$s, %5$s %6$s (%7$s)</small></td><td>%8$s</td><td><input type="text" class="ssfa-fx-ind" value="%9$s" list="%10$s" style="width:100%%" placeholder="via e civico"><datalist id="%10$s">%11$s</datalist><input type="text" class="ssfa-fx-loc" value="%6$s" style="width:58%%;margin-top:3px" placeholder="località"> <input type="text" class="ssfa-fx-cap" value="%5$s" style="width:18%%" placeholder="CAP"> <input type="text" class="ssfa-fx-prov" value="%7$s" style="width:14%%" placeholder="PR"><div class="ssfa-fx-esito" style="margin-top:4px;font-size:12px"></div></td><td style="white-space:nowrap"><button type="button" class="button button-small ssfa-gls-prova">🔎 Prova</button> %12$s<button type="button" class="button button-small ssfa-gls-sda" data-id="%1$d">Usa SDA</button></td></tr>',
 					(int) $id,
@@ -2164,12 +2166,13 @@ jQuery(function ($) {
 			$fl = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
 			return '<div style="margin-top:6px"><span class="ssfa-pill verde" title="Le disposizioni del cliente sono passate alla sede GLS: il tracking si aggiorna quando la sede le elabora">✅ FlexDelivery già prenotato dal cliente</span> <a href="' . esc_url( $fl ) . '" target="_blank" rel="noopener" style="font-size:11px">vedi</a><br><small style="color:#646970">visto il ' . esc_html( gmdate( 'd/m H:i', strtotime( $vista ) ) ) . '</small></div>';
 		}
+		$fx = '';
 		if ( $flex ) {
 			// FlexDelivery: la pagina GLS con tutte le opzioni si apre solo col link personale dell'email.
-			$fl   = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
-			$out .= '<div style="margin-top:6px">' . ( $fl
+			$fl = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
+			$fx = ( $fl
 				? '<a class="button button-small button-primary" href="' . esc_url( $fl ) . '" target="_blank" rel="noopener" title="Pagina GLS per scegliere data, punto di ritiro o altre opzioni">📅 FlexDelivery</a>'
-				: '<button type="button" class="button button-small ssfa-flex-incolla" data-trk="' . esc_attr( strtoupper( $p['tracking'] ) ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_etichette' ) ) . '" data-sc="' . ( 'amazon' === ( $p['canale'] ?? '' ) ? esc_url( 'https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&ss=' . rawurlencode( (string) $p['ordine'] ) ) : '' ) . '" title="Apre i Messaggi acquirente dell\'ordine: incolla l\'email GLS «abbiamo provato a consegnare» e si apre la pagina GLS per scegliere la consegna">📅 FlexDelivery</button>' ) . '</div>';
+				: '<button type="button" class="button button-small ssfa-flex-incolla" data-trk="' . esc_attr( strtoupper( $p['tracking'] ) ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_etichette' ) ) . '" data-sc="' . ( 'amazon' === ( $p['canale'] ?? '' ) ? esc_url( 'https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&ss=' . rawurlencode( (string) $p['ordine'] ) ) : '' ) . '" title="Apre i Messaggi acquirente dell\'ordine: incolla l\'email GLS «abbiamo provato a consegnare» e si apre la pagina GLS per scegliere la consegna">📅 FlexDelivery</button>' );
 			static $jsf = false;
 			if ( ! $jsf ) {
 				$jsf  = true;
@@ -2178,14 +2181,22 @@ jQuery(function ($) {
 			}
 		}
 		return $out . sprintf(
-			'<div style="margin-top:6px"><button type="button" class="button button-small ssfa-svincola">%5$s</button><div class="ssfa-svf" data-trk="%1$s" data-n="%2$s" style="display:none;margin-top:6px;min-width:220px"><select style="width:100%%"><option value="1">Riconsegna stesso indirizzo</option><option value="7">Il cliente ritira in sede GLS</option><option value="3">Reso al mittente</option></select><label style="display:block;margin-top:4px">Data riconsegna <input type="date" min="%3$s"></label><input type="text" class="ssfa-svtel" value="%4$s" placeholder="telefono per il preavviso" style="width:100%%;margin-top:4px"><input type="text" class="ssfa-svnote" maxlength="65" placeholder="%6$s" style="width:100%%;margin-top:4px"><button type="button" class="button button-primary button-small ssfa-svinvia" style="margin-top:4px">%7$s</button> <span class="ssfa-svesito"></span></div></div>',
+			// Pulsanti affiancati; il modulo si apre sotto, in un riquadro con le etichette dei campi.
+			'<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">%8$s<button type="button" class="button button-small ssfa-svincola">%5$s</button>'
+			. '<div class="ssfa-svf" data-trk="%1$s" data-n="%2$s" style="display:none;flex-basis:100%%;min-width:220px;border:1px solid #dcdcde;border-radius:6px;background:#f6f7f7;padding:8px;font-size:12px">'
+			. '<label style="display:block">Cosa fare<select style="display:block;width:100%%;margin-top:2px"><option value="1">Riconsegna stesso indirizzo</option><option value="7">Il cliente ritira in sede GLS</option><option value="3">Reso al mittente</option></select></label>'
+			. '<label style="display:block;margin-top:6px">Data riconsegna<input type="date" min="%3$s" style="display:block;margin-top:2px"></label>'
+			. '<label style="display:block;margin-top:6px">Telefono per il preavviso<input type="text" class="ssfa-svtel" value="%4$s" style="display:block;width:100%%;margin-top:2px"></label>'
+			. '<label style="display:block;margin-top:6px">Note per GLS (max 65)<input type="text" class="ssfa-svnote" maxlength="65" placeholder="%6$s" style="display:block;width:100%%;margin-top:2px"></label>'
+			. '<div style="margin-top:8px"><button type="button" class="button button-primary button-small ssfa-svinvia">%7$s</button> <span class="ssfa-svesito"></span></div></div></div>',
 			esc_attr( strtoupper( $p['tracking'] ) ),
 			esc_attr( wp_create_nonce( 'ssfa_etichette' ) ),
 			esc_attr( gmdate( 'Y-m-d', current_time( 'timestamp' ) + DAY_IN_SECONDS ) ),
 			esc_attr( $tel ),
 			$flex ? '📅 Prenota consegna' : '🔓 Svincola giacenza',
 			esc_attr( $flex ? 'note per GLS (es. citofono, orari, civico corretto)' : 'note per GLS (facoltative)' ),
-			$flex ? 'Prenota con GLS' : 'Invia svincolo'
+			$flex ? 'Prenota con GLS' : 'Invia svincolo',
+			$fx
 		);
 	}
 }

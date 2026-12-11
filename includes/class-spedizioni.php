@@ -1275,7 +1275,7 @@ class SSFA_Spedizioni {
 		$h   .= $riga( 'Telefono', esc_html( ( $tel['tel'] ?? '' ) ?: ( $p['tel_cli'] ?? '' ) ) );
 		$h   .= $riga( 'Sede corriere', esc_html( $pr['Sede GLS'] ?? ( $p['tel'] ?? '' ) ) );
 		$h   .= ( ! empty( $p['point'] ) ? $riga( 'GLS Point', '📍 ' . esc_html( $p['point'] ) ) : '' );
-		$h   .= '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' . ( $p['tracking'] ? '<a class="button" href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">Tracking pubblico</a>' : '' ) . ( class_exists( 'SSFA_Gls' ) ? SSFA_Gls::bottone_svincolo( $p ) : '' ) . '</div>';
+		$h   .= '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' . ( $p['tracking'] ? '<a class="button" href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">Tracking pubblico</a>' : '' ) . '</div>'; // svincolo e FlexDelivery sono già nel riquadro del cliente qui sotto
 		if ( $p['tracking'] && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) || ( $p['entro'] && $p['entro'] < current_time( 'Y-m-d' ) && 'consegnato' !== ( $p['stato'] ?? '' ) ) ) {
 			$h .= '<div style="margin-top:8px">' . self::bottone_cliente( $p ) . '</div>';
 		}
@@ -2171,8 +2171,8 @@ jQuery(function ($) {
 			if ( 'in attesa di ritiro' === $stato && $p['spedito'] && $p['spedito'] < $ieri ) {
 				$stato = 'non affidato';
 			}
-			if ( 'giacenza' === $stato && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
-				continue; // giacenza già svincolata: niente da chiedere a GLS
+			if ( in_array( $stato, array( 'giacenza', 'problema' ), true ) && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
+				continue; // giacenza svincolata o consegna già prenotata (Prenota consegna): niente da chiedere a GLS
 			}
 			if ( in_array( $stato, array( 'giacenza', 'problema' ), true ) && class_exists( 'SSFA_Gls' ) && SSFA_Gls::flex_prenotato( $p['tracking'] ) ) {
 				continue; // il cliente ha già scelto la consegna su FlexDelivery: niente da chiedere a GLS
