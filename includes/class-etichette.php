@@ -1964,7 +1964,7 @@ class SSFA_Etichette {
 .ssfa-passi .c{width:44px;height:44px;border-radius:50%;background:#dfe6f7;color:#8a97c4;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;z-index:1}
 .ssfa-passi a.on .c{background:#061ab1;color:#fff}.ssfa-passi span{margin-top:3px;font-weight:600;color:#8a97c4;font-size:12px}.ssfa-passi a.on span{color:#061ab1}
 .ssfa-passi a:not(:last-child):after{content:"";position:absolute;top:22px;left:78px;width:68px;height:2px;background:#dfe6f7}
-.ssfa-grande{padding:14px 20px!important;font-size:15px!important;font-weight:700!important;min-width:210px;height:auto!important;border-radius:4px!important}
+.ssfa-grande{padding:14px 20px!important;font-size:15px!important;font-weight:700!important;min-width:180px;height:auto!important;border-radius:4px!important}
 .ssfa-grande.gls{background:#ffd100!important;border-color:#e0b800!important;color:#061ab1!important}.ssfa-grande.sda{background:#0b5fa5!important;border-color:#0b5fa5!important;color:#fff!important}
 .ssfa-grande:disabled{opacity:.45}
 .ssfa-pan .ssfa-barra{border-left:0;border-right:0;margin:0 0 10px}.ssfa-pan table.ssfa-tab{margin:0 12px;width:calc(100% - 24px)}.ssfa-pan .ssfa-sotto,.ssfa-pan h3{margin-left:14px;margin-right:14px}
@@ -2072,7 +2072,7 @@ class SSFA_Etichette {
 		if ( $sda_ok ) {
 			$big = array( 1 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>', 2 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button>', 3 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-affida" disabled>📦 Consegnate al corriere</button>' );
 		} else {
-			$big = array( 1 => '<button type="button" class="button ssfa-grande gls" id="ssfa-et-gls" disabled>🟡 Crea spedizioni</button>', 2 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="pdf">🖨️ Stampa etichette</button></span>', 3 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="chiudi">📤 Trasmetti a GLS</button></span>' );
+			$big = array( 1 => '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls" disabled>🟡 Crea spedizioni</button><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls-stampa" disabled title="Crea le etichette, apre subito il PDF da stampare e le porta diritte al passo 3 – Trasmetti">⚡ Crea e stampa</button></span>', 2 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="pdf">🖨️ Stampa etichette</button></span>', 3 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="chiudi">📤 Trasmetti a GLS</button></span>' );
 		}
 		echo $big[ $passo ] . '</div>'; // phpcs:ignore
 		// Cerca nelle righe del passo: ordine, nome, città, spedizione, prodotto.
@@ -2556,6 +2556,7 @@ jQuery(function ($) {
 		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length, m = scelti('#ssfa-et-stampate').length;
 		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV (' + a + ')');
 		$('#ssfa-et-gls').prop('disabled', !a).text('🟡 Crea spedizioni (' + a + ')');
+		$('#ssfa-et-gls-stampa').prop('disabled', !a).text('⚡ Crea e stampa (' + a + ')');
 		$('#ssfa-et-cestina').prop('disabled', !a).text(($('#ssfa-et-att').data('cestino') ? '♻️ Ripristina' : '🗑️ Nel cestino') + ' (' + a + ')');
 		$('#ssfa-et-stampa').prop('disabled', !n).text('🖨️ Stampa etichette (' + n + ')');
 		$('#ssfa-et-ristampa').prop('disabled', !m).text('🖨️ Ristampa (' + m + ')');

@@ -1219,6 +1219,7 @@ class SSFA_Gls {
 		$amz = SSFA_Etichette::stato_amazon( $att );
 		$gia = self::da_so();
 		$fix = (array) get_option( self::FIX, array() );
+		$nuove = array();
 		// Indirizzo corretto a mano dal riquadro "Da sistemare" (vale solo per l'etichetta GLS).
 		$nuovo = array();
 		foreach ( array( 'indirizzo', 'localita', 'cap', 'provincia' ) as $c ) {
@@ -1315,10 +1316,23 @@ class SSFA_Gls {
 				}
 				continue;
 			}
-			$ok[] = $r[0] . ( $r[1] ? ' (' . $r[1] . ')' : '' );
+			$ok[]    = $r[0] . ( $r[1] ? ' (' . $r[1] . ')' : '' );
+			$nuove[] = (string) $r[0];
 			unset( $fix[ (int) $s['id'] ] );
 		}
 		update_option( self::FIX, $fix, false );
+		if ( ! empty( $_POST['stampa'] ) && $nuove ) {
+			// "Crea e stampa": il PDF si apre subito, quindi le etichette vanno dritte al passo 3 – Trasmetti.
+			$tutte = (array) get_option( self::OPZ, array() );
+			foreach ( $nuove as $t ) {
+				if ( isset( $tutte[ $t ] ) ) {
+					$tutte[ $t ]['stampata'] = current_time( 'Y-m-d H:i:s' );
+				}
+			}
+			update_option( self::OPZ, $tutte, false );
+			$msg = sprintf( '%d etichette GLS create e mandate in stampa.', count( $ok ) ) . ( $err ? ' Non create: ' . implode( ' · ', $err ) . '.' : '' );
+			wp_send_json_success( array( 'msg' => $msg, 'trk' => $nuove ) );
+		}
 		$msg = sprintf( '%d etichette GLS create.', count( $ok ) ) . ( $err ? ' Non create: ' . implode( ' · ', $err ) . '.' : '' ) . ( $ok ? ' Ricordati di chiudere la giornata prima del ritiro.' : '' );
 		$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
 	}
@@ -1831,6 +1845,7 @@ class SSFA_Gls {
 <script>
 jQuery(function ($) {
 	var nonce = <?php echo wp_json_encode( $non ); ?>, file = <?php echo wp_json_encode( $url ); ?>;
+	var mmDef = <?php echo wp_json_encode( $mm ); ?>, foglioDef = <?php echo wp_json_encode( '0' !== (string) get_user_meta( get_current_user_id(), 'ssfa_foglio_ordine', true ) ); ?>;
 	var base = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=gls' ) ); ?>, oggi = <?php echo wp_json_encode( current_time( 'Y-m-d' ) ); ?>;
 	var dist = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=gls&_wpnonce=' . $non ) ); ?>, aff = <?php echo wp_json_encode( admin_url( 'admin.php?page=ssfa-etichette&vista=affidate' ) ); ?>;
 	$('#ssfa-gls-verifica').on('click', function () {
@@ -1853,7 +1868,7 @@ jQuery(function ($) {
 		var $es = $('.ssfa-gls-esito'); $b.prop('disabled', true); $es.text('Attendere…');
 		$('html,body').animate({ scrollTop: $es.offset().top - 120 }, 200);
 		$.ajax({ url: ajaxurl, method: 'POST', timeout: 300000, data: $.extend({ action: 'ssfa_gls_ws', _ajax_nonce: nonce }, d) }).done(function (r) {
-			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? (r.data.msg || r.data) : 'errore'));
 			if (r && r.success && dopo) { setTimeout(function () { dopo(r); }, 1500); return; }
 			if (!(r && r.success) && male) { male(); }
 			setTimeout(function () { location.reload(); }, r && r.success ? 2500 : 6000);
@@ -1910,12 +1925,25 @@ jQuery(function ($) {
 		var unisci = function () { chiama({ op: 'genera', unisci: 1, ids: ids.concat(so), peso: $('#ssfa-et-peso').val() || 2 }, $b, function () { location.href = base + '&passo=2'; }); };
 		if (trk.length) { chiama({ op: 'elimina', trk: trk }, $b, unisci); } else { unisci(); }
 	});
-	$('#ssfa-et-gls').on('click', function () {
+	$('#ssfa-et-gls, #ssfa-et-gls-stampa').on('click', function () {
 		var ids = $('#ssfa-et-att tbody input:checked').map(function () { return this.value; }).get();
 		if (!ids.length) { return; }
+		var subito = this.id === 'ssfa-et-gls-stampa';
 		var no = $('#ssfa-et-att tbody input:checked').filter(function () { return $(this).closest('tr').data('nogls'); }).length;
-		if (!confirm('Creare ' + (ids.length - no) + ' etichette GLS?' + (no ? ' ' + no + ' sono isole: restano per SDA.' : '') + ' Le spedizioni senza peso useranno ' + $('#ssfa-et-peso').val() + ' kg per collo.')) { return; }
-		chiama({ op: 'genera', ids: ids, peso: $('#ssfa-et-peso').val() }, $(this), function () { location.href = base + '&passo=2'; });
+		if (!confirm('Creare ' + (ids.length - no) + ' etichette GLS' + (subito ? ' e stamparle subito' : '') + '?' + (no ? ' ' + no + ' sono isole: restano per SDA.' : '') + ' Le spedizioni senza peso useranno ' + $('#ssfa-et-peso').val() + ' kg per collo.' + (subito ? '\nSi apre il PDF da stampare e le etichette passano diritte al passo 3 – Trasmetti.' : ''))) { return; }
+		if (!subito) {
+			chiama({ op: 'genera', ids: ids, peso: $('#ssfa-et-peso').val() }, $(this), function () { location.href = base + '&passo=2'; });
+			return;
+		}
+		// La finestra del PDF si apre subito (al clic), così il browser non la blocca; poi si riempie.
+		var w = window.open('', 'ssfa-gls-pdf');
+		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Creo le etichette GLS e preparo il PDF…</p>'); }
+		chiama({ op: 'genera', stampa: 1, ids: ids, peso: $('#ssfa-et-peso').val() }, $(this), function (r) {
+			var t = (r.data && r.data.trk) || [], u = file + '&formato=unico&mm=' + String(mmDef).replace(/[^0-9x]/g, '') + (foglioDef ? '&foglio=1' : '') + '&trk=' + t.join(',');
+			if (w) { w.location = u; } else { window.open(u, '_blank'); }
+			// Se qualcuna non è stata creata, il messaggio resta a video qualche secondo in più.
+			setTimeout(function () { location.href = base + '&passo=3'; }, /Non create/.test(r.data.msg || '') ? 6000 : 0);
+		}, function () { if (w) { w.close(); } });
 	});
 });
 </script>
