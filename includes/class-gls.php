@@ -2135,6 +2135,27 @@ jQuery(function ($) {
 		return $fl[ $trk ]['fatto'];
 	}
 
+	/** Primo giorno lavorativo dopo oggi (no sabato, domenica e festività nazionali): per la riconsegna. */
+	public static function primo_giorno_utile() {
+		$feste = array( '01-01', '01-06', '04-25', '05-01', '06-02', '08-15', '11-01', '12-08', '12-25', '12-26' );
+		$t     = current_time( 'timestamp' );
+		$anno  = (int) gmdate( 'Y', $t );
+		// Lunedì dell'Angelo (Pasqua col metodo di Gauss/Meeus).
+		$a      = $anno % 19;
+		$b      = intdiv( $anno, 100 );
+		$c      = $anno % 100;
+		$h      = ( 19 * $a + $b - intdiv( $b, 4 ) - intdiv( $b - intdiv( $b + 8, 25 ) + 1, 3 ) + 15 ) % 30;
+		$l      = ( 32 + 2 * ( $b % 4 ) + 2 * intdiv( $c, 4 ) - $h - $c % 4 ) % 7;
+		$m      = intdiv( $a + 11 * $h + 22 * $l, 451 );
+		$mese   = intdiv( $h + $l - 7 * $m + 114, 31 );
+		$giorno = ( ( $h + $l - 7 * $m + 114 ) % 31 ) + 1;
+		$feste[] = gmdate( 'm-d', gmmktime( 0, 0, 0, $mese, $giorno + 1, $anno ) );
+		do {
+			$t += DAY_IN_SECONDS;
+		} while ( (int) gmdate( 'N', $t ) >= 6 || in_array( gmdate( 'm-d', $t ), $feste, true ) );
+		return gmdate( 'Y-m-d', $t );
+	}
+
 	public static function bottone_svincolo( $p ) {
 		if ( ! self::attivo() || false === stripos( (string) ( $p['corriere'] ?? '' ), 'gls' ) ) {
 			return '';
@@ -2160,7 +2181,9 @@ jQuery(function ($) {
 				. 'if(!confirm("Inviare a GLS la disposizione per la spedizione "+t+": "+txt+"?"))return;var $b=$(this).prop("disabled",true),$es=$f.find(".ssfa-svesito").text("Invio…");'
 				. '$.post(ajaxurl,{action:"ssfa_gls_ws",_ajax_nonce:$f.data("n"),op:"svincolo",trk:t,tipo:tipo,data:d,tel:$f.find(".ssfa-svtel").val(),note:$f.find(".ssfa-svnote").val()},function(r){$es.text((r&&r.success?"✅ ":"❌ ")+(r&&r.data?r.data:"errore"));if(!(r&&r.success)){$b.prop("disabled",false);}}).fail(function(){$es.text("❌ errore di rete");$b.prop("disabled",false);});});});</script>';
 		}
-		$tel = preg_replace( '/\D/', '', (string) ( $p['tel_cli'] ?? '' ) );
+		// Telefono per il preavviso: quello del cliente, o quello salvato con l'etichetta.
+		$tel = preg_replace( '/\D/', '', (string) ( ( $p['tel_cli'] ?? '' ) ?: ( ( (array) get_option( 'ssfa_so_tel', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['tel'] ?? '' ) ) );
+		$tel = ( 12 === strlen( $tel ) && 0 === strpos( $tel, '39' ) ) ? substr( $tel, 2 ) : $tel;
 		if ( $flex && ( $vista = self::flex_prenotato( $p['tracking'] ) ) ) { // phpcs:ignore
 			// Il cliente ha già scelto su FlexDelivery: niente altre disposizioni (si sovrapporrebbero alla sua).
 			$fl = ( (array) get_option( 'ssfa_gls_flex', array() ) )[ strtoupper( (string) $p['tracking'] ) ]['url'] ?? '';
@@ -2185,13 +2208,13 @@ jQuery(function ($) {
 			'<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">%8$s<button type="button" class="button button-small ssfa-svincola">%5$s</button>'
 			. '<div class="ssfa-svf" data-trk="%1$s" data-n="%2$s" style="display:none;flex-basis:100%%;min-width:220px;border:1px solid #dcdcde;border-radius:6px;background:#f6f7f7;padding:8px;font-size:12px">'
 			. '<label style="display:block">Cosa fare<select style="display:block;width:100%%;margin-top:2px"><option value="1">Riconsegna stesso indirizzo</option><option value="7">Il cliente ritira in sede GLS</option><option value="3">Reso al mittente</option></select></label>'
-			. '<label style="display:block;margin-top:6px">Data riconsegna<input type="date" min="%3$s" style="display:block;margin-top:2px"></label>'
+			. '<label style="display:block;margin-top:6px">Data riconsegna<input type="date" min="%3$s" value="%3$s" style="display:block;margin-top:2px"></label>'
 			. '<label style="display:block;margin-top:6px">Telefono per il preavviso<input type="text" class="ssfa-svtel" value="%4$s" style="display:block;width:100%%;margin-top:2px"></label>'
 			. '<label style="display:block;margin-top:6px">Note per GLS (max 65)<input type="text" class="ssfa-svnote" maxlength="65" placeholder="%6$s" style="display:block;width:100%%;margin-top:2px"></label>'
 			. '<div style="margin-top:8px"><button type="button" class="button button-primary button-small ssfa-svinvia">%7$s</button> <span class="ssfa-svesito"></span></div></div></div>',
 			esc_attr( strtoupper( $p['tracking'] ) ),
 			esc_attr( wp_create_nonce( 'ssfa_etichette' ) ),
-			esc_attr( gmdate( 'Y-m-d', current_time( 'timestamp' ) + DAY_IN_SECONDS ) ),
+			esc_attr( self::primo_giorno_utile() ),
 			esc_attr( $tel ),
 			$flex ? '📅 Prenota consegna' : '🔓 Svincola giacenza',
 			esc_attr( $flex ? 'note per GLS (es. citofono, orari, civico corretto)' : 'note per GLS (facoltative)' ),
