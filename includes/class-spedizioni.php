@@ -1538,19 +1538,25 @@ jQuery(function ($) {
 		$c   = self::contatto( $p['ordine'] );
 		$ord = esc_attr( $p['ordine'] );
 		if ( ! $c ) {
-			return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px;color:#8c8f94">non ancora contattato · <a href="#" class="ssfa-cont-risp">✅ ha risposto</a>' . self::link_consegnato( $p ) . '</div>';
+			return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px;color:#8c8f94">non ancora contattato' . self::azioni_contatto( $p, true ) . '</div>';
 		}
 		$giorni = (int) floor( ( current_time( 'timestamp' ) - strtotime( $c['data'] ) ) / DAY_IN_SECONDS );
 		$quando = wp_date( 'd/m H:i', strtotime( $c['data'] ) );
 		if ( 'risposto' === $c['esito'] ) {
 			$t = '<span class="ssfa-pill verde">✅ ha risposto ' . esc_html( $quando ) . '</span>' . ( ! empty( $c['nota'] ) ? ' <small>' . esc_html( $c['nota'] ) . '</small>' : '' );
 		} else {
-			$t = '<span class="ssfa-pill blu">💬 contattato ' . esc_html( $quando ) . '</span> <a href="#" class="ssfa-cont-risp">✅ ha risposto</a>';
+			$t = '<span class="ssfa-pill blu">💬 contattato ' . esc_html( $quando ) . '</span>';
 		}
 		if ( $giorni >= 3 && 'consegnato' !== ( $p['stato'] ?? '' ) ) {
 			$t .= ' <span class="ssfa-pill rosso" title="Sono passati ' . $giorni . ' giorni e il pacco non è ancora consegnato">⏰ ricontatta</span>';
 		}
-		return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px">' . $t . ' <a href="#" class="ssfa-cont-annulla" title="Cancella" style="color:#8c8f94">✕</a>' . self::link_consegnato( $p ) . '</div>';
+		return '<div class="ssfa-contatto" data-o="' . $ord . '" style="margin-top:4px;font-size:11px">' . $t . ' <a href="#" class="ssfa-cont-annulla" title="Cancella" style="color:#8c8f94">✕</a>' . self::azioni_contatto( $p, 'risposto' !== $c['esito'] ) . '</div>';
+	}
+
+	/** Riga di pulsanti "Segna: …" sotto lo stato del contatto (sono azioni, non stati). */
+	private static function azioni_contatto( $p, $risp ) {
+		$b = ( $risp ? '<a href="#" class="button button-small ssfa-cont-risp" title="Segna che il cliente ti ha risposto (con una nota facoltativa)">✍️ Segna: ha risposto</a>' : '' ) . self::link_consegnato( $p );
+		return '' === $b ? '' : '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;align-items:center">' . $b . '</div>';
 	}
 
 	/** «Già consegnato» per i pacchi che il corriere non aggiorna (es. ritirato al GLS Point), o l'annullamento. */
@@ -1559,9 +1565,9 @@ jQuery(function ($) {
 			return '';
 		}
 		if ( isset( ( (array) get_option( self::MANUALE, array() ) )[ (string) $p['tracking'] ] ) ) {
-			return '<br><span class="ssfa-pill verde">📦 consegnato (segnato a mano)</span> <a href="#" class="ssfa-cont-noncons" title="Torna allo stato del corriere" style="color:#8c8f94">annulla</a>';
+			return '<span class="ssfa-pill verde">📦 consegnato (segnato a mano)</span> <a href="#" class="ssfa-cont-noncons" title="Torna allo stato del corriere" style="color:#8c8f94">annulla</a>';
 		}
-		return 'consegnato' === ( $p['stato'] ?? '' ) ? '' : '<br><a href="#" class="ssfa-cont-cons" title="Il cliente ha già il pacco ma il corriere non ha aggiornato lo stato: lo archivia tra i consegnati">📦 già consegnato</a>';
+		return 'consegnato' === ( $p['stato'] ?? '' ) ? '' : '<a href="#" class="button button-small ssfa-cont-cons" title="Il cliente ha già il pacco ma il corriere non ha aggiornato lo stato: lo archivia tra i consegnati">📦 Segna: consegnato</a>';
 	}
 
 	public static function ajax_contatto() {
