@@ -2126,31 +2126,47 @@ jQuery(function ($) {
 			$n            = count( $x['pacchi'] );
 			$x['email']   = self::email_sede( $sede );
 			$x['oggetto'] = 'Giacenze e problemi di consegna - sede ' . ucwords( strtolower( $sede ) ) . ' - ' . $n . ( 1 === $n ? ' spedizione' : ' spedizioni' ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . $nome;
-			$x['html']    = self::html_sede( $sede, $x['pacchi'] );
+			$x['html']    = self::html_sede( $sede, $x['pacchi'], self::cc_mia_sede() );
 		}
 		unset( $x );
 		return $sedi;
 	}
 
 	/** Testo HTML della mail a una sede GLS per i suoi pacchi (giacenze e problemi), con le istruzioni per ognuno. */
-	private static function html_sede( $sede, $pacchi ) {
+	private static function html_sede( $sede, $pacchi, $cc_sede = true ) {
 		$s    = ssfa_settings();
 		$e    = fn( $t ) => esc_html( (string) $t );
 		$nome = $s['gls_nome'] ? $s['gls_nome'] : get_bloginfo( 'name' );
 		$cod  = $s['gls_cliente'] ? 'codice cliente ' . $s['gls_cliente'] . ( $s['gls_sede'] ? ', sede ' . $s['gls_sede'] : '' ) : '';
-		$td   = 'padding:7px 9px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:13px;';
-		$th   = 'padding:7px 9px;border-bottom:2px solid #d0d5dd;text-align:left;font-size:12px;color:#475467;';
 		$n    = count( $pacchi );
-		$h   = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:820px;">';
-		$h  .= '<p style="font-size:14px;margin:0 0 12px;">Buongiorno sede di ' . $e( ucwords( strtolower( $sede ) ) ) . ',<br>sono ' . $e( $nome ) . ( $cod ? ' (' . $e( $cod ) . ')' : '' ) . '. Vi segnalo ' . ( 1 === $n ? 'una spedizione in consegna nella vostra zona che risulta' : $n . ' spedizioni in consegna nella vostra zona che risultano' ) . ' in giacenza o con problemi di consegna. Qui sotto trovate l\'indirizzo completo dell\'ordine e il telefono del destinatario: vi chiedo di verificare e riprogrammare la consegna. La mia sede è in copia.</p>';
-		$h  .= '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' . $th . '">Spedizione</th><th style="' . $th . '">Rif. ordine</th><th style="' . $th . '">Spedita</th><th style="' . $th . '">Destinatario</th><th style="' . $th . '">Situazione</th><th style="' . $th . '">Cosa vi chiediamo</th></tr>';
+		// Una scheda per spedizione (si legge bene anche dal telefono), non una tabella larga.
+		$tit  = 'margin:12px 0 3px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#667085;font-weight:600;';
+		$h    = '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828;max-width:640px;font-size:14px;line-height:1.45;">';
+		$h   .= '<p style="margin:0 0 6px;">Buongiorno sede di ' . $e( ucwords( strtolower( $sede ) ) ) . ',</p>';
+		$h   .= '<p style="margin:0 0 16px;">sono ' . $e( $nome ) . ( $cod ? ' (' . $e( $cod ) . ')' : '' ) . '. Vi segnalo ' . ( 1 === $n ? 'una spedizione in consegna nella vostra zona che risulta' : $n . ' spedizioni in consegna nella vostra zona che risultano' ) . ' in giacenza o con problemi di consegna: qui sotto trovate l\'indirizzo completo dell\'ordine, il telefono del destinatario e cosa vi chiedo di fare.' . ( $cc_sede ? ' La mia sede è in copia.' : '' ) . '</p>';
 		foreach ( $pacchi as $p ) {
 			list( $mot, $istr ) = self::istruzioni_sede( $p );
-			$sit = trim( ( $p['quando'] ?? '' ) . ' ' . ( $p['luogo'] ?? '' ) ) . ': ' . ( $p['evento'] ?? '' ) . ( '' !== $mot ? ' (' . $mot . ')' : '' );
-			$ist = implode( '<br>', array_map( fn( $r ) => 0 === strpos( $r, 'CORREZIONE' ) ? '<b style="color:#b42318">' . $e( $r ) . '</b>' : $e( $r ), $istr ) );
-			$h  .= '<tr><td style="' . $td . 'white-space:nowrap;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;font-weight:600;">' . $e( $p['tracking'] ) . '</a></td><td style="' . $td . 'white-space:nowrap;">' . $e( $p['ordine'] ) . '</td><td style="' . $td . 'white-space:nowrap;">' . $e( self::data( $p['spedito'] ) ) . '</td><td style="' . $td . '">' . self::destinazione( $p ) . '</td><td style="' . $td . '">' . $e( $sit ) . ( ! empty( $p['entro'] ) ? '<br><span style="color:#667085;font-size:12px;">Consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) . '</span>' : '' ) . '</td><td style="' . $td . '">' . $ist . '</td></tr>';
+			$sit  = trim( ( $p['quando'] ?? '' ) . ' · ' . ( $p['luogo'] ?? '' ), ' ·' );
+			$corr = array_values( array_filter( $istr, fn( $r ) => 0 === strpos( $r, 'CORREZIONE' ) ) );
+			$alt  = array_values( array_filter( $istr, fn( $r ) => 0 !== strpos( $r, 'CORREZIONE' ) ) );
+			$h   .= '<div style="border:1px solid #d0d5dd;border-radius:10px;padding:14px 16px;margin:0 0 16px;">';
+			$h   .= '<div style="font-size:16px;font-weight:700;"><a href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" style="color:#175cd3;text-decoration:none;">' . $e( $p['tracking'] ) . '</a></div>';
+			$h   .= '<div style="color:#475467;font-size:13px;margin-top:2px;">Ordine ' . $e( $p['ordine'] ) . ' · spedita il ' . $e( self::data( $p['spedito'] ) ) . ( ! empty( $p['entro'] ) ? ' · consegna promessa entro il ' . $e( self::data( $p['entro'] ) ) : '' ) . '</div>';
+			$h   .= '<div style="' . $tit . '">Situazione</div><div>' . ( '' !== $sit ? '<span style="color:#475467;">' . $e( $sit ) . '</span><br>' : '' ) . '<b>' . $e( $p['evento'] ?? '' ) . '</b>' . ( '' !== $mot ? ' <span style="color:#b54708;">(' . $e( $mot ) . ')</span>' : '' ) . '</div>';
+			$h   .= '<div style="' . $tit . '">Destinatario</div><div>' . self::destinazione( $p ) . '</div>';
+			if ( $corr ) {
+				$h .= '<div style="margin:12px 0 0;padding:10px 12px;border-radius:8px;background:#fef3f2;border:1px solid #fecdca;color:#b42318;"><b>Correzione indirizzo</b><br>' . $e( trim( preg_replace( '/^CORREZIONE INDIRIZZO:\s*/', '', $corr[0] ) ) ) . '</div>';
+			}
+			if ( $alt ) {
+				$h .= '<div style="' . $tit . '">Cosa vi chiediamo</div><ul style="margin:0;padding-left:18px;">';
+				foreach ( $alt as $r ) {
+					$h .= '<li style="margin:0 0 4px;">' . $e( $r ) . '</li>';
+				}
+				$h .= '</ul>';
+			}
+			$h .= '</div>';
 		}
-		$h          .= '</table><p style="margin:24px 0 0;font-size:14px;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
+		$h .= '<p style="margin:20px 0 0;">Grazie e buon lavoro,<br><b>' . $e( $nome ) . '</b>' . ( $cod ? '<br><span style="color:#475467;font-size:13px;">' . $e( ucfirst( $cod ) ) . '</span>' : '' ) . '</p></div>';
 		return $h;
 	}
 
@@ -2165,7 +2181,8 @@ jQuery(function ($) {
 		$nota = ( (array) get_option( self::NOTE_SEDE, array() ) )[ $p['tracking'] ] ?? '';
 		$out  = ' <button type="button" class="button button-small ssfa-sm-ap" title="Scrivi alla sede GLS di ' . esc_attr( ucwords( strtolower( $sd['nome'] ) ) ) . ' per questa spedizione">✉️</button>'
 			. '<div class="ssfa-sm" data-trk="' . esc_attr( $p['tracking'] ) . '" data-n="' . esc_attr( wp_create_nonce( 'ssfa_ajax' ) ) . '" style="display:none;margin-top:6px;border:1px solid #dcdcde;border-radius:6px;background:#f6f7f7;padding:8px;font-size:12px">'
-			. '<div style="margin-bottom:4px">A: <b>' . esc_html( '' !== $em ? $em : 'email cercata all\'invio' ) . '</b> · in copia la tua sede e tu' . ( $gia ? ' · <span style="color:#b54708">già scritto il ' . esc_html( gmdate( 'd/m', strtotime( $gia ) ) ) . '</span>' : '' ) . '</div>'
+			. '<div style="margin-bottom:4px">A: <b>' . esc_html( '' !== $em ? $em : 'email cercata all\'invio' ) . '</b> · in copia tu' . ( $gia ? ' · <span style="color:#b54708">già scritto il ' . esc_html( gmdate( 'd/m', strtotime( $gia ) ) ) . '</span>' : '' ) . '</div>'
+			. '<label style="display:block;margin-bottom:6px"><input type="checkbox" class="ssfa-sm-cc" value="1"' . checked( self::cc_mia_sede(), true, false ) . '> In copia la mia sede GLS</label>'
 			. '<label style="display:block">Note da aggiungere (facoltative)<textarea class="ssfa-sm-nota" rows="3" maxlength="500" style="display:block;width:100%;margin-top:2px" placeholder="es. citofono Rossi, consegnare dopo le 15, il cliente è stato avvisato">' . esc_textarea( $nota ) . '</textarea></label>'
 			. '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button type="button" class="button button-small ssfa-sm-go" data-op="ant">👁️ Anteprima</button><button type="button" class="button button-primary button-small ssfa-sm-go" data-op="inv">✉️ Invia alla sede</button><span class="ssfa-sm-esito"></span></div></div>';
 		static $js = false;
@@ -2173,7 +2190,7 @@ jQuery(function ($) {
 			$js   = true;
 			$out .= '<script>jQuery(function($){if(window.ssfaSm){return;}window.ssfaSm=1;$(document).on("click",".ssfa-sm-ap",function(){$(this).nextAll(".ssfa-sm").first().toggle();});'
 				. '$(document).on("click",".ssfa-sm-go",function(){var $f=$(this).closest(".ssfa-sm"),op=$(this).data("op"),$es=$f.find(".ssfa-sm-esito");if(op==="inv"&&!confirm("Inviare la mail alla sede GLS per "+$f.data("trk")+"?"))return;var w=op==="ant"?window.open("","ssfa-sm-anteprima"):null;$es.text(op==="ant"?"Preparo…":"Invio…");'
-				. '$.post(ajaxurl,{action:"ssfa_sede_una",_ajax_nonce:$f.data("n"),trk:$f.data("trk"),nota:$f.find(".ssfa-sm-nota").val(),op:op},function(r){if(!(r&&r.success)){$es.text("❌ "+(r&&r.data?r.data:"errore"));if(w){w.close();}return;}if(op==="ant"){$es.text("");if(w){w.document.open();w.document.write(r.data);w.document.close();}}else{$es.text("✅ "+r.data);}}).fail(function(){$es.text("❌ errore di rete");if(w){w.close();}});});});</script>';
+				. '$.post(ajaxurl,{action:"ssfa_sede_una",_ajax_nonce:$f.data("n"),trk:$f.data("trk"),nota:$f.find(".ssfa-sm-nota").val(),cc:$f.find(".ssfa-sm-cc").is(":checked")?1:0,op:op},function(r){if(!(r&&r.success)){$es.text("❌ "+(r&&r.data?r.data:"errore"));if(w){w.close();}return;}if(op==="ant"){$es.text("");if(w){w.document.open();w.document.write(r.data);w.document.close();}}else{$es.text("✅ "+r.data);}}).fail(function(){$es.text("❌ errore di rete");if(w){w.close();}});});});</script>';
 		}
 		return $out;
 	}
@@ -2197,7 +2214,8 @@ jQuery(function ($) {
 			wp_send_json_error( 'Spedizione o sede GLS non trovata.' );
 		}
 		self::salva_nota_sede( $trk, sanitize_textarea_field( wp_unslash( $_POST['nota'] ?? '' ) ) );
-		$html = self::html_sede( $sd['nome'], array( $p ) );
+		$cc   = ! empty( $_POST['cc'] );
+		$html = self::html_sede( $sd['nome'], array( $p ), $cc );
 		if ( 'inv' !== $op ) {
 			wp_send_json_success( $html );
 		}
@@ -2211,8 +2229,9 @@ jQuery(function ($) {
 		if ( $mio ) {
 			$head[] = 'Reply-To: ' . ( $s['gls_nome'] ? $s['gls_nome'] . ' <' . $mio . '>' : $mio );
 		}
-		foreach ( self::cc_sedi() as $cc ) {
-			$head[] = 'Cc: ' . $cc;
+		update_option( 'ssfa_sede_cc_mia', $cc ? 1 : 0, false ); // ricorda la scelta (vale anche per le mail automatiche)
+		foreach ( self::cc_sedi( $cc ) as $x ) {
+			$head[] = 'Cc: ' . $x;
 		}
 		$ogg = 'Spedizione ' . $trk . ' - sede ' . ucwords( strtolower( $sd['nome'] ) ) . ( $s['gls_cliente'] ? ' - cliente ' . $s['gls_cliente'] : '' ) . ' - ' . ( $s['gls_nome'] ? $s['gls_nome'] : get_bloginfo( 'name' ) );
 		if ( ! wp_mail( array_map( 'trim', explode( ',', $em ) ), $ogg, $html, $head ) ) {
@@ -2221,14 +2240,20 @@ jQuery(function ($) {
 		$fatti         = (array) get_option( self::SEDI_INVIATE, array() );
 		$fatti[ $trk ] = gmdate( 'Y-m-d' );
 		update_option( self::SEDI_INVIATE, $fatti, false );
-		wp_send_json_success( 'Inviata a ' . $em . ' (in copia la tua sede e tu).' );
+		wp_send_json_success( 'Inviata a ' . $em . ( $cc ? ' (in copia la tua sede e tu).' : ' (in copia tu).' ) );
 	}
 
 	/** In copia alle mail per le sedi: la tua sede GLS (A e Cc delle impostazioni) e te. */
-	public static function cc_sedi() {
+	public static function cc_sedi( $con_sede = null ) {
 		$s   = ssfa_settings();
 		$mio = trim( explode( ',', ssfa_email_lista( $s['alert_email'] ) )[0] );
-		return array_values( array_unique( array_filter( array_map( 'trim', explode( ',', ssfa_email_lista( $s['gls_email'] ) . ',' . ssfa_email_lista( $s['gls_email_cc'] ) . ',' . $mio ) ) ) ) );
+		$con = null === $con_sede ? self::cc_mia_sede() : (bool) $con_sede;
+		return array_values( array_unique( array_filter( array_map( 'trim', explode( ',', ( $con ? ssfa_email_lista( $s['gls_email'] ) . ',' . ssfa_email_lista( $s['gls_email_cc'] ) . ',' : '' ) . $mio ) ) ) ) );
+	}
+
+	/** Mettere in copia la propria sede GLS nelle mail alle sedi? (ultima scelta fatta, di base sì) */
+	public static function cc_mia_sede() {
+		return (bool) get_option( 'ssfa_sede_cc_mia', 1 );
 	}
 
 	const NOTE_SEDE = 'ssfa_gls_note_sede'; // tracking => nota scritta a mano per la sede
