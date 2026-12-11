@@ -1261,7 +1261,7 @@ class SSFA_Spedizioni {
 		$riga = fn( $t, $v ) => '' === trim( (string) $v ) ? '' : '<div style="border-bottom:1px solid #e5e7eb;padding:5px 0"><strong>' . esc_html( $t ) . ':</strong> ' . $v . '</div>';
 		$h    = '<div class="ssfa-box" style="padding:0;overflow:hidden">';
 		$h   .= '<div style="background:' . $col . ';color:#fff;padding:10px 12px;display:flex;align-items:center;gap:10px"><span style="font-weight:800;font-size:16px">' . ( $sda ? 'SDA' : 'GLS<span style="color:#ffd100">.</span>' ) . '</span><span style="font-size:14px">' . esc_html( $p['tracking'] ?: 'non ancora spedito' ) . '</span>' . ( $p['tracking'] ? ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $p['tracking'] ) . '" title="Copia">⧉</button>' : '' ) . '<button type="button" class="button button-small ssfa-trk-chiudi" style="margin-left:auto" title="Chiudi">✕</button></div>';
-		$h   .= '<div style="background:#eef2fb;padding:8px 12px"><strong>Stato:</strong> ' . self::pill( $p ) . ( ! empty( $p['evento'] ) ? '<div class="ssfa-sotto" style="margin:4px 0 0">' . esc_html( $p['quando'] . ' · ' . $p['evento'] ) . '</div>' : '' ) . '</div>';
+		$h   .= '<div style="background:#eef2fb;padding:8px 12px"><strong>Stato:</strong> ' . self::pill( $p ) . self::chip_costo( $p, $pr ) . ( ! empty( $p['evento'] ) ? '<div class="ssfa-sotto" style="margin:4px 0 0">' . esc_html( $p['quando'] . ' · ' . $p['evento'] ) . '</div>' : '' ) . '</div>';
 		$h   .= '<div style="padding:6px 12px">';
 		$cp   = fn( $t ) => ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $t ) . '" title="Copia ' . esc_attr( $t ) . '">⧉</button>';
 		$h   .= $riga( 'Ordine', 'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' <a class="button button-small" href="https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&amp;ss=' . rawurlencode( $p['ordine'] ) . '" target="_blank" rel="noopener" title="Messaggi con l\'acquirente su Seller Central">✉️</a> (Amazon)' : '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">n. ' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' (sito)' );
@@ -1394,6 +1394,37 @@ jQuery(function ($) {
 	}
 
 	/** Etichetta colorata dello stato del pacco. */
+	/**
+	 * Costo della spedizione accanto allo stato: quello vero dal bordero GLS caricato (nolo + ZTL + altri addebiti,
+	 * senza carburante e IVA), altrimenti la stima del plugin dal peso.
+	 */
+	private static function chip_costo( $p, $pr = array() ) {
+		if ( empty( $p['tracking'] ) ) {
+			return '';
+		}
+		$trk = strtoupper( (string) $p['tracking'] );
+		if ( ! self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Gls' ) ) {
+			foreach ( (array) get_option( SSFA_Gls::BORDERO, array() ) as $mese => $b ) {
+				$r = $b['righe'][ $trk ] ?? null;
+				if ( $r ) {
+					$tot = (float) ( $r['nolo'] ?? 0 ) + (float) ( $r['ztl'] ?? 0 ) + (float) ( $r['altro'] ?? 0 );
+					$det = 'Bordero GLS ' . $mese . ': nolo ' . number_format_i18n( (float) $r['nolo'], 2 ) . ( (float) $r['ztl'] ? ' + ZTL ' . number_format_i18n( (float) $r['ztl'], 2 ) : '' ) . ( (float) $r['altro'] ? ' + altro ' . number_format_i18n( (float) $r['altro'], 2 ) : '' ) . ' € (senza carburante e IVA), ' . $r['peso'] . ' kg';
+					return ' <span class="ssfa-pill" style="background:#f0f0f1;color:#1d2327" title="' . esc_attr( $det ) . '">💶 ' . esc_html( number_format_i18n( $tot, 2 ) ) . ' €</span>';
+				}
+			}
+		}
+		// Stima: peso dalla prova di consegna o dall'etichetta.
+		$kg    = (float) str_replace( ',', '.', (string) ( $pr['Peso (kg)'] ?? ( $pr['Peso dichiarato'] ?? '' ) ) ); // GLS / SDA
+		$colli = max( 1, (int) ( $pr['Colli'] ?? 1 ) );
+		if ( $kg <= 0 || ! class_exists( 'SSFA_Etichette' ) ) {
+			return '';
+		}
+		$cr  = self::is_sda( $p['corriere'] ) ? 'sda' : 'gls';
+		$cap = preg_match( '/\b(\d{5})\b/', (string) ( $pr['CAP'] ?? ( $pr['CAP e città'] ?? ( $p['citta'] ?? '' ) ) ), $m ) ? $m[1] : '';
+		$st  = SSFA_Etichette::costo( $cr, $kg / $colli, $colli, 'sda' === $cr ? array( 'dis' => SSFA_Etichette::sda_dis( $cap ), 'scs' => SSFA_Etichette::is_scs( $cap ) ) : array() );
+		return null === $st ? '' : ' <span class="ssfa-pill" style="background:#f0f0f1;color:#646970" title="Stima del plugin dal peso (' . esc_attr( $kg ) . ' kg): il costo vero arriva col bordero">💶 ≈ ' . esc_html( number_format_i18n( $st, 2 ) ) . ' €</span>';
+	}
+
 	/** Bollino dello stato di una spedizione dal tracking già salvato (pacchi in corso e archivio degli ultimi 3 mesi), '' se non noto. */
 	public static function pill_tracking( $trk ) {
 		static $mappa = null, $mesi = 3;
