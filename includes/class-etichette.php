@@ -1674,7 +1674,8 @@ class SSFA_Etichette {
 
 	/** Supplemento fisso della fascia (es. SCS di SDA) per un collo di quel peso. */
 	public static function extra_fascia( $corriere, $peso ) {
-		$f = (array) ( self::corrieri()[ $corriere ]['fasce'] ?? array() );
+		$peso = round( (float) $peso, 1 ); // come il corriere: 2,04 kg vale "fino a 2 kg"
+		$f    = (array) ( self::corrieri()[ $corriere ]['fasce'] ?? array() );
 		usort( $f, fn( $a, $b ) => $a[0] <=> $b[0] );
 		foreach ( $f as $x ) {
 			if ( (float) $peso <= (float) $x[0] + 0.0001 ) {
@@ -1687,7 +1688,8 @@ class SSFA_Etichette {
 
 	/** Nolo di un collo secondo le fasce di peso; null se il corriere non ha tariffa. */
 	public static function nolo( $corriere, $peso ) {
-		$t = self::corrieri()[ $corriere ] ?? array();
+		$peso = round( (float) $peso, 1 ); // come il corriere: 2,04 kg vale "fino a 2 kg"
+		$t    = self::corrieri()[ $corriere ] ?? array();
 		$f = (array) ( $t['fasce'] ?? array() );
 		if ( ! $f ) {
 			return null;
@@ -1706,6 +1708,11 @@ class SSFA_Etichette {
 	 * Costo stimato: noli dei colli + supplementi che si applicano. $casi: ztl, dis, isola, cod (true/false).
 	 * I supplementi in % si calcolano sui noli; "a mano" non entra nella stima.
 	 */
+	/** CAP di Sardegna (07-09), Calabria (87-89) e Sicilia (90-98): zone del supplemento SCS di SDA. */
+	public static function is_scs( $cap ) {
+		return (bool) preg_match( '/^(0[789]|8[789]|9[0-8])\d{3}$/', trim( (string) $cap ) );
+	}
+
 	public static function costo( $corriere, $peso_collo, $colli = 1, $casi = array() ) {
 		$n = self::nolo( $corriere, $peso_collo );
 		if ( null === $n ) {
@@ -1720,7 +1727,11 @@ class SSFA_Etichette {
 			}
 			$tot += 'perc' === ( $s['tipo'] ?? 'eur' ) ? $noli * (float) $s['valore'] / 100 : (float) $s['valore'];
 		}
-		$tot += self::extra_fascia( $corriere, $peso_collo ) * max( 1, (int) $colli );
+		// SDA: l'extra per fascia è il supplemento SCS (Sicilia, Calabria, Sardegna): solo lì (casi['scs']).
+		// Senza l'informazione (es. esempi della scheda Corrieri) si conta, per prudenza.
+		if ( 'sda' !== $corriere || ! isset( $casi['scs'] ) || $casi['scs'] ) {
+			$tot += self::extra_fascia( $corriere, $peso_collo ) * max( 1, (int) $colli );
+		}
 		return round( $tot, 2 );
 	}
 
@@ -1805,7 +1816,7 @@ class SSFA_Etichette {
 			$fasce = array_pad( (array) $t['fasce'], max( 6, count( (array) $t['fasce'] ) + 2 ), array( '', '', '' ) );
 			$supp  = array_pad( (array) $t['supp'], max( 6, count( (array) $t['supp'] ) + 2 ), array( 'nome' => '', 'valore' => '', 'tipo' => 'eur', 'quando' => 'sempre' ) );
 			$v     = fn( $x, $dec = 2 ) => '' === $x ? '' : number_format( (float) $x, $dec, ',', '' );
-			printf( '<div class="ssfa-box" style="border-top:4px solid %s;margin:0"><span style="display:none">%s</span><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th><th>Suppl. fascia (€) <small>es. SCS</small></th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
+			printf( '<div class="ssfa-box" style="border-top:4px solid %s;margin:0"><span style="display:none">%s</span><table class="widefat striped" style="margin-bottom:10px"><thead><tr><th>Fino a (kg per collo)</th><th>Prezzo nolo (€)</th><th>Suppl. fascia (€) <small>' . ( 'sda' === $k ? 'SCS: solo Sicilia, Calabria, Sardegna' : 'es. SCS' ) . '</small></th></tr></thead><tbody>', esc_attr( $info[1] ), esc_html( $info[0] ) );
 			foreach ( $fasce as $f ) {
 				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
@@ -2140,7 +2151,7 @@ class SSFA_Etichette {
 			$peso  = $ps ? max( $reale, $ps[ 'gls' === $modo ? 'gls' : 'sda' ] ) : ( $reale ?: $peso_d * $colli ); // tassabile per il costo
 			$kg    = $ps || $reale ? '<span title="' . esc_attr( 'Peso reale ' . number_format_i18n( $reale, 2 ) . ' kg' . ( $ps ? ' · volume ' . number_format_i18n( $ps[ 'gls' === $modo ? 'vgls' : 'vsda' ], 2 ) . ' kg · tassabile ' . number_format_i18n( $peso, 2 ) . ' kg' : '' ) ) . '">' . esc_html( $colli . ' / ' . number_format_i18n( $peso, 1 ) ) . ( $ps && $peso > $reale ? ' <small style="color:#996800">vol</small>' : '' ) . '</span>' : '<span style="color:#8c8f94" title="Peso non noto: si usa quello scritto in alto (kg per collo se manca)">' . esc_html( $colli . ' / ≈' . number_format_i18n( $peso, 1 ) ) . '</span>';
 			// Confronto GLS / SDA: ognuno col suo peso tassabile (volume ÷3333 GLS, ÷5000 SDA).
-			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ) );
+			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ), 'scs' => self::is_scs( $d['cap'] ?? '' ) );
 			$prezzi = array();
 			foreach ( array( 'gls', 'sda' ) as $cr ) {
 				if ( ( 'gls' === $cr && ( ! $gls_on || '' !== $isola ) ) || ( 'sda' === $cr && ( ! empty( $s['sito'] ) || ! empty( $s['annullata'] ) ) ) ) {
