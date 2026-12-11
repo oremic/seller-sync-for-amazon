@@ -2042,9 +2042,38 @@ class SSFA_Etichette {
 		// Banner: ordini Amazon con scadenza oggi o già passata e ancora senza etichetta trasmessa.
 		$rit = self::ritardi( false );
 		$rit = is_wp_error( $rit ) ? array() : array_filter( $rit, fn( $x ) => false === strpos( $x['dove'], 'trasmessa (' ) && false === strpos( $x['dove'], 'con ritiro' ) );
+		// Solo un triangolo nella testata: al clic si apre l'elenco diviso per cosa manca da fare.
+		$tri = '';
+		$pan = '';
 		if ( $rit ) {
 			$sc = count( array_filter( $rit, fn( $x ) => $x['scad'] ) );
-			echo '<div class="notice notice-error inline" style="margin:8px 16px"><p><strong>⚠️ ' . count( $rit ) . ' ordini Amazon da spedire OGGI' . ( $sc ? ' (' . $sc . ' già in ritardo)' : '' ) . '</strong>: Amazon conta i ritardi. ' . esc_html( implode( ' · ', array_map( fn( $x ) => $x['rif'] . ' ' . $x['loc'] . ' → ' . $x['dove'], $rit ) ) ) . '</p></div>';
+			$gr = array(
+				'tras' => array( '📤 Etichetta GLS fatta: manca solo <strong>Trasmetti</strong>', self::url( array( 'vista' => 'gls', 'passo' => 3 ) ), 'Vai a Trasmetti' ),
+				'crea' => array( '🟡 Etichetta ancora <strong>da creare</strong>', self::url( array( 'vista' => 'gls', 'passo' => 1 ) ), 'Vai a Crea' ),
+				'sda'  => array( '🔵 SDA: da <strong>consegnare al corriere</strong>', self::url( array( 'vista' => 'sda', 'passo' => 3 ) ), 'Vai a SDA' ),
+				'alt'  => array( 'Altro', '', '' ),
+			);
+			$per = array();
+			foreach ( $rit as $x ) {
+				$d = (string) $x['dove'];
+				$k = false !== strpos( $d, 'NON trasmessa' ) ? 'tras' : ( false !== strpos( $d, 'ancora in Crea' ) ? 'crea' : ( 0 === strpos( $d, 'LDV SDA' ) && false !== strpos( $d, 'da consegnare' ) ? 'sda' : 'alt' ) );
+				$per[ $k ][] = $x;
+			}
+			$pan = '<div id="ssfa-rit" style="display:none;margin:8px 16px;padding:12px 16px;background:#fff;border:1px solid #d63638;border-left-width:4px;border-radius:4px"><div style="font-size:14px;margin-bottom:6px"><strong>' . count( $rit ) . ' ordini Amazon da spedire entro oggi</strong>' . ( $sc ? ' · <span style="color:#d63638;font-weight:700">' . $sc . ' già in ritardo</span>' : '' ) . ' <span class="ssfa-sotto" style="margin:0">(Amazon conta i ritardi)</span></div>';
+			foreach ( $gr as $k => $g ) {
+				if ( empty( $per[ $k ] ) ) {
+					continue;
+				}
+				$pan .= '<div style="margin-top:10px;display:flex;align-items:center;gap:10px"><span style="font-size:14px">' . $g[0] . ' (' . count( $per[ $k ] ) . ')</span>' . ( $g[1] ? '<a class="button button-small" href="' . esc_url( $g[1] ) . '">' . esc_html( $g[2] ) . ' →</a>' : '' ) . '</div><table class="widefat striped" style="margin-top:4px;max-width:900px"><tbody>';
+				foreach ( $per[ $k ] as $x ) {
+					$trk  = preg_match( '/\b([A-Z]{2}\d{6,}|\d{9,})\b/', (string) $x['dove'], $m ) ? $m[1] : '';
+					$nota = 'alt' === $k ? (string) $x['dove'] : ( false !== strpos( (string) $x['dove'], '→ SDA' ) ? 'isola: va con SDA' : '' );
+					$pan .= '<tr><td style="width:190px">' . esc_html( $x['rif'] ) . '</td><td>' . esc_html( $x['loc'] ) . '</td><td style="width:140px">' . esc_html( $trk ) . '</td><td style="width:150px">' . ( $x['scad'] ? '<span style="color:#d63638;font-weight:700">in ritardo</span>' : 'entro ' . esc_html( $x['entro'] ) ) . '</td>' . ( '' !== $nota ? '<td>' . esc_html( $nota ) . '</td>' : '' ) . '</tr>';
+				}
+				$pan .= '</tbody></table>';
+			}
+			$pan .= '</div>';
+			$tri  = ' <button type="button" id="ssfa-rit-b" title="Ordini Amazon da spedire oggi: clicca per vedere quali e cosa manca" style="margin-left:8px;padding:2px 10px;border:1px solid #d63638;border-radius:12px;background:' . ( $sc ? '#d63638;color:#fff' : '#fcf0f1;color:#8a1f11' ) . ';font-size:13px;font-weight:700;cursor:pointer;vertical-align:middle" onclick="var p=document.getElementById(\'ssfa-rit\');p.style.display=p.style.display===\'none\'?\'block\':\'none\'">⚠️ ' . count( $rit ) . '</button>';
 		}
 		self::salva_da_creare( $att );
 		$ces = self::cestino();
@@ -2064,7 +2093,7 @@ class SSFA_Etichette {
 			$nomi = array( 1 => 'Genera LDV', 2 => 'Stampa', 3 => 'Ritiro' );
 		}
 		// Testata: logo, i tre passi, pulsante grande del passo.
-		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' . ( self::basic() ? ' · API, servizio ' . self::servizio_nome() : '' ) : 'GLS Italia', $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
+		printf( '<div class="ssfa-testa%s"><div class="ssfa-logo%s">%s</div><div><div style="font-size:17px;font-weight:700">%s%s</div><div class="ssfa-sotto" style="margin:0">%s</div></div><div class="ssfa-passi">', $sda_ok ? ' sda' : '', $sda_ok ? ' sda' : '', $sda_ok ? 'SDA' : 'GLS<b>.</b>', $sda_ok ? 'SDA · spedireonline' . ( self::basic() ? ' · API, servizio ' . self::servizio_nome() : '' ) : 'GLS Italia', $tri, $sda_ok ? 'isole minori e ordini che GLS non serve' : 'etichetta, foglio d\'ordine, chiusura giornata e conferma Amazon' );
 		foreach ( $nomi as $i => $nm ) {
 			printf( '<a href="%s" class="%s"><div class="c">%d</div><span>%s</span></a>', esc_url( self::url( array( 'vista' => $vista, 'passo' => $i ) ) ), $passo === $i ? 'on' : '', (int) $n[ $i ], esc_html( $nm ) );
 		}
@@ -2074,7 +2103,7 @@ class SSFA_Etichette {
 		} else {
 			$big = array( 1 => '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls" disabled>🟡 Crea spedizioni</button><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls-stampa" disabled title="Crea le etichette, apre subito il PDF da stampare e le porta diritte al passo 3 – Trasmetti">⚡ Crea e stampa</button></span>', 2 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="pdf">🖨️ Stampa etichette</button></span>', 3 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="chiudi">📤 Trasmetti a GLS</button></span>' );
 		}
-		echo $big[ $passo ] . '</div>'; // phpcs:ignore
+		echo $big[ $passo ] . '</div>' . $pan; // phpcs:ignore
 		// Cerca nelle righe del passo: ordine, nome, città, spedizione, prodotto.
 		echo '<div style="display:flex;gap:8px;align-items:center;margin:8px 14px 0"><input type="search" id="ssfa-et-cerca" placeholder="🔍 Cerca ordine, nome e cognome, città, spedizione o prodotto…" style="width:420px;max-width:100%"><span id="ssfa-et-cerca-n" class="ssfa-sotto" style="margin:0"></span></div>';
 		echo '<script>jQuery(function($){var $q=$("#ssfa-et-cerca"),$n=$("#ssfa-et-cerca-n");function righe(){return $(".ssfa-pan table.ssfa-tab tbody tr").filter(function(){return $(this).find("td").length>1;});}function filtra(){var p=$.trim($q.val()).toLowerCase().split(/\\s+/).filter(Boolean),tot=0,vis=0;righe().each(function(){var $r=$(this),t=($r.text()+" "+$r.find("[data-rif]").map(function(){return $(this).data("rif");}).get().join(" ")).toLowerCase(),ok=p.every(function(w){return t.indexOf(w)>=0;});tot++;if(ok){vis++;}$r.toggle(ok);if(!ok){$r.find("input[type=checkbox]:checked").prop("checked",false).trigger("change");}});$n.text(p.length?vis+" su "+tot+(vis<tot?" · le righe nascoste sono state deselezionate":""):"");}$q.on("input",filtra).on("keydown",function(e){if(e.key==="Enter"){e.preventDefault();}});try{var s=sessionStorage.getItem("ssfaEtCerca");if(s){$q.val(s);filtra();}}catch(e){}$q.on("input",function(){try{sessionStorage.setItem("ssfaEtCerca",$q.val());}catch(e){}});});</script>';
