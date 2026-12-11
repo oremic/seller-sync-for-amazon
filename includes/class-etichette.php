@@ -1712,6 +1712,11 @@ class SSFA_Etichette {
 	const SDA_DIS    = 'ssfa_sda_disagiati'; // CAP delle località disagiate SDA (elenco Poste + aggiunte a mano)
 	const GLS_ARRIVI = 'ssfa_gls_arrivi';    // CAP con l'addizionale arrivi GLS (visti nei bordero + aggiunte a mano)
 
+	/** Località disagiate comprese nel contratto del corriere (nessun supplemento)? Opzione in Corrieri. */
+	public static function dis_compresa( $corriere ) {
+		return ! empty( self::corrieri()[ $corriere ]['dis_compresa'] );
+	}
+
 	/** Il CAP ha l'addizionale arrivi GLS? (elenco nella scheda Corrieri) */
 	public static function gls_arrivi( $cap ) {
 		static $l = null;
@@ -1744,7 +1749,7 @@ class SSFA_Etichette {
 		$tot  = $noli;
 		foreach ( (array) ( self::corrieri()[ $corriere ]['supp'] ?? array() ) as $s ) {
 			$q = $s['quando'] ?? 'mano';
-			if ( 'mano' === $q || ( 'sempre' !== $q && empty( $casi[ $q ] ) ) ) {
+			if ( 'mano' === $q || ( 'sempre' !== $q && empty( $casi[ $q ] ) ) || ( 'dis' === $q && self::dis_compresa( $corriere ) ) ) {
 				continue;
 			}
 			$tot += 'perc' === ( $s['tipo'] ?? 'eur' ) ? $noli * (float) $s['valore'] / 100 : (float) $s['valore'];
@@ -1788,7 +1793,7 @@ class SSFA_Etichette {
 					);
 				}
 			}
-			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
+			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s, 'dis_compresa' => ! empty( $in['dis_compresa'] ) );
 		}
 		update_option( self::CORRIERI, $c, false );
 		if ( isset( $_POST['gls_arrivi'] ) ) {
@@ -1855,6 +1860,7 @@ class SSFA_Etichette {
 				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
 			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%1$s][oltre_kg]" value="%2$s" style="width:80px"> € per ogni kg in più, supplemento <input name="c[%1$s][oltre_extra]" value="%3$s" style="width:70px"> € per kg</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ), esc_attr( $v( (float) ( $t['oltre_extra'] ?? 0 ) ) ) );
+			printf( '<p style="margin-top:10px"><label><input type="checkbox" name="c[%1$s][dis_compresa]" value="1"%2$s> <strong>Località disagiate comprese nel contratto</strong> (nessun supplemento): se attiva, il supplemento «località disagiata» non entra nei costi e la riga non si colora.</label></p>', esc_attr( $k ), checked( self::dis_compresa( $k ), true, false ) );
 			if ( 'gls' === $k ) {
 				$al = (array) get_option( self::GLS_ARRIVI, array() );
 				printf( '<p style="margin-top:10px"><label><strong>CAP con addizionale arrivi GLS</strong> (%d) — quelli visti nei bordero più quelli indicati dalla sede; separati da spazio o virgola. Si applica il supplemento «Addizionale arrivi» qui sotto.<textarea name="gls_arrivi" rows="2" style="display:block;width:100%%;margin-top:4px;font-family:monospace;font-size:12px">%s</textarea></label></p>', count( $al ), esc_textarea( implode( ' ', $al ) ) );
@@ -2187,8 +2193,8 @@ class SSFA_Etichette {
 			$err   = 'ERRORE' === ( $s['stato'] ?? '' );
 			$v     = $gls_on && 'gls' === $modo ? SSFA_Gls::verifica( $d ) : array();
 			$dis_sda = self::sda_dis( $d['cap'] ?? '' );
-			$dots    = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata GLS: supplemento GLS"></span>' : '' ) . ( $dis_sda ? '<span class="ssfa-dot dis-sda" title="Località disagiata SDA (CAP nell\'elenco Poste): +3,50 € con SDA"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
-			$dis_qui = 'sda' === $modo ? $dis_sda : ! empty( $v['dis'] ); // per il colore della riga
+			$dots    = ( ! empty( $v['dis'] ) ? '<span class="ssfa-dot dis" title="Località disagiata GLS' . ( self::dis_compresa( 'gls' ) ? ': compresa nel contratto, nessun supplemento' : ': supplemento GLS' ) . '"></span>' : '' ) . ( $dis_sda ? '<span class="ssfa-dot dis-sda" title="Località disagiata SDA (CAP nell\'elenco Poste)' . ( self::dis_compresa( 'sda' ) ? ': compresa nel contratto, nessun supplemento' : ': supplemento SDA' ) . '"></span>' : '' ) . ( ! empty( $v['ztl'] ) ? '<span class="ssfa-dot ztl" title="ZTL: supplemento GLS"></span>' : '' );
+			$dis_qui = ( 'sda' === $modo ? $dis_sda : ! empty( $v['dis'] ) ) && ! self::dis_compresa( 'sda' === $modo ? 'sda' : 'gls' ); // colore della riga: solo se il supplemento si paga
 			$colli = max( 1, (int) ( $s['colli'] ?? 1 ) );
 			$ps    = class_exists( 'SSFA_Pesi' ) ? SSFA_Pesi::di( $s, $amz ) : null;
 			$reale = (float) ( $s['peso'] ?? 0 ) ?: ( $ps ? $ps['reale'] : 0 );
