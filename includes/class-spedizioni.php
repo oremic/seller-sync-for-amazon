@@ -1421,7 +1421,7 @@ jQuery(function ($) {
 		}
 		$cr  = self::is_sda( $p['corriere'] ) ? 'sda' : 'gls';
 		$cap = preg_match( '/\b(\d{5})\b/', (string) ( $pr['CAP'] ?? ( $pr['CAP e città'] ?? ( $p['citta'] ?? '' ) ) ), $m ) ? $m[1] : '';
-		$st  = SSFA_Etichette::costo( $cr, $kg / $colli, $colli, 'sda' === $cr ? array( 'dis' => SSFA_Etichette::sda_dis( $cap ), 'scs' => SSFA_Etichette::is_scs( $cap ) ) : array() );
+		$st  = SSFA_Etichette::costo( $cr, $kg / $colli, $colli, 'sda' === $cr ? array( 'dis' => SSFA_Etichette::sda_dis( $cap ), 'scs' => SSFA_Etichette::is_scs( $cap ) ) : array( 'arrivi' => SSFA_Etichette::gls_arrivi( $cap ) ) );
 		return null === $st ? '' : ' <span class="ssfa-pill" style="background:#f0f0f1;color:#646970" title="Stima del plugin dal peso (' . esc_attr( $kg ) . ' kg): il costo vero arriva col bordero">💶 ≈ ' . esc_html( number_format_i18n( $st, 2 ) ) . ' €</span>';
 	}
 

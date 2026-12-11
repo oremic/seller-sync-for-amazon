@@ -1644,6 +1644,7 @@ class SSFA_Etichette {
 			'ztl'    => 'ZTL',
 			'dis'    => 'località disagiata',
 			'isola'  => 'isola minore',
+			'arrivi' => 'CAP addizionale arrivi',
 			'cod'    => 'contrassegno',
 			'mano'   => 'a mano (solo promemoria)',
 		);
@@ -1708,7 +1709,17 @@ class SSFA_Etichette {
 	 * Costo stimato: noli dei colli + supplementi che si applicano. $casi: ztl, dis, isola, cod (true/false).
 	 * I supplementi in % si calcolano sui noli; "a mano" non entra nella stima.
 	 */
-	const SDA_DIS = 'ssfa_sda_disagiati'; // CAP delle località disagiate SDA (elenco Poste + aggiunte a mano)
+	const SDA_DIS    = 'ssfa_sda_disagiati'; // CAP delle località disagiate SDA (elenco Poste + aggiunte a mano)
+	const GLS_ARRIVI = 'ssfa_gls_arrivi';    // CAP con l'addizionale arrivi GLS (visti nei bordero + aggiunte a mano)
+
+	/** Il CAP ha l'addizionale arrivi GLS? (elenco nella scheda Corrieri) */
+	public static function gls_arrivi( $cap ) {
+		static $l = null;
+		if ( null === $l ) {
+			$l = array_flip( (array) get_option( self::GLS_ARRIVI, array() ) );
+		}
+		return isset( $l[ trim( (string) $cap ) ] );
+	}
 
 	/** Il CAP è una località disagiata per SDA? (elenco nella scheda Corrieri) */
 	public static function sda_dis( $cap ) {
@@ -1780,6 +1791,12 @@ class SSFA_Etichette {
 			$c[ $k ] = array( 'fasce' => $f, 'oltre_kg' => $num( $in['oltre_kg'] ?? 0 ), 'oltre_extra' => $num( $in['oltre_extra'] ?? 0 ), 'supp' => $s );
 		}
 		update_option( self::CORRIERI, $c, false );
+		if ( isset( $_POST['gls_arrivi'] ) ) {
+			preg_match_all( '/\b\d{5}\b/', sanitize_textarea_field( wp_unslash( $_POST['gls_arrivi'] ) ), $m ); // phpcs:ignore
+			$l = array_values( array_unique( $m[0] ) );
+			sort( $l );
+			update_option( self::GLS_ARRIVI, $l, false );
+		}
 		if ( isset( $_POST['sda_dis'] ) ) {
 			preg_match_all( '/\b\d{5}\b/', sanitize_textarea_field( wp_unslash( $_POST['sda_dis'] ) ), $m ); // phpcs:ignore
 			$l = array_values( array_unique( $m[0] ) );
@@ -1838,6 +1855,10 @@ class SSFA_Etichette {
 				printf( '<tr><td><input name="c[%1$s][fino][]" value="%2$s" style="width:90px" placeholder="es. 3"></td><td><input name="c[%1$s][prezzo][]" value="%3$s" style="width:90px" placeholder="es. 4,00"></td><td><input name="c[%1$s][extra][]" value="%4$s" style="width:80px"></td></tr>', esc_attr( $k ), esc_attr( $v( $f[0], 1 ) ), esc_attr( $v( $f[1] ) ), esc_attr( '' === ( $f[2] ?? '' ) || ! (float) ( $f[2] ?? 0 ) ? '' : $v( $f[2] ) ) );
 			}
 			printf( '</tbody></table><p>Oltre l\'ultima fascia: <input name="c[%1$s][oltre_kg]" value="%2$s" style="width:80px"> € per ogni kg in più, supplemento <input name="c[%1$s][oltre_extra]" value="%3$s" style="width:70px"> € per kg</p>', esc_attr( $k ), esc_attr( $v( (float) $t['oltre_kg'] ) ), esc_attr( $v( (float) ( $t['oltre_extra'] ?? 0 ) ) ) );
+			if ( 'gls' === $k ) {
+				$al = (array) get_option( self::GLS_ARRIVI, array() );
+				printf( '<p style="margin-top:10px"><label><strong>CAP con addizionale arrivi GLS</strong> (%d) — quelli visti nei bordero più quelli indicati dalla sede; separati da spazio o virgola. Si applica il supplemento «Addizionale arrivi» qui sotto.<textarea name="gls_arrivi" rows="2" style="display:block;width:100%%;margin-top:4px;font-family:monospace;font-size:12px">%s</textarea></label></p>', count( $al ), esc_textarea( implode( ' ', $al ) ) );
+			}
 			if ( 'sda' === $k ) {
 				$dl = (array) get_option( self::SDA_DIS, array() );
 				printf( '<p style="margin-top:10px"><label><strong>CAP disagiati SDA</strong> (%d) — elenco Poste «Località disagiate» più quelli visti in fattura; separati da spazio o virgola.<textarea name="sda_dis" rows="3" style="display:block;width:100%%;margin-top:4px;font-family:monospace;font-size:12px">%s</textarea></label><small>Aggiornalo quando Poste pubblica un nuovo elenco (business.poste.it, «Elenco CAP Località Disagiate»).</small></p>', count( $dl ), esc_textarea( implode( ' ', $dl ) ) );
@@ -2174,7 +2195,7 @@ class SSFA_Etichette {
 			$peso  = $ps ? max( $reale, $ps[ 'gls' === $modo ? 'gls' : 'sda' ] ) : ( $reale ?: $peso_d * $colli ); // tassabile per il costo
 			$kg    = $ps || $reale ? '<span title="' . esc_attr( 'Peso reale ' . number_format_i18n( $reale, 2 ) . ' kg' . ( $ps ? ' · volume ' . number_format_i18n( $ps[ 'gls' === $modo ? 'vgls' : 'vsda' ], 2 ) . ' kg · tassabile ' . number_format_i18n( $peso, 2 ) . ' kg' : '' ) ) . '">' . esc_html( $colli . ' / ' . number_format_i18n( $peso, 1 ) ) . ( $ps && $peso > $reale ? ' <small style="color:#996800">vol</small>' : '' ) . '</span>' : '<span style="color:#8c8f94" title="Peso non noto: si usa quello scritto in alto (kg per collo se manca)">' . esc_html( $colli . ' / ≈' . number_format_i18n( $peso, 1 ) ) . '</span>';
 			// Confronto GLS / SDA: ognuno col suo peso tassabile (volume ÷3333 GLS, ÷5000 SDA).
-			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ), 'scs' => self::is_scs( $d['cap'] ?? '' ) );
+			$casi  = array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ), 'isola' => '' !== $isola, 'cod' => ! empty( $s['contrassegno'] ), 'scs' => self::is_scs( $d['cap'] ?? '' ), 'arrivi' => self::gls_arrivi( $d['cap'] ?? '' ) );
 			$prezzi = array();
 			foreach ( array( 'gls', 'sda' ) as $cr ) {
 				if ( ( 'gls' === $cr && ( ! $gls_on || '' !== $isola ) ) || ( 'sda' === $cr && ( ! empty( $s['sito'] ) || ! empty( $s['annullata'] ) ) ) ) {
