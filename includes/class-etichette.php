@@ -942,7 +942,7 @@ class SSFA_Etichette {
 		echo '<p class="ssfa-sotto" style="font-size:14px">Spedizioni consegnate al corriere: SDA consegnate al corriere, GLS con la giornata chiusa. Lo stato della consegna si segue nella pagina Spedizioni.</p>';
 		$p = array_filter( self::pronte(), fn( $x ) => '' !== $x['ritiro'] );
 		printf( '<h2 style="margin-top:24px">🔵 SDA <span class="ssfa-pill verde">%d</span> <small>(ultimi 14 giorni)</small></h2>', count( $p ) );
-		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab"><thead><tr><th>Riferimento</th><th>Destinatario</th><th>LDV</th><th class="num">Colli</th><th>Generata</th><th>Ritiro</th><th>Stato</th></tr></thead><tbody>';
 		$per = array();
 		foreach ( $p as $id => $x ) {
 			$per[ self::giorno_ritiro( $x ) ][ $id ] = $x;
@@ -950,10 +950,10 @@ class SSFA_Etichette {
 		krsort( $per );
 		$non = wp_create_nonce( 'ssfa_etichette' );
 		foreach ( $per as $g => $gruppo ) {
-			printf( '<tr class="ssfa-giorno" data-g="sda-' . esc_attr( $g ) . '" style="background:#eef6fc;cursor:pointer"><td colspan="6"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $gruppo ), array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ), esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&giorno=' . $g . '&_wpnonce=' . $non ) ) );
+			printf( '<tr class="ssfa-giorno" data-g="sda-' . esc_attr( $g ) . '" style="background:#eef6fc;cursor:pointer"><td colspan="7"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>', esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ), count( $gruppo ), array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ), esc_url( admin_url( 'admin-post.php?action=ssfa_distinta&corriere=sda&giorno=' . $g . '&_wpnonce=' . $non ) ) );
 		foreach ( $gruppo as $id => $x ) {
 			printf(
-				'<tr class="ssfa-gr" data-g="sda-' . esc_attr( $g ) . '" style="display:none"><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a>%s</td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td></tr>',
+				'<tr class="ssfa-gr" data-g="sda-' . esc_attr( $g ) . '" style="display:none"><td><strong>%s</strong></td><td>%s <small>%s</small></td><td><a href="%s" target="_blank">%s</a>%s</td><td class="num">%d</td><td>%s</td><td><span class="ssfa-pill verde">%s</span></td><td>%s</td></tr>',
 				self::link_ordine( $x['rif'] ), // phpcs:ignore
 				esc_html( $x['nome'] ),
 				esc_html( $x['loc'] ),
@@ -962,12 +962,13 @@ class SSFA_Etichette {
 				self::link_ristampa( $id ), // phpcs:ignore
 				(int) $x['colli'],
 				esc_html( gmdate( 'd/m', strtotime( $x['data'] ) ) ),
-				esc_html( preg_match( '/^\d{4}-/', $x['ritiro'] ) ? gmdate( 'd/m', strtotime( $x['ritiro'] ) ) : $x['ritiro'] )
+				esc_html( preg_match( '/^\d{4}-/', $x['ritiro'] ) ? gmdate( 'd/m', strtotime( $x['ritiro'] ) ) : $x['ritiro'] ),
+				SSFA_Spedizioni::pill_tracking( $x['ldv'] ) ?: '<small style="color:#8c8f94">—</small>' // phpcs:ignore
 			);
 		}
 		}
 		if ( ! $p ) {
-			echo '<tr><td colspan="6">Nessun ritiro SDA prenotato.</td></tr>';
+			echo '<tr><td colspan="7">Nessun ritiro SDA prenotato.</td></tr>';
 		}
 		echo '</tbody></table>';
 		if ( class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ) {

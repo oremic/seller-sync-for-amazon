@@ -1394,6 +1394,32 @@ jQuery(function ($) {
 	}
 
 	/** Etichetta colorata dello stato del pacco. */
+	/** Bollino dello stato di una spedizione dal tracking già salvato (pacchi in corso e archivio degli ultimi 3 mesi), '' se non noto. */
+	public static function pill_tracking( $trk ) {
+		static $mappa = null, $mesi = 3;
+		$k = strtoupper( (string) $trk );
+		if ( null === $mappa ) {
+			$mappa = array();
+			foreach ( self::dati()['pacchi'] as $p ) {
+				if ( ! empty( $p['tracking'] ) && ! empty( $p['stato'] ) ) {
+					$mappa[ strtoupper( (string) $p['tracking'] ) ] = $p;
+				}
+			}
+		}
+		// Non tra i pacchi in corso: archivio mensile, letto solo se serve (dal mese più recente).
+		while ( ! isset( $mappa[ $k ] ) && $mesi > 0 ) {
+			--$mesi;
+			$mese = gmdate( 'Y-m-01', strtotime( gmdate( 'Y-m-01', current_time( 'timestamp' ) ) . ' -' . ( 2 - $mesi ) . ' month' ) );
+			foreach ( (array) get_option( self::chiave_mese( $mese ), array() ) as $t => $a ) {
+				$t = strtoupper( (string) $t );
+				if ( ! empty( $a['stato'] ) && ! isset( $mappa[ $t ] ) ) {
+					$mappa[ $t ] = array( 'stato' => $a['stato'], 'tracking' => $t, 'corriere' => $a['corriere'] ?? '' );
+				}
+			}
+		}
+		return isset( $mappa[ $k ] ) ? self::pill( $mappa[ $k ] ) : '';
+	}
+
 	public static function pill( $p ) {
 		$st  = $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'non controllato' ) );
 		if ( 'giacenza' === $st && $p['tracking'] && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {

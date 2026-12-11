@@ -2040,7 +2040,7 @@ jQuery(function ($) {
 		if ( $nc ) {
 			printf( '<div class="notice notice-warning inline"><p><strong>%d ordini Amazon non ancora confermati</strong> come spediti: sono già selezionati, premi Conferma su Amazon.</p></div>', (int) $nc );
 		}
-		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-aff"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-aff-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Amazon</th></tr></thead><tbody>';
+		echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-aff"><thead><tr><td class="check-column"><input type="checkbox" class="ssfa-aff-tutti"></td><th>Spedizione</th><th>Ordine</th><th>Destinatario</th><th class="num">Colli / kg</th><th>Etichetta</th><th>Creata</th><th>Stato</th><th>Amazon</th></tr></thead><tbody>';
 		// Raggruppate per giorno di affidamento, con la distinta da far firmare al corriere.
 		$per = array();
 		foreach ( $el as $t => $x ) {
@@ -2049,7 +2049,7 @@ jQuery(function ($) {
 		krsort( $per );
 		foreach ( $per as $g => $gruppo ) {
 			printf(
-				'<tr class="ssfa-giorno" data-g="gls-' . esc_attr( $g ) . '" style="background:#eef2fb;cursor:pointer"><td></td><td colspan="7"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli · %s kg <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>',
+				'<tr class="ssfa-giorno" data-g="gls-' . esc_attr( $g ) . '" style="background:#eef2fb;cursor:pointer"><td></td><td colspan="8"><strong style="font-size:14px"><span class="ssfa-fr">▸</span> 📅 %s</strong> — %d spedizioni · %d colli · %s kg <a class="button button-small" style="margin-left:10px" href="%s" target="_blank">🖨️ Distinta da far firmare</a></td></tr>',
 				esc_html( ucfirst( wp_date( 'l d/m/Y', strtotime( $g . ' 12:00' ) ) ) ),
 				count( $gruppo ),
 				array_sum( array_map( fn( $x ) => (int) $x['colli'], $gruppo ) ),
@@ -2063,7 +2063,7 @@ jQuery(function ($) {
 				$pdf[] = '<a href="' . esc_url( $url . '&trk=' . $t . '&collo=' . $k ) . '" target="_blank">📄 ' . ( count( $x['pdf'] ) > 1 ? ( $k + 1 ) : 'PDF' ) . '</a>';
 			}
 			printf(
-				'<tr class="ssfa-gr" data-g="' . esc_attr( $gr ) . '" style="display:none"><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%9$s</td></tr>',
+				'<tr class="ssfa-gr" data-g="' . esc_attr( $gr ) . '" style="display:none"><th class="check-column"><input type="checkbox" value="%2$s"%10$s></th><td><a href="%1$s" target="_blank"><strong>%2$s</strong></a></td><td>%3$s</td><td>%4$s <small>%5$s</small></td><td class="num">%6$s</td><td>%7$s</td><td>%8$s</td><td>%11$s</td><td>%9$s</td></tr>',
 				esc_url( SSFA_Spedizioni::link( $t, 'GLS' ) ),
 				esc_html( $t ),
 				SSFA_Etichette::link_ordine( $x['rif'], (int) ( $x['wc'] ?? 0 ) ), // phpcs:ignore
@@ -2073,12 +2073,13 @@ jQuery(function ($) {
 				$pdf ? implode( ' ', $pdf ) : '—', // phpcs:ignore
 				esc_html( gmdate( 'd/m H:i', strtotime( $x['ora'] ) ) ),
 				! preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) ? '<small>—</small>' : ( 0 === strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) || false !== strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? '<span class="ssfa-pill verde">' . esc_html( $x['amz'] ) . '</span>' : '<span class="ssfa-pill rosso">da confermare</span>' . ( ! empty( $x['amz_err'] ) ? '<br><small>' . esc_html( $x['amz_err'] ) . '</small>' : '' ) ), // phpcs:ignore
-				preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) && 0 !== strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) && false === strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? ' checked' : ''
+				preg_match( '/^\d{3}-\d{7}-\d{7}$/', (string) $x['rif'] ) && 0 !== strpos( (string) ( $x['amz'] ?? '' ), 'confermato' ) && false === strpos( (string) ( $x['amz'] ?? '' ), 'già' ) ? ' checked' : '',
+				SSFA_Spedizioni::pill_tracking( $t ) ?: '<small style="color:#8c8f94">—</small>' // phpcs:ignore
 			);
 		}
 		}
 		if ( ! $el ) {
-			echo '<tr><td colspan="8">Nessuna spedizione GLS affidata.</td></tr>';
+			echo '<tr><td colspan="9">Nessuna spedizione GLS affidata.</td></tr>';
 		}
 		echo '</tbody></table>';
 		?>
