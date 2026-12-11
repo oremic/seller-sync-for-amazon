@@ -1403,13 +1403,23 @@ jQuery(function ($) {
 			return '';
 		}
 		$trk = strtoupper( (string) $p['tracking'] );
-		if ( ! self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Gls' ) ) {
+		if ( ! self::is_sda( $p['corriere'] ) && class_exists( 'SSFA_Gls' ) && class_exists( 'SSFA_Etichette' ) ) {
 			foreach ( (array) get_option( SSFA_Gls::BORDERO, array() ) as $mese => $b ) {
 				$r = $b['righe'][ $trk ] ?? null;
 				if ( $r ) {
-					$tot = (float) ( $r['nolo'] ?? 0 ) + (float) ( $r['ztl'] ?? 0 ) + (float) ( $r['altro'] ?? 0 );
-					$det = 'Bordero GLS ' . $mese . ': nolo ' . number_format_i18n( (float) $r['nolo'], 2 ) . ( (float) $r['ztl'] ? ' + ZTL ' . number_format_i18n( (float) $r['ztl'], 2 ) : '' ) . ( (float) $r['altro'] ? ' + altro ' . number_format_i18n( (float) $r['altro'], 2 ) : '' ) . ' € (senza carburante e IVA), ' . $r['peso'] . ' kg';
-					return ' <span class="ssfa-pill" style="background:#f0f0f1;color:#1d2327" title="' . esc_attr( $det ) . '">💶 ' . esc_html( number_format_i18n( $tot, 2 ) ) . ' €</span>';
+					// Costo completo: nolo + supplementi sempre dovuti in % (carburante) + ZTL + altri addebiti della riga.
+					$nolo = (float) ( $r['nolo'] ?? 0 );
+					$perc = 0.0;
+					foreach ( (array) ( SSFA_Etichette::corrieri()['gls']['supp'] ?? array() ) as $x ) {
+						if ( 'sempre' === ( $x['quando'] ?? '' ) && 'perc' === ( $x['tipo'] ?? '' ) ) {
+							$perc += (float) $x['valore'];
+						}
+					}
+					$fuel = round( $nolo * $perc / 100, 2 );
+					$tot  = $nolo + $fuel + (float) ( $r['ztl'] ?? 0 ) + (float) ( $r['altro'] ?? 0 );
+					$f2   = fn( $v ) => number_format_i18n( (float) $v, 2 );
+					$det  = 'Bordero GLS ' . $mese . ' (' . $r['peso'] . ' kg): nolo ' . $f2( $nolo ) . ( $fuel ? ' + carburante ' . $perc . '% ' . $f2( $fuel ) : '' ) . ( (float) $r['ztl'] ? ' + ZTL ' . $f2( $r['ztl'] ) : '' ) . ( (float) $r['altro'] ? ' + altri addebiti ' . $f2( $r['altro'] ) : '' ) . ' € (IVA esclusa)';
+					return ' <span class="ssfa-pill" style="background:#f0f0f1;color:#1d2327" title="' . esc_attr( $det ) . '">💶 ' . esc_html( $f2( $tot ) ) . ' € <small style="color:#646970">+ IVA</small></span>';
 				}
 			}
 		}
@@ -1421,8 +1431,14 @@ jQuery(function ($) {
 		}
 		$cr  = self::is_sda( $p['corriere'] ) ? 'sda' : 'gls';
 		$cap = preg_match( '/\b(\d{5})\b/', (string) ( $pr['CAP'] ?? ( $pr['CAP e città'] ?? ( $p['citta'] ?? '' ) ) ), $m ) ? $m[1] : '';
-		$st  = SSFA_Etichette::costo( $cr, $kg / $colli, $colli, 'sda' === $cr ? array( 'dis' => SSFA_Etichette::sda_dis( $cap ), 'scs' => SSFA_Etichette::is_scs( $cap ) ) : array( 'arrivi' => SSFA_Etichette::gls_arrivi( $cap ) ) );
-		return null === $st ? '' : ' <span class="ssfa-pill" style="background:#f0f0f1;color:#646970" title="Stima del plugin dal peso (' . esc_attr( $kg ) . ' kg): il costo vero arriva col bordero">💶 ≈ ' . esc_html( number_format_i18n( $st, 2 ) ) . ' €</span>';
+		$casi = array( 'arrivi' => SSFA_Etichette::gls_arrivi( $cap ) );
+		if ( 'gls' === $cr && class_exists( 'SSFA_Gls' ) && ! empty( $pr['Indirizzo'] ) && '' !== $cap ) {
+			// ZTL e località disagiata dal controllo indirizzi GLS (risposta tenuta in cache un giorno).
+			$v    = SSFA_Gls::verifica( array( 'indirizzo' => $pr['Indirizzo'], 'cap' => $cap, 'localita' => trim( preg_replace( '/^\D*\d{5}\s*/', '', (string) ( $pr['CAP e città'] ?? '' ) ) ), 'provincia' => '' ) );
+			$casi += array( 'ztl' => ! empty( $v['ztl'] ), 'dis' => ! empty( $v['dis'] ) );
+		}
+		$st  = SSFA_Etichette::costo( $cr, $kg / $colli, $colli, 'sda' === $cr ? array( 'dis' => SSFA_Etichette::sda_dis( $cap ), 'scs' => SSFA_Etichette::is_scs( $cap ) ) : $casi );
+		return null === $st ? '' : ' <span class="ssfa-pill" style="background:#f0f0f1;color:#646970" title="Stima del plugin dal peso (' . esc_attr( $kg ) . ' kg) con carburante e supplementi (ZTL, disagiata, addizionale arrivi): il costo vero arriva col bordero">💶 ≈ ' . esc_html( number_format_i18n( $st, 2 ) ) . ' € <small>+ IVA</small></span>';
 	}
 
 	/** Bollino dello stato di una spedizione dal tracking già salvato (pacchi in corso e archivio degli ultimi 3 mesi), '' se non noto. */
