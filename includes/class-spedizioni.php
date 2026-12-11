@@ -25,6 +25,98 @@ class SSFA_Spedizioni {
 		add_action( 'admin_post_ssfa_sedi_gls', array( __CLASS__, 'post_sedi' ) );
 		add_action( 'wp_ajax_ssfa_contatto', array( __CLASS__, 'ajax_contatto' ) );
 		add_action( 'wp_ajax_ssfa_sede_una', array( __CLASS__, 'ajax_sede_una' ) );
+		add_action( 'admin_post_ssfa_pod', array( __CLASS__, 'post_pod' ) );
+	}
+
+	const POD     = 'ssfa_pod';
+	const POD_URL = 'https://web.spedireonline.cloud/globaltrs/POD-WS-WEB/rest/';
+
+	/** Pulsante "📄 POD" per le spedizioni SDA consegnate ('' per le altre). */
+	private static function bottone_pod( $p ) {
+		if ( empty( $p['tracking'] ) || 'consegnato' !== ( $p['stato'] ?? '' ) || ! self::is_sda( $p['corriere'] ) || ! class_exists( 'SSFA_Spedireonline' ) || ! SSFA_Spedireonline::api_attiva() ) {
+			return '';
+		}
+		$st  = (string) ( ( (array) get_option( self::POD, array() ) )[ $p['tracking'] ]['stato'] ?? '' );
+		$tit = array( 'DISPONIBILE' => '📄 POD ✓', 'IN_LAVORAZIONE' => '📄 POD richiesto', 'IN_ATTESA' => '📄 POD richiesto' );
+		return ' <a class="button button-small" target="_blank" rel="noopener" title="Prova di consegna firmata (SDA)" href="' . esc_url( admin_url( 'admin-post.php?action=ssfa_pod&ldv=' . rawurlencode( $p['tracking'] ) . '&_wpnonce=' . wp_create_nonce( 'ssfa_pod' ) ) ) . '">' . esc_html( $tit[ $st ] ?? '📄 POD' ) . '</a>';
+	}
+
+	/** Chiamata al servizio POD di spedireonline: risposta decodificata o WP_Error. */
+	private static function pod_api( $servizio, $ldv ) {
+		$h = array( 'BSSI-TokenKey' => SSFA_Spedireonline::decifra( ssfa_settings()['so_token'] ), 'Accept' => 'application/json' );
+		if ( 'richiediPodService' === $servizio ) {
+			$r = wp_remote_post( self::POD_URL . $servizio, array( 'timeout' => 60, 'headers' => $h + array( 'Content-Type' => 'application/json' ), 'body' => wp_json_encode( array( 'idLdv' => $ldv ) ) ) );
+		} else {
+			$r = wp_remote_get( self::POD_URL . $servizio . '?idLdv=' . rawurlencode( $ldv ), array( 'timeout' => 60, 'headers' => $h ) );
+		}
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		if ( 403 === (int) wp_remote_retrieve_response_code( $r ) ) {
+			return new WP_Error( 'ssfa_pod', 'Credenziali API spedireonline non valide per il POD.' );
+		}
+		$b = json_decode( wp_remote_retrieve_body( $r ), true );
+		return is_array( $b ) ? $b : new WP_Error( 'ssfa_pod', 'Risposta non valida dal servizio POD (HTTP ' . (int) wp_remote_retrieve_response_code( $r ) . ').' );
+	}
+
+	/**
+	 * POD SDA: prima prova a scaricarlo (gratis). Se non è ancora stato chiesto, una pagina chiede conferma
+	 * perché la richiesta ha un costo (una sola volta per spedizione). In lavorazione: al massimo un controllo l'ora.
+	 */
+	public static function post_pod() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_pod' ) ) {
+			wp_die( 'Non autorizzato.' );
+		}
+		$ldv = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_REQUEST['ldv'] ?? '' ) ) );
+		$all = (array) get_option( self::POD, array() );
+		$x   = (array) ( $all[ $ldv ] ?? array() );
+		$pag = function ( $titolo, $testo, $form = '' ) use ( $ldv ) {
+			echo '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>POD ' . esc_html( $ldv ) . '</title><style>body{font:15px Arial,sans-serif;margin:24px;max-width:620px}.b{padding:12px 18px;font-size:15px;font-weight:700;border:0;border-radius:6px;background:#0b5fa5;color:#fff;cursor:pointer}</style></head><body><h2>📄 ' . esc_html( $titolo ) . '</h2><p>Spedizione SDA <strong>' . esc_html( $ldv ) . '</strong></p>' . $testo . $form . '</body></html>'; // phpcs:ignore
+			exit;
+		};
+		if ( '' === $ldv ) {
+			$pag( 'POD', '<p>Lettera di vettura mancante.</p>' );
+		}
+		$salva = function ( $b ) use ( &$all, $ldv, $x ) {
+			$all[ $ldv ] = array_merge( $x, array( 'stato' => (string) ( $b['code'] ?? $b['stato'] ?? '' ), 't' => time() ), ! empty( $b['ticket'] ) ? array( 'ticket' => (string) $b['ticket'] ) : array() );
+			update_option( self::POD, array_slice( $all, -300, null, true ), false );
+		};
+		if ( ! empty( $_POST['richiedi'] ) ) {
+			// Richiesta a pagamento: solo dopo la conferma nella pagina.
+			$b = self::pod_api( 'richiediPodService', $ldv );
+			if ( is_wp_error( $b ) ) {
+				$pag( 'POD non richiesto', '<p>❌ ' . esc_html( $b->get_error_message() ) . '</p>' );
+			}
+			$salva( $b );
+			$ok = 'OK' === ( $b['outcome'] ?? '' );
+			$pag( $ok ? 'POD richiesto' : 'POD non richiesto', '<p>' . ( $ok ? '✅ ' : '❌ ' ) . esc_html( (string) ( $b['message'] ?? $b['code'] ?? '' ) ) . '</p>' . ( $ok ? '<p>Per SDA il documento lo recupera l\'assistenza BSSI: non è immediato. Riprova più tardi con lo stesso pulsante 📄 POD (lo scarico è gratuito).</p>' : '' ) );
+		}
+		// In lavorazione e controllato meno di un'ora fa: niente chiamata (limite del servizio).
+		if ( in_array( $x['stato'] ?? '', array( 'IN_LAVORAZIONE', 'IN_ATTESA' ), true ) && time() - (int) ( $x['t'] ?? 0 ) < HOUR_IN_SECONDS ) {
+			$pag( 'POD in lavorazione', '<p>Richiesto' . ( ! empty( $x['ticket'] ) ? ' (ticket ' . esc_html( $x['ticket'] ) . ')' : '' ) . ': l\'assistenza BSSI lo sta recuperando da SDA.</p><p>Ultimo controllo alle ' . esc_html( wp_date( 'H:i', (int) $x['t'] ) ) . '. Il servizio permette un controllo all\'ora: riprova dopo le ' . esc_html( wp_date( 'H:i', (int) $x['t'] + HOUR_IN_SECONDS ) ) . '.</p>' );
+		}
+		$b = self::pod_api( 'scaricaPodService', $ldv );
+		if ( is_wp_error( $b ) ) {
+			$pag( 'POD', '<p>❌ ' . esc_html( $b->get_error_message() ) . '</p>' );
+		}
+		$code = (string) ( $b['code'] ?? '' );
+		if ( 'DA_RICHIEDERE' !== $code ) {
+			$salva( $b );
+		}
+		if ( 'DISPONIBILE' === $code && ! empty( $b['documento'] ) ) {
+			header( 'Content-Type: application/pdf' );
+			header( 'Content-Disposition: inline; filename="' . sanitize_file_name( (string) ( $b['nomeFile'] ?? 'POD_' . $ldv . '.pdf' ) ) . '"' );
+			echo base64_decode( (string) $b['documento'] ); // phpcs:ignore
+			exit;
+		}
+		if ( 'DA_RICHIEDERE' === $code ) {
+			$pag(
+				'Richiedere il POD?',
+				'<p>La prova di consegna di questa spedizione <strong>non è ancora stata richiesta</strong>.</p><p>⚠️ <strong>La richiesta ha un costo</strong> (come da listino spedireonline), addebitato una sola volta per spedizione. Lo scarico poi è gratuito e si può ripetere.</p><p>Per SDA il documento non è immediato: lo recupera l\'assistenza BSSI.</p>',
+				'<form method="post"><input type="hidden" name="ldv" value="' . esc_attr( $ldv ) . '"><input type="hidden" name="richiedi" value="1">' . wp_nonce_field( 'ssfa_pod', '_wpnonce', true, false ) . '<button class="b" type="submit">Sì, richiedi il POD (a pagamento)</button></form>'
+			);
+		}
+		$pag( 'POD non ancora disponibile', '<p>' . esc_html( (string) ( $b['message'] ?? $code ) ) . '</p>' . ( in_array( $code, array( 'IN_LAVORAZIONE', 'NON_DISPONIBILE', 'IN_ATTESA' ), true ) ? '<p>Riprova più tardi con lo stesso pulsante (al massimo un controllo all\'ora).</p>' : '' ) );
 	}
 
 	public static function intervalli( $s ) {
@@ -1261,7 +1353,7 @@ class SSFA_Spedizioni {
 		$riga = fn( $t, $v ) => '' === trim( (string) $v ) ? '' : '<div style="border-bottom:1px solid #e5e7eb;padding:5px 0"><strong>' . esc_html( $t ) . ':</strong> ' . $v . '</div>';
 		$h    = '<div class="ssfa-box" style="padding:0;overflow:hidden">';
 		$h   .= '<div style="background:' . $col . ';color:#fff;padding:10px 12px;display:flex;align-items:center;gap:10px"><span style="font-weight:800;font-size:16px">' . ( $sda ? 'SDA' : 'GLS<span style="color:#ffd100">.</span>' ) . '</span><span style="font-size:14px">' . esc_html( $p['tracking'] ?: 'non ancora spedito' ) . '</span>' . ( $p['tracking'] ? ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $p['tracking'] ) . '" title="Copia">⧉</button>' : '' ) . '<button type="button" class="button button-small ssfa-trk-chiudi" style="margin-left:auto" title="Chiudi">✕</button></div>';
-		$h   .= '<div style="background:#eef2fb;padding:8px 12px"><strong>Stato:</strong> ' . self::pill( $p ) . self::chip_costo( $p, $pr ) . ( ! empty( $p['evento'] ) ? '<div class="ssfa-sotto" style="margin:4px 0 0">' . esc_html( $p['quando'] . ' · ' . $p['evento'] ) . '</div>' : '' ) . '</div>';
+		$h   .= '<div style="background:#eef2fb;padding:8px 12px"><strong>Stato:</strong> ' . self::pill( $p ) . self::chip_costo( $p, $pr ) . self::bottone_pod( $p ) . ( ! empty( $p['evento'] ) ? '<div class="ssfa-sotto" style="margin:4px 0 0">' . esc_html( $p['quando'] . ' · ' . $p['evento'] ) . '</div>' : '' ) . '</div>';
 		$h   .= '<div style="padding:6px 12px">';
 		$cp   = fn( $t ) => ' <button type="button" class="button button-small ssfa-trk-copia" data-t="' . esc_attr( $t ) . '" title="Copia ' . esc_attr( $t ) . '">⧉</button>';
 		$h   .= $riga( 'Ordine', 'amazon' === $p['canale'] ? '<a href="https://sellercentral.amazon.it/orders-v3/order/' . rawurlencode( $p['ordine'] ) . '" target="_blank">' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' <a class="button button-small" href="https://sellercentral.amazon.it/messaging/inbox-v3?fi=search&amp;ss=' . rawurlencode( $p['ordine'] ) . '" target="_blank" rel="noopener" title="Messaggi con l\'acquirente su Seller Central">✉️</a> (Amazon)' : '<a href="' . esc_url( admin_url( 'post.php?post=' . (int) ( $p['id'] ?? 0 ) . '&action=edit' ) ) . '">n. ' . esc_html( $p['ordine'] ) . '</a>' . $cp( $p['ordine'] ) . ' (sito)' );
