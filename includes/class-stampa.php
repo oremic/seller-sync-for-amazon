@@ -209,7 +209,10 @@ class SSFA_Stampa {
 		$a  = $o['agenti'][ $ag ] ?? array( 'st' => array() );
 		if ( 'ciao' === $op ) {
 			$a['st'] = array_slice( array_values( array_filter( array_map( 'sanitize_text_field', explode( ',', (string) wp_unslash( $_POST['stampanti'] ?? '' ) ) ) ) ), 0, 30 ); // phpcs:ignore
-			$a['so'] = 'win' === ( $_POST['so'] ?? '' ) ? 'win' : 'mac'; // phpcs:ignore
+			$a['so']    = 'win' === ( $_POST['so'] ?? '' ) ? 'win' : 'mac'; // phpcs:ignore
+			$a['err']   = mb_substr( sanitize_text_field( wp_unslash( $_POST['err'] ?? '' ) ), 0, 300 ); // phpcs:ignore
+			$a['righe'] = (int) ( $_POST['righe'] ?? 0 ); // phpcs:ignore
+			$a['v']     = sanitize_text_field( wp_unslash( $_POST['v'] ?? '' ) ); // phpcs:ignore
 		} elseif ( 'fatto' === $op ) {
 			$jobs = (array) get_option( self::JOB, array() );
 			$id   = sanitize_key( wp_unslash( $_POST['job'] ?? '' ) ); // phpcs:ignore
@@ -364,19 +367,27 @@ function Invia($h) {
 	$c = ($h.Keys | ForEach-Object { $_ + '=' + [Uri]::EscapeDataString([string]$h[$_]) }) -join '&'
 	Http $AJAX $c | Out-Null
 }
+$LOG = Join-Path $D 'agente.log'
+$err = ''; $righe = 0
+function Nota($t) {
+	Add-Content -Path $LOG -Value ((Get-Date -Format 'dd/MM HH:mm:ss') + ' ' + $t)
+	if ((Get-Item $LOG).Length -gt 100000) { Remove-Item $LOG -Force }
+}
+Nota "avvio agente $ID, PowerShell $($PSVersionTable.PSVersion)"
 $ultimo = [datetime]::MinValue
 while ($true) {
 	try {
 		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
 			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
-			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st }
+			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '2' }
 			$ultimo = Get-Date
 		}
 		$coda = [string](Http "$CODA/coda.txt?$ora" $null).responseText
 		foreach ($l in ($coda -split "`n")) {
 			$c = $l.Trim("`r") -split "`t"
 			if ($c.Count -lt 5 -or $c[1] -ne $ID) { continue }
+			$righe++
 			$job = $c[0]; $msg = ''
 			if (Select-String -Path $FATTI -Pattern "^$job$" -Quiet) {
 				$esito = 'ok'
@@ -386,16 +397,23 @@ while ($true) {
 				$tmp = Join-Path $env:TEMP "ssfa-$job.pdf"
 				try {
 					[IO.File]::WriteAllBytes($tmp, [byte[]](Http "$CODA/$($c[3])" $null).responseBody)
-					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -Wait -PassThru -WindowStyle Hidden
-					if ($p.ExitCode -eq 0) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
+					Nota "stampo $job su $($c[2])"
+					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -PassThru -WindowStyle Hidden
+					if (-not $p.WaitForExit(90000)) {
+						$p.Kill(); $esito = 'errore'; $msg = 'SumatraPDF non risponde'
+					} elseif ($p.ExitCode -eq 0) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
 				} catch { $esito = 'errore'; $msg = $_.Exception.Message }
+				Nota "esito $job : $esito $msg"
 				Remove-Item $tmp -Force -ErrorAction SilentlyContinue
 			}
 			Invia @{ op = 'fatto'; job = $job; esito = $esito; msg = $msg }
 			$r = @(Get-Content $FATTI)
 			if ($r.Count -gt 100) { $r[($r.Count - 100)..($r.Count - 1)] | Set-Content $FATTI }
 		}
-	} catch { }
+	} catch {
+		$e = $_.Exception.Message + ' (riga ' + $_.InvocationInfo.ScriptLineNumber + ')'
+		if ($e -ne $err) { Nota "errore: $e"; $err = $e; $ultimo = [datetime]::MinValue }
+	}
 	Start-Sleep -Seconds 4
 }
 '@
@@ -451,7 +469,7 @@ PS;
 		printf( '<table class="form-table" style="margin:0"><tr><th>🏷️ Etichette</th><td>%s <button type="button" class="button ssfa-st-prova" data-tipo="et">Pagina di prova</button></td></tr><tr><th>🧾 Conferme d\'ordine</th><td>%s <button type="button" class="button ssfa-st-prova" data-tipo="conf">Pagina di prova</button><br><label style="display:inline-block;margin-top:8px"><input type="checkbox" name="amz" value="1"%s> Ordini Amazon: in stampa diretta usa la <strong>nostra conferma A4</strong> invece della distinta di Seller Central</label><br><small class="ssfa-sotto">Se non la spunti, per gli ordini Amazon compare il link alla distinta di Seller Central da stampare a mano (Amazon non la dà al sito).</small></td></tr></table>', $sel( 'et', $o['et'] ), $sel( 'conf', $o['conf'] ), checked( ! empty( $o['amz'] ), true, false ) ); // phpcs:ignore
 		$st = array();
 		foreach ( $o['agenti'] as $ag => $a ) {
-			$st[] = ( self::online( $o, $ag ) ? '🟢 ' : '🔴 ' ) . $ico( $a ) . ' <strong>' . esc_html( $ag ) . '</strong> (ultimo contatto ' . esc_html( human_time_diff( (int) $a['visto'] ) ) . ' fa)';
+			$st[] = ( self::online( $o, $ag ) ? '🟢 ' : '🔴 ' ) . $ico( $a ) . ' <strong>' . esc_html( $ag ) . '</strong> (ultimo contatto ' . esc_html( human_time_diff( (int) $a['visto'] ) ) . ' fa)' . ( ! empty( $a['err'] ) ? ' <span style="color:#b32d2e">⚠️ ' . esc_html( $a['err'] ) . '</span>' : '' );
 		}
 		printf( '<p>%s <span class="ssfa-st-esito" style="margin-left:8px"></span></p>', $st ? 'Computer con l\'agente: ' . implode( ' · ', $st ) : '🔴 <strong>Nessun agente installato</strong> — installalo qui sotto sul computer collegato alle stampanti' ); // phpcs:ignore
 		echo '<p><button class="button button-primary">💾 Salva</button> <span class="ssfa-sotto">Prima di provare salva la stampante scelta.</span></p></form>';
