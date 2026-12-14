@@ -348,6 +348,7 @@ if (-not (Test-Path $SUM)) {
 }
 $agente = @'
 # Agente di stampa diretta (Seller Sync for Amazon): prende i PDF in coda sul sito e li stampa con SumatraPDF.
+# Attenzione: in PowerShell $coda e $CODA sono la stessa variabile.
 $K = '__K__'; $CODA = '__CODA__'; $AJAX = '__AJAX__'
 $D = Join-Path $env:LOCALAPPDATA 'ssfa-stampa'
 $SUM = Join-Path $D 'SumatraPDF.exe'
@@ -383,11 +384,11 @@ while ($true) {
 		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
 			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
-			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '3' }
+			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '4' }
 			$ultimo = Get-Date
 		}
-		$coda = [string](Http "$CODA/coda.txt?$ora" $null).responseText
-		foreach ($l in ($coda -split "`n")) {
+		$testo = [string](Http "$CODA/coda.txt?$ora" $null).responseText
+		foreach ($l in ($testo -split "`n")) {
 			$c = $l.Trim("`r") -split "`t"
 			if ($c.Count -lt 5 -or $c[1] -ne $ID) { continue }
 			$righe++
