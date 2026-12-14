@@ -16,8 +16,8 @@ class SSFA_Stampa {
 	const ONLINE = 300;
 	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
 	const SCADE = 900;
-	/** SumatraPDF portatile: su Windows stampa i PDF senza aprirli. */
-	const SUMATRA = 'https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip';
+	/** SumatraPDF portatile (versione che va ancora su Windows 7): su Windows stampa i PDF senza aprirli. */
+	const SUMATRA = 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2';
 
 	public static function init() {
 		add_action( 'wp_ajax_ssfa_stampa_coda', array( __CLASS__, 'ajax_coda' ) );
@@ -225,7 +225,8 @@ class SSFA_Stampa {
 			'__K__'    => $o['k'],
 			'__CODA__' => trailingslashit( $up['baseurl'] ) . 'ssfa-stampa/' . $o['k'],
 			'__AJAX__' => admin_url( 'admin-ajax.php' ),
-			'__SUM__'  => self::SUMATRA,
+			'__SUM32__' => self::SUMATRA . '.exe',
+			'__SUM64__' => self::SUMATRA . '-64.exe',
 		);
 		return strtr( $win ? self::INST_WIN : self::INST_MAC, $r );
 	}
@@ -306,20 +307,20 @@ echo "Agente di stampa installato: torna sul sito, tra pochi secondi risulta col
 SH;
 
 	const INST_WIN = <<<'PS'
-# Installa (o aggiorna) l'agente di stampa diretta su Windows (senza permessi di amministratore).
+# Installa (o aggiorna) l'agente di stampa diretta su Windows: va anche su Windows 7 con PowerShell 2, senza amministratore.
+# Internet passa da MSXML2.XMLHTTP (lo stesso motore di Internet Explorer), che su Windows 7 sa usare TLS 1.2.
 $ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $D = Join-Path $env:LOCALAPPDATA 'ssfa-stampa'
 New-Item -ItemType Directory -Force -Path $D | Out-Null
 $SUM = Join-Path $D 'SumatraPDF.exe'
 if (-not (Test-Path $SUM)) {
 	Write-Host 'Scarico SumatraPDF (serve per stampare i PDF senza aprirli)...'
-	$zip = Join-Path $env:TEMP 'ssfa-sumatra.zip'
-	Invoke-WebRequest -Uri '__SUM__' -OutFile $zip -UseBasicParsing
-	$x = Join-Path $env:TEMP 'ssfa-sumatra'
-	Expand-Archive -Path $zip -DestinationPath $x -Force
-	Get-ChildItem $x -Filter 'SumatraPDF*.exe' | Select-Object -First 1 | Copy-Item -Destination $SUM
-	Remove-Item $zip, $x -Recurse -Force
+	$u = '__SUM32__'
+	if ([IntPtr]::Size -eq 8) { $u = '__SUM64__' }
+	$x = New-Object -ComObject 'MSXML2.XMLHTTP.6.0'
+	$x.open('GET', $u, $false); $x.send()
+	if ($x.status -ne 200) { throw "Download di SumatraPDF non riuscito (HTTP $($x.status))" }
+	[IO.File]::WriteAllBytes($SUM, [byte[]]$x.responseBody)
 }
 $agente = @'
 # Agente di stampa diretta (Seller Sync for Amazon): prende i PDF in coda sul sito e li stampa con SumatraPDF.
@@ -328,20 +329,30 @@ $D = Join-Path $env:LOCALAPPDATA 'ssfa-stampa'
 $SUM = Join-Path $D 'SumatraPDF.exe'
 $FATTI = Join-Path $D 'fatti.txt'
 $ID = $env:COMPUTERNAME -replace '[^A-Za-z0-9-]', ''
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $mx = New-Object System.Threading.Mutex($false, 'Local\ssfa-stampa')
 try { if (-not $mx.WaitOne(0)) { exit } } catch [System.Threading.AbandonedMutexException] { }
 if (-not (Test-Path $FATTI)) { New-Item -ItemType File -Path $FATTI | Out-Null }
+function Http($u, $corpo) {
+	$x = New-Object -ComObject 'MSXML2.XMLHTTP.6.0'
+	if ($corpo) { $x.open('POST', $u, $false); $x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded'); $x.send($corpo) } else { $x.open('GET', $u, $false); $x.send() }
+	if ($x.status -ne 200) { throw "HTTP $($x.status)" }
+	$x
+}
+function Invia($h) {
+	$h['action'] = 'ssfa_stampa_agente'; $h['k'] = $K; $h['id'] = $ID
+	$c = ($h.Keys | ForEach-Object { $_ + '=' + [Uri]::EscapeDataString([string]$h[$_]) }) -join '&'
+	Http $AJAX $c | Out-Null
+}
 $ultimo = [datetime]::MinValue
 while ($true) {
 	try {
-		$ora = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
-			$st = (Get-Printer | ForEach-Object { $_.Name }) -join ','
-			Invoke-RestMethod -Uri $AJAX -Method Post -TimeoutSec 20 -Body @{ action = 'ssfa_stampa_agente'; op = 'ciao'; so = 'win'; id = $ID; k = $K; stampanti = $st } | Out-Null
+			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
+			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st }
 			$ultimo = Get-Date
 		}
-		$coda = [string](Invoke-WebRequest -Uri "$CODA/coda.txt?$ora" -UseBasicParsing -TimeoutSec 15).Content
+		$coda = [string](Http "$CODA/coda.txt?$ora" $null).responseText
 		foreach ($l in ($coda -split "`n")) {
 			$c = $l.Trim("`r") -split "`t"
 			if ($c.Count -lt 5 -or $c[1] -ne $ID) { continue }
@@ -353,14 +364,15 @@ while ($true) {
 			} else {
 				$tmp = Join-Path $env:TEMP "ssfa-$job.pdf"
 				try {
-					Invoke-WebRequest -Uri "$CODA/$($c[3])" -OutFile $tmp -UseBasicParsing -TimeoutSec 90
+					[IO.File]::WriteAllBytes($tmp, [byte[]](Http "$CODA/$($c[3])" $null).responseBody)
 					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -Wait -PassThru -WindowStyle Hidden
 					if ($p.ExitCode -eq 0) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
 				} catch { $esito = 'errore'; $msg = $_.Exception.Message }
 				Remove-Item $tmp -Force -ErrorAction SilentlyContinue
 			}
-			Invoke-RestMethod -Uri $AJAX -Method Post -TimeoutSec 20 -Body @{ action = 'ssfa_stampa_agente'; op = 'fatto'; id = $ID; k = $K; job = $job; esito = $esito; msg = $msg } | Out-Null
-			Get-Content $FATTI -Tail 100 | Set-Content "$FATTI.t"; Move-Item "$FATTI.t" $FATTI -Force
+			Invia @{ op = 'fatto'; job = $job; esito = $esito; msg = $msg }
+			$r = @(Get-Content $FATTI)
+			if ($r.Count -gt 100) { $r[($r.Count - 100)..($r.Count - 1)] | Set-Content $FATTI }
 		}
 	} catch { }
 	Start-Sleep -Seconds 4
@@ -369,7 +381,7 @@ while ($true) {
 Set-Content -Path (Join-Path $D 'agente.ps1') -Value $agente -Encoding UTF8
 $vbs = Join-Path ([Environment]::GetFolderPath('Startup')) 'ssfa-stampa.vbs'
 Set-Content -Path $vbs -Value ('CreateObject("WScript.Shell").Run "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + (Join-Path $D 'agente.ps1') + '""", 0, False')
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*ssfa-stampa*agente.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Get-WmiObject Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*ssfa-stampa*agente.ps1*' } | ForEach-Object { $_.Terminate() | Out-Null }
 Start-Process wscript.exe -ArgumentList "`"$vbs`""
 Write-Host 'Agente di stampa installato: torna sul sito, tra pochi secondi risulta collegato.'
 PS;
@@ -425,10 +437,10 @@ PS;
 		printf(
 			'<details style="margin-top:10px"%s><summary style="cursor:pointer"><strong>Installa l\'agente</strong> (una volta sola per computer)</summary><p class="ssfa-sotto">Sul computer collegato alle stampanti incolla la riga, poi Invio. Parte da solo a ogni accensione e consuma pochissimo; usa le stampanti già installate.</p>'
 			. '<p><strong>🍎 Mac</strong> — apri <em>Terminale</em>:<input type="text" readonly value="%s" onclick="this.select()" style="width:100%%;font-family:monospace;font-size:12px"><small class="ssfa-sotto">Per toglierlo: <code>launchctl bootout gui/$(id -u)/it.ssfa.stampa; rm -rf ~/Library/LaunchAgents/it.ssfa.stampa.plist ~/Library/Application\ Support/ssfa-stampa</code></small></p>'
-			. '<p><strong>🪟 Windows</strong> — apri <em>Windows PowerShell</em> (non serve come amministratore). Scarica anche SumatraPDF, il programmino gratuito che stampa i PDF senza aprirli:<input type="text" readonly value="%s" onclick="this.select()" style="width:100%%;font-family:monospace;font-size:12px"><small class="ssfa-sotto">Per toglierlo: cancella <code>ssfa-stampa.vbs</code> da Esecuzione automatica (Win+R → <code>shell:startup</code>) e la cartella <code>%%LOCALAPPDATA%%\ssfa-stampa</code>, poi riavvia.</small></p></details>',
+			. '<p><strong>🪟 Windows</strong> — apri <em>Windows PowerShell</em> (va anche su Windows 7; non serve come amministratore). Scarica anche SumatraPDF, il programmino gratuito che stampa i PDF senza aprirli:<input type="text" readonly value="%s" onclick="this.select()" style="width:100%%;font-family:monospace;font-size:12px"><small class="ssfa-sotto">Per toglierlo: cancella <code>ssfa-stampa.vbs</code> da Esecuzione automatica (Win+R → <code>shell:startup</code>) e la cartella <code>%%LOCALAPPDATA%%\ssfa-stampa</code>, poi riavvia.</small></p></details>',
 			$o['agenti'] ? '' : ' open',
 			esc_attr( "curl -fsSL '" . $base . "' | bash" ),
-			esc_attr( "irm '" . $base . "&so=win' | iex" )
+			esc_attr( '$x=New-Object -Com MSXML2.XMLHTTP.6.0;$x.open(\'GET\',\'' . $base . '&so=win\',0);$x.send();iex $x.responseText' )
 		);
 		echo '</div>';
 		self::js();
