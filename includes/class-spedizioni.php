@@ -1274,11 +1274,34 @@ class SSFA_Spedizioni {
 
 		// Elenco.
 		$lista = $filtri[ $f ][2];
+		// Corriere dentro il filtro scelto (es. Consegnati solo GLS o solo SDA): pulsantini con i conteggi.
+		$cf   = strtoupper( sanitize_key( $_GET['c'] ?? '' ) ); // phpcs:ignore
+		$cf   = in_array( $cf, array( 'GLS', 'SDA' ), true ) && ! in_array( $f, array( 'gls', 'sda' ), true ) ? $cf : '';
+		$nc   = array(
+			''    => count( $lista ),
+			'GLS' => count( array_filter( $lista, fn( $p ) => 'GLS' === $corr( $p ) ) ),
+			'SDA' => count( array_filter( $lista, fn( $p ) => 'SDA' === $corr( $p ) ) ),
+		);
+		$chip = '';
+		if ( ! in_array( $f, array( 'gls', 'sda' ), true ) && $nc['GLS'] && $nc['SDA'] ) {
+			$u0   = $base . '&f=' . rawurlencode( $f ) . ( '' !== $q ? '&q=' . rawurlencode( $q ) : '' );
+			$col  = array( '' => '#50575e', 'GLS' => '#061ab1', 'SDA' => '#0b5fa5' );
+			$chip = '<div style="display:flex;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid #f0f0f1"><span class="ssfa-sotto" style="margin:0">Corriere:</span>';
+			foreach ( array( '' => 'Tutti', 'GLS' => 'GLS', 'SDA' => 'SDA' ) as $kc => $nm ) {
+				$on    = $kc === $cf;
+				$chip .= '<a href="' . esc_url( $u0 . ( '' !== $kc ? '&c=' . strtolower( $kc ) : '' ) ) . '" style="text-decoration:none;padding:3px 10px;border-radius:12px;font-size:12px;font-weight:600;border:1px solid ' . $col[ $kc ] . ';' . ( $on ? 'background:' . $col[ $kc ] . ';color:#fff' : 'background:#fff;color:' . $col[ $kc ] ) . '">' . esc_html( $nm ) . ' ' . (int) $nc[ $kc ] . '</a>';
+			}
+			$chip .= '</div>';
+		}
+		if ( '' !== $cf ) {
+			$lista = array_filter( $lista, fn( $p ) => $cf === $corr( $p ) );
+		}
 		uasort( $lista, fn( $a, $b ) => strcmp( (string) ( $a['spedito'] ?? $a['data'] ), (string) ( $b['spedito'] ?? $b['data'] ) ) );
 		$azioni = in_array( $f, array( 'attenzione', 'ritardo', 'problemi' ), true );
 		printf( '<div id="ssfa-trk-cx"><div class="ssfa-pchiuso" data-p="cx" title="Riapri"><span>Elenco spedizioni</span></div><div style="background:#fff;border:1px solid #dcdcde;border-radius:4px;min-width:0"><div class="ssfa-barra" style="margin:0;padding-right:40px"><button type="button" class="ssfa-pchiudi" data-p="cx" title="Nascondi questo pannello">«</button><strong>%s (%d)</strong>' . str_replace( '%', '%%', self::bottone_email( $tutti ) ) . '<button type="button" class="button" id="ssfa-sped-aggiorna" style="margin-left:auto">🔄 Aggiorna ora</button><span id="ssfa-sped-stato" class="ssfa-sotto" style="margin:0">%s</span><a class="button" href="%s">Vista completa</a></div>', esc_html( $filtri[ $f ][0] ), count( $lista ), esc_html( $d['fine'] ? 'controllo ' . mysql2date( 'd/m H:i', $d['fine'] ) : '' ), esc_url( admin_url( 'admin.php?page=seller-sync-for-amazon&tab=spedizioni' ) ) );
 		echo '<style>.ssfa-info{position:relative;max-width:190px}.ssfa-info .b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-size:12px;color:#50575e}.ssfa-info .pop{display:none;position:absolute;z-index:30;left:0;top:100%;width:320px;background:#fff;border:1px solid #c3c4c7;box-shadow:0 4px 14px rgba(0,0,0,.15);padding:8px 10px;font-size:12px;line-height:1.45;white-space:normal}.ssfa-info:hover .pop{display:block}.ssfa-trk-riga td{vertical-align:middle}</style>';
 		echo '' !== $avv ? '<div style="padding:0 10px">' . $avv . '</div>' : ''; // phpcs:ignore
+		echo $chip; // phpcs:ignore
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-trk-tab" style="border:0"><thead><tr><th></th><th>Ordine</th><th class="ssfa-ord-col" data-c="2" style="cursor:pointer" title="Ordina per data di spedizione">Spedito ⇅</th><th class="num ssfa-ord-col" data-c="3" style="cursor:pointer" title="Ordina per giorni">giorni ⇅</th><th>Destinazione</th><th>Info</th><th><select id="ssfa-trk-stato" style="font-weight:600;min-height:26px;padding:0 20px 0 4px"><option value="">Stato: tutti</option></select></th>' . ( $azioni ? '<th></th>' : '' ) . '</tr></thead><tbody>';
 		foreach ( $lista as $kp => $p ) {
 			$c   = $corr( $p );
