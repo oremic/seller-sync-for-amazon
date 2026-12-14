@@ -374,13 +374,16 @@ function Nota($t) {
 	if ((Get-Item $LOG).Length -gt 100000) { Remove-Item $LOG -Force }
 }
 Nota "avvio agente $ID, PowerShell $($PSVersionTable.PSVersion)"
+# Se l'installatore riscrive questo file, l'agente si riavvia da solo con la versione nuova.
+$ME = $MyInvocation.MyCommand.Path; $T0 = (Get-Item $ME).LastWriteTime
+$VBS = Join-Path ([Environment]::GetFolderPath('Startup')) 'ssfa-stampa.vbs'
 $ultimo = [datetime]::MinValue
 while ($true) {
 	try {
 		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
 			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
-			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '2' }
+			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '3' }
 			$ultimo = Get-Date
 		}
 		$coda = [string](Http "$CODA/coda.txt?$ora" $null).responseText
@@ -414,6 +417,7 @@ while ($true) {
 		$e = $_.Exception.Message + ' (riga ' + $_.InvocationInfo.ScriptLineNumber + ')'
 		if ($e -ne $err) { Nota "errore: $e"; $err = $e; $ultimo = [datetime]::MinValue }
 	}
+	if ((Get-Item $ME).LastWriteTime -ne $T0) { Nota 'agente aggiornato: riavvio'; $mx.ReleaseMutex(); Start-Process wscript.exe -ArgumentList "`"$VBS`""; exit }
 	Start-Sleep -Seconds 4
 }
 '@
