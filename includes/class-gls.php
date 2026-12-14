@@ -1923,9 +1923,11 @@ jQuery(function ($) {
 		if (!t.length) { return; }
 		if (op === 'pdf') {
 			var mm = String($('.ssfa-gls-mm').first().val() || '').toLowerCase().replace(/[^0-9x]/g, '');
-			window.open(file + '&formato=unico&mm=' + mm + ($('.ssfa-gls-foglio').first().is(':checked') ? '&foglio=1' : '') + '&trk=' + t.join(','), '_blank');
-			// Dopo la stampa si passa da soli al passo 3 – Trasmetti.
-			if ($br.data('tab') === '#ssfa-gls-tab' && !/filtro=stampate/.test(location.search)) { setTimeout(function () { location.href = base + '&passo=3'; }, 3000); }
+			var avanti = $br.data('tab') === '#ssfa-gls-tab' && !/filtro=stampate/.test(location.search);
+			ssfaStampa(file + '&formato=unico&mm=' + mm + ($('.ssfa-gls-foglio').first().is(':checked') ? '&foglio=1' : '') + '&trk=' + t.join(','), 'et').done(function (ok) {
+				// Dopo la stampa si passa da soli al passo 3 – Trasmetti (in diretta solo se è andata in coda).
+				if (avanti && (ok || !ssfaDir.on)) { setTimeout(function () { location.href = base + '&passo=3'; }, ok ? 1000 : 3000); }
+			});
 			return;
 		}
 		if (op === 'zpl') { window.open(file + '&formato=zpl&trk=' + t.join(','), '_blank'); setTimeout(function () { location.reload(); }, 4000); return; }
@@ -2010,10 +2012,11 @@ jQuery(function ($) {
 			return;
 		}
 		// La finestra del PDF si apre subito (al clic), così il browser non la blocca; poi si riempie.
-		var w = window.open('', 'ssfa-gls-pdf');
+		var dir = window.ssfaDir && ssfaDir.on, w = dir ? null : window.open('', 'ssfa-gls-pdf');
 		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Creo le etichette GLS e preparo il PDF…</p>'); }
 		chiama({ op: 'genera', stampa: 1, ids: ids, peso: $('#ssfa-et-peso').val() }, $(this), function (r) {
 			var t = (r.data && r.data.trk) || [], u = file + '&formato=unico&mm=' + String(mmDef).replace(/[^0-9x]/g, '') + (foglioDef ? '&foglio=1' : '') + '&trk=' + t.join(',');
+			if (dir) { ssfaStampa(u, 'et').done(function (ok) { if (ok) { setTimeout(function () { location.href = base + '&passo=3'; }, /Non create/.test(r.data.msg || '') ? 6000 : 1000); } }); return; }
 			if (w) { w.location = u; } else { window.open(u, '_blank'); }
 			// Se qualcuna non è stata creata, il messaggio resta a video qualche secondo in più.
 			setTimeout(function () { location.href = base + '&passo=3'; }, /Non create/.test(r.data.msg || '') ? 6000 : 0);

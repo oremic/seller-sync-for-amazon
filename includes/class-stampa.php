@@ -1,0 +1,522 @@
+<?php
+/**
+ * Stampa diretta: i PDF di etichette e conferme d'ordine vanno in una coda sul sito,
+ * un piccolo agente sul computer (Mac o Windows) li prende e li manda alla stampante scelta, senza aprirli.
+ *
+ * @package SellerSyncForAmazon
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+class SSFA_Stampa {
+
+	const OPT = 'ssfa_stampa';
+	const JOB = 'ssfa_stampa_job';
+	/** Oltre questi secondi senza notizie l'agente è considerato spento. */
+	const ONLINE = 300;
+	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
+	const SCADE = 900;
+	/** SumatraPDF portatile: su Windows stampa i PDF senza aprirli. */
+	const SUMATRA = 'https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip';
+
+	public static function init() {
+		add_action( 'wp_ajax_ssfa_stampa_coda', array( __CLASS__, 'ajax_coda' ) );
+		add_action( 'wp_ajax_ssfa_stampa_stato', array( __CLASS__, 'ajax_stato' ) );
+		add_action( 'wp_ajax_ssfa_stampa_prova', array( __CLASS__, 'ajax_prova' ) );
+		add_action( 'wp_ajax_ssfa_stampa_agente', array( __CLASS__, 'agente' ) );
+		add_action( 'wp_ajax_nopriv_ssfa_stampa_agente', array( __CLASS__, 'agente' ) );
+		add_action( 'admin_post_ssfa_stampa_salva', array( __CLASS__, 'salva' ) );
+	}
+
+	/**
+	 * Impostazioni. et/conf = "agente|stampante"; agenti = id computer => visto, so (mac/win), st (stampanti).
+	 * La chiave segreta degli agenti si crea al primo uso.
+	 */
+	public static function opt() {
+		$o = wp_parse_args( (array) get_option( self::OPT, array() ), array( 'modo' => 'pdf', 'et' => '', 'conf' => '', 'k' => '', 'amz' => 0, 'agenti' => array() ) );
+		if ( ! preg_match( '/^[a-f0-9]{32}$/', $o['k'] ) ) {
+			$o['k'] = bin2hex( random_bytes( 16 ) );
+			update_option( self::OPT, $o, false );
+		}
+		return $o;
+	}
+
+	private static function online( $o, $ag ) {
+		return isset( $o['agenti'][ $ag ] ) && time() - (int) $o['agenti'][ $ag ]['visto'] < self::ONLINE;
+	}
+
+	/** Nome leggibile di una scelta "agente|stampante". */
+	private static function nome( $val ) {
+		$p = explode( '|', (string) $val, 2 );
+		return str_replace( '_', ' ', $p[1] ?? $p[0] );
+	}
+
+	/** Ordini Amazon in stampa diretta con la conferma A4 del plugin (invece della distinta di Seller Central)? */
+	public static function amz_a4() {
+		$o = self::opt();
+		return 'diretto' === $o['modo'] && ! empty( $o['amz'] );
+	}
+
+	private static function dir( $o = null ) {
+		$o  = $o ? $o : self::opt();
+		$up = wp_upload_dir();
+		$d  = trailingslashit( $up['basedir'] ) . 'ssfa-stampa/' . $o['k'];
+		if ( ! is_dir( $d ) ) {
+			wp_mkdir_p( $d );
+			file_put_contents( dirname( $d ) . '/index.html', '' ); // phpcs:ignore
+			file_put_contents( $d . '/index.html', '' ); // phpcs:ignore
+		}
+		return $d;
+	}
+
+	/** Lavori: aggiorna gli scaduti e riscrive coda.txt (job, agente, stampante, file, ora). */
+	private static function lavori( $jobs = null ) {
+		$jobs = null === $jobs ? (array) get_option( self::JOB, array() ) : $jobs;
+		$d    = self::dir();
+		$riga = '';
+		foreach ( $jobs as $id => &$j ) {
+			if ( 'coda' === $j['stato'] && time() - $j['t'] > self::SCADE ) {
+				$j['stato'] = 'scaduto';
+				$j['msg']   = 'il computer con l\'agente non l\'ha preso in tempo';
+			}
+			if ( 'coda' === $j['stato'] ) {
+				$riga .= $id . "\t" . $j['ag'] . "\t" . $j['q'] . "\t" . $j['f'] . "\t" . $j['t'] . "\n";
+			} elseif ( ! empty( $j['f'] ) ) {
+				wp_delete_file( $d . '/' . $j['f'] );
+				$j['f'] = '';
+			}
+		}
+		unset( $j );
+		$jobs = array_slice( $jobs, -30, null, true );
+		update_option( self::JOB, $jobs, false );
+		file_put_contents( $d . '/coda.txt', $riga ); // phpcs:ignore
+		return $jobs;
+	}
+
+	/** Mette un PDF in coda per la stampante delle etichette ('et') o delle conferme ('conf'). */
+	public static function accoda( $pdf, $tipo ) {
+		$o   = self::opt();
+		$val = (string) ( 'conf' === $tipo ? $o['conf'] : $o['et'] );
+		$p   = explode( '|', $val, 2 );
+		if ( 2 !== count( $p ) ) {
+			return new WP_Error( 'q', 'scegli la stampante ' . ( 'conf' === $tipo ? 'delle conferme d\'ordine' : 'delle etichette' ) . ' in ⚙️ Corrieri → 🖨️ Stampa' );
+		}
+		if ( ! self::online( $o, $p[0] ) ) {
+			$v = (int) ( $o['agenti'][ $p[0] ]['visto'] ?? 0 );
+			return new WP_Error( 'off', 'il computer ' . $p[0] . ' con l\'agente di stampa non risponde' . ( $v ? ' (ultimo contatto ' . human_time_diff( $v ) . ' fa)' : '' ) );
+		}
+		if ( 0 !== strpos( (string) $pdf, '%PDF' ) ) {
+			return new WP_Error( 'pdf', 'il file da stampare non è un PDF' );
+		}
+		$id = bin2hex( random_bytes( 5 ) );
+		$f  = bin2hex( random_bytes( 12 ) ) . '.pdf';
+		file_put_contents( self::dir( $o ) . '/' . $f, $pdf ); // phpcs:ignore
+		$jobs        = (array) get_option( self::JOB, array() );
+		$jobs[ $id ] = array( 't' => time(), 'ag' => $p[0], 'q' => $p[1], 'f' => $f, 'tipo' => $tipo, 'stato' => 'coda', 'msg' => '', 'u' => get_current_user_id() );
+		self::lavori( $jobs );
+		return array( 'job' => $id, 'stampante' => self::nome( $val ) );
+	}
+
+	private static function controlla() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'ssfa_stampa', false, false ) ) {
+			wp_send_json_error( 'permesso negato' );
+		}
+	}
+
+	public static function ajax_coda() {
+		self::controlla();
+		$tipo = 'conf' === ( $_POST['tipo'] ?? '' ) ? 'conf' : 'et'; // phpcs:ignore
+		$tmp  = $_FILES['pdf']['tmp_name'] ?? ''; // phpcs:ignore
+		if ( ! $tmp || ! is_uploaded_file( $tmp ) || filesize( $tmp ) > 30 * MB_IN_BYTES ) {
+			wp_send_json_error( 'PDF non ricevuto' );
+		}
+		$r = self::accoda( (string) file_get_contents( $tmp ), $tipo ); // phpcs:ignore
+		is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
+	}
+
+	public static function ajax_stato() {
+		self::controlla();
+		$jobs = self::lavori();
+		$out  = array();
+		foreach ( array_filter( explode( ',', (string) ( $_POST['jobs'] ?? '' ) ) ) as $id ) { // phpcs:ignore
+			if ( isset( $jobs[ $id ] ) ) {
+				$out[ $id ] = array( 'stato' => $jobs[ $id ]['stato'], 'msg' => $jobs[ $id ]['msg'], 'stampante' => self::nome( $jobs[ $id ]['q'] ) );
+			}
+		}
+		wp_send_json_success( $out );
+	}
+
+	/** Pagina di prova: piccolo PDF fatto qui, alla misura della stampante. */
+	public static function ajax_prova() {
+		self::controlla();
+		$tipo = 'conf' === ( $_POST['tipo'] ?? '' ) ? 'conf' : 'et'; // phpcs:ignore
+		$pdf  = 'conf' === $tipo ? self::pdf_prova( 595, 842 ) : self::pdf_prova( 312, 340 );
+		$r    = self::accoda( $pdf, $tipo );
+		is_wp_error( $r ) ? wp_send_json_error( $r->get_error_message() ) : wp_send_json_success( $r );
+	}
+
+	private static function pdf_prova( $w, $h ) {
+		$t   = 'Prova stampa diretta - ' . wp_date( 'd/m/Y H:i' );
+		$s   = 'BT /F1 16 Tf 20 ' . ( $h - 50 ) . ' Td (' . $t . ') Tj ET 10 10 ' . ( $w - 20 ) . ' ' . ( $h - 20 ) . ' re S';
+		$obj = array(
+			'<< /Type /Catalog /Pages 2 0 R >>',
+			'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+			'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' . $w . ' ' . $h . '] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+			'<< /Length ' . strlen( $s ) . " >>\nstream\n" . $s . "\nendstream",
+			'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+		);
+		$pdf = "%PDF-1.4\n";
+		$pos = array();
+		foreach ( $obj as $i => $x ) {
+			$pos[] = strlen( $pdf );
+			$pdf  .= ( $i + 1 ) . " 0 obj\n" . $x . "\nendobj\n";
+		}
+		$xref = strlen( $pdf );
+		$pdf .= 'xref' . "\n0 " . ( count( $obj ) + 1 ) . "\n0000000000 65535 f \n";
+		foreach ( $pos as $p ) {
+			$pdf .= sprintf( "%010d 00000 n \n", $p );
+		}
+		return $pdf . 'trailer << /Size ' . ( count( $obj ) + 1 ) . " /Root 1 0 R >>\nstartxref\n" . $xref . "\n%%EOF";
+	}
+
+	/** Chiamate degli agenti (senza login, con la chiave segreta). */
+	public static function agente() {
+		$o = self::opt();
+		if ( ! hash_equals( $o['k'], (string) wp_unslash( $_REQUEST['k'] ?? '' ) ) ) { // phpcs:ignore
+			status_header( 403 );
+			exit;
+		}
+		$op = (string) ( $_REQUEST['op'] ?? '' ); // phpcs:ignore
+		if ( 'installa' === $op ) {
+			nocache_headers();
+			header( 'Content-Type: text/plain; charset=utf-8' );
+			echo self::installatore( $o, 'win' === ( $_REQUEST['so'] ?? '' ) ); // phpcs:ignore
+			exit;
+		}
+		$ag = substr( preg_replace( '/[^A-Za-z0-9-]/', '', (string) wp_unslash( $_POST['id'] ?? '' ) ), 0, 40 ); // phpcs:ignore
+		$ag = '' === $ag ? 'pc' : $ag;
+		$a  = $o['agenti'][ $ag ] ?? array( 'st' => array() );
+		if ( 'ciao' === $op ) {
+			$a['st'] = array_slice( array_values( array_filter( array_map( 'sanitize_text_field', explode( ',', (string) wp_unslash( $_POST['stampanti'] ?? '' ) ) ) ) ), 0, 30 ); // phpcs:ignore
+			$a['so'] = 'win' === ( $_POST['so'] ?? '' ) ? 'win' : 'mac'; // phpcs:ignore
+		} elseif ( 'fatto' === $op ) {
+			$jobs = (array) get_option( self::JOB, array() );
+			$id   = sanitize_key( wp_unslash( $_POST['job'] ?? '' ) ); // phpcs:ignore
+			$es   = sanitize_key( wp_unslash( $_POST['esito'] ?? '' ) ); // phpcs:ignore
+			if ( isset( $jobs[ $id ] ) && 'coda' === $jobs[ $id ]['stato'] && $jobs[ $id ]['ag'] === $ag ) {
+				$jobs[ $id ]['stato'] = in_array( $es, array( 'ok', 'errore', 'scaduto' ), true ) ? $es : 'errore';
+				$jobs[ $id ]['msg']   = mb_substr( sanitize_text_field( wp_unslash( $_POST['msg'] ?? '' ) ), 0, 200 ); // phpcs:ignore
+				update_option( self::JOB, $jobs, false );
+			}
+		} else {
+			wp_send_json_error();
+		}
+		$a['visto']          = time();
+		$o['agenti'][ $ag ] = $a;
+		update_option( self::OPT, $o, false );
+		self::lavori();
+		wp_send_json_success();
+	}
+
+	/** Script che installa l'agente: bash + launchd sul Mac, PowerShell + avvio automatico su Windows. */
+	private static function installatore( $o, $win ) {
+		$up = wp_upload_dir();
+		$r  = array(
+			'__K__'    => $o['k'],
+			'__CODA__' => trailingslashit( $up['baseurl'] ) . 'ssfa-stampa/' . $o['k'],
+			'__AJAX__' => admin_url( 'admin-ajax.php' ),
+			'__SUM__'  => self::SUMATRA,
+		);
+		return strtr( $win ? self::INST_WIN : self::INST_MAC, $r );
+	}
+
+	const INST_MAC = <<<'SH'
+#!/bin/bash
+# Installa (o aggiorna) l'agente di stampa diretta sul Mac.
+set -e
+D="$HOME/Library/Application Support/ssfa-stampa"
+P="$HOME/Library/LaunchAgents/it.ssfa.stampa.plist"
+mkdir -p "$D" "$HOME/Library/LaunchAgents"
+cat > "$D/agente.sh" <<'FINEAGENTE'
+#!/bin/bash
+# Agente di stampa diretta (Seller Sync for Amazon): prende i PDF in coda sul sito e li stampa con lp.
+K='__K__'
+CODA='__CODA__'
+AJAX='__AJAX__'
+ID=$( (scutil --get LocalHostName 2>/dev/null || hostname -s) | tr -cd 'A-Za-z0-9-')
+FATTI="$HOME/Library/Application Support/ssfa-stampa/fatti.txt"
+touch "$FATTI"
+ultimo=0
+while true; do
+	ora=$(date +%s)
+	if [ $((ora - ultimo)) -ge 120 ]; then
+		st=$(lpstat -e 2>/dev/null | paste -sd, -)
+		curl -sf -m 20 -d action=ssfa_stampa_agente -d op=ciao -d so=mac --data-urlencode "id=$ID" --data-urlencode "k=$K" --data-urlencode "stampanti=$st" "$AJAX" >/dev/null && ultimo=$ora
+	fi
+	coda=$(curl -sf -m 15 "$CODA/coda.txt?$ora")
+	if [ -n "$coda" ]; then
+		while IFS=$'\t' read -r job ag q f ts; do
+			[ -n "$job" ] && [ "$ag" = "$ID" ] || continue
+			msg=''
+			if grep -qx "$job" "$FATTI"; then
+				esito=ok
+			elif [ $((ora - ts)) -gt 900 ]; then
+				esito=scaduto
+			else
+				tmp="${TMPDIR:-/tmp}/ssfa-$job.pdf"
+				if curl -sf -m 90 -o "$tmp" "$CODA/$f"; then
+					if msg=$(lp -d "$q" -o fit-to-page "$tmp" 2>&1); then
+						esito=ok; echo "$job" >> "$FATTI"
+					else
+						esito=errore
+					fi
+				else
+					esito=errore; msg='PDF non scaricato'
+				fi
+				rm -f "$tmp"
+			fi
+			curl -sf -m 20 -d action=ssfa_stampa_agente -d op=fatto --data-urlencode "id=$ID" --data-urlencode "k=$K" --data-urlencode "job=$job" --data-urlencode "esito=$esito" --data-urlencode "msg=$msg" "$AJAX" >/dev/null
+		done <<< "$coda"
+		tail -n 100 "$FATTI" > "$FATTI.t" && mv "$FATTI.t" "$FATTI"
+	fi
+	sleep 4
+done
+FINEAGENTE
+chmod 700 "$D/agente.sh"
+cat > "$P" <<FINEPLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>it.ssfa.stampa</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>$D/agente.sh</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ProcessType</key><string>Background</string>
+<key>StandardErrorPath</key><string>$D/errori.log</string>
+</dict></plist>
+FINEPLIST
+launchctl bootout "gui/$(id -u)/it.ssfa.stampa" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$P"
+echo "Agente di stampa installato: torna sul sito, tra pochi secondi risulta collegato."
+SH;
+
+	const INST_WIN = <<<'PS'
+# Installa (o aggiorna) l'agente di stampa diretta su Windows (senza permessi di amministratore).
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$D = Join-Path $env:LOCALAPPDATA 'ssfa-stampa'
+New-Item -ItemType Directory -Force -Path $D | Out-Null
+$SUM = Join-Path $D 'SumatraPDF.exe'
+if (-not (Test-Path $SUM)) {
+	Write-Host 'Scarico SumatraPDF (serve per stampare i PDF senza aprirli)...'
+	$zip = Join-Path $env:TEMP 'ssfa-sumatra.zip'
+	Invoke-WebRequest -Uri '__SUM__' -OutFile $zip -UseBasicParsing
+	$x = Join-Path $env:TEMP 'ssfa-sumatra'
+	Expand-Archive -Path $zip -DestinationPath $x -Force
+	Get-ChildItem $x -Filter 'SumatraPDF*.exe' | Select-Object -First 1 | Copy-Item -Destination $SUM
+	Remove-Item $zip, $x -Recurse -Force
+}
+$agente = @'
+# Agente di stampa diretta (Seller Sync for Amazon): prende i PDF in coda sul sito e li stampa con SumatraPDF.
+$K = '__K__'; $CODA = '__CODA__'; $AJAX = '__AJAX__'
+$D = Join-Path $env:LOCALAPPDATA 'ssfa-stampa'
+$SUM = Join-Path $D 'SumatraPDF.exe'
+$FATTI = Join-Path $D 'fatti.txt'
+$ID = $env:COMPUTERNAME -replace '[^A-Za-z0-9-]', ''
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$mx = New-Object System.Threading.Mutex($false, 'Local\ssfa-stampa')
+try { if (-not $mx.WaitOne(0)) { exit } } catch [System.Threading.AbandonedMutexException] { }
+if (-not (Test-Path $FATTI)) { New-Item -ItemType File -Path $FATTI | Out-Null }
+$ultimo = [datetime]::MinValue
+while ($true) {
+	try {
+		$ora = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
+			$st = (Get-Printer | ForEach-Object { $_.Name }) -join ','
+			Invoke-RestMethod -Uri $AJAX -Method Post -TimeoutSec 20 -Body @{ action = 'ssfa_stampa_agente'; op = 'ciao'; so = 'win'; id = $ID; k = $K; stampanti = $st } | Out-Null
+			$ultimo = Get-Date
+		}
+		$coda = [string](Invoke-WebRequest -Uri "$CODA/coda.txt?$ora" -UseBasicParsing -TimeoutSec 15).Content
+		foreach ($l in ($coda -split "`n")) {
+			$c = $l.Trim("`r") -split "`t"
+			if ($c.Count -lt 5 -or $c[1] -ne $ID) { continue }
+			$job = $c[0]; $msg = ''
+			if (Select-String -Path $FATTI -Pattern "^$job$" -Quiet) {
+				$esito = 'ok'
+			} elseif ($ora - [int64]$c[4] -gt 900) {
+				$esito = 'scaduto'
+			} else {
+				$tmp = Join-Path $env:TEMP "ssfa-$job.pdf"
+				try {
+					Invoke-WebRequest -Uri "$CODA/$($c[3])" -OutFile $tmp -UseBasicParsing -TimeoutSec 90
+					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -Wait -PassThru -WindowStyle Hidden
+					if ($p.ExitCode -eq 0) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
+				} catch { $esito = 'errore'; $msg = $_.Exception.Message }
+				Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+			}
+			Invoke-RestMethod -Uri $AJAX -Method Post -TimeoutSec 20 -Body @{ action = 'ssfa_stampa_agente'; op = 'fatto'; id = $ID; k = $K; job = $job; esito = $esito; msg = $msg } | Out-Null
+			Get-Content $FATTI -Tail 100 | Set-Content "$FATTI.t"; Move-Item "$FATTI.t" $FATTI -Force
+		}
+	} catch { }
+	Start-Sleep -Seconds 4
+}
+'@
+Set-Content -Path (Join-Path $D 'agente.ps1') -Value $agente -Encoding UTF8
+$vbs = Join-Path ([Environment]::GetFolderPath('Startup')) 'ssfa-stampa.vbs'
+Set-Content -Path $vbs -Value ('CreateObject("WScript.Shell").Run "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + (Join-Path $D 'agente.ps1') + '""", 0, False')
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*ssfa-stampa*agente.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-Process wscript.exe -ArgumentList "`"$vbs`""
+Write-Host 'Agente di stampa installato: torna sul sito, tra pochi secondi risulta collegato.'
+PS;
+
+	public static function salva() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_stampa_salva' ) ) {
+			wp_die( 'Permesso negato' );
+		}
+		$o         = self::opt();
+		$o['modo'] = 'diretto' === ( $_POST['modo'] ?? '' ) ? 'diretto' : 'pdf'; // phpcs:ignore
+		$o['amz']  = empty( $_POST['amz'] ) ? 0 : 1; // phpcs:ignore
+		foreach ( array( 'et', 'conf' ) as $c ) {
+			$o[ $c ] = str_replace( array( "\t", "\n", "\r" ), '', sanitize_text_field( wp_unslash( $_POST[ $c ] ?? '' ) ) ); // phpcs:ignore
+		}
+		update_option( self::OPT, $o, false );
+		wp_safe_redirect( admin_url( 'admin.php?page=ssfa-etichette&vista=corrieri&c=stampa&salvato=1' ) );
+		exit;
+	}
+
+	/** Scheda ⚙️ Corrieri → 🖨️ Stampa. */
+	public static function sezione() {
+		$o   = self::opt();
+		$ico = fn( $a ) => 'win' === ( $a['so'] ?? '' ) ? '🪟' : '🍎';
+		$sel = function ( $nome, $val ) use ( $o, $ico ) {
+			$h    = '<select name="' . esc_attr( $nome ) . '"><option value="">— scegli —</option>';
+			$trov = '' === $val;
+			foreach ( $o['agenti'] as $ag => $a ) {
+				$h .= '<optgroup label="' . esc_attr( $ico( $a ) . ' ' . $ag . ( self::online( $o, $ag ) ? '' : ' (spento)' ) ) . '">';
+				foreach ( (array) $a['st'] as $s ) {
+					$v     = $ag . '|' . $s;
+					$trov  = $trov || $v === $val;
+					$h    .= '<option value="' . esc_attr( $v ) . '"' . selected( $val, $v, false ) . '>' . esc_html( str_replace( '_', ' ', $s ) ) . '</option>';
+				}
+				$h .= '</optgroup>';
+			}
+			if ( ! $trov ) {
+				$h .= '<option value="' . esc_attr( $val ) . '" selected>' . esc_html( self::nome( $val ) ) . '</option>';
+			}
+			return $h . '</select>';
+		};
+		$base = admin_url( 'admin-ajax.php?action=ssfa_stampa_agente&op=installa&k=' . $o['k'] );
+		echo '<div class="ssfa-box" style="margin:0 0 12px;max-width:900px">';
+		printf( '<form method="post" action="%s"><input type="hidden" name="action" value="ssfa_stampa_salva">%s', esc_url( admin_url( 'admin-post.php' ) ), wp_nonce_field( 'ssfa_stampa_salva', '_wpnonce', true, false ) ); // phpcs:ignore
+		echo '<h3 style="margin:0 0 8px">🖨️ Stampa di etichette e conferme d\'ordine</h3>';
+		printf( '<p><label><input type="radio" name="modo" value="pdf"%s> <strong>📄 Come adesso</strong>: si apre il PDF e stampi tu</label><br><label><input type="radio" name="modo" value="diretto"%s> <strong>⚡ Diretta</strong>: va subito alla stampante scelta, senza aprire il PDF (se il computer non risponde si torna al PDF)</label></p>', checked( 'diretto' !== $o['modo'], true, false ), checked( 'diretto' === $o['modo'], true, false ) );
+		printf( '<table class="form-table" style="margin:0"><tr><th>🏷️ Etichette</th><td>%s <button type="button" class="button ssfa-st-prova" data-tipo="et">Pagina di prova</button></td></tr><tr><th>🧾 Conferme d\'ordine</th><td>%s <button type="button" class="button ssfa-st-prova" data-tipo="conf">Pagina di prova</button><br><label style="display:inline-block;margin-top:8px"><input type="checkbox" name="amz" value="1"%s> Ordini Amazon: in stampa diretta usa la <strong>nostra conferma A4</strong> invece della distinta di Seller Central</label><br><small class="ssfa-sotto">Se non la spunti, per gli ordini Amazon compare il link alla distinta di Seller Central da stampare a mano (Amazon non la dà al sito).</small></td></tr></table>', $sel( 'et', $o['et'] ), $sel( 'conf', $o['conf'] ), checked( ! empty( $o['amz'] ), true, false ) ); // phpcs:ignore
+		$st = array();
+		foreach ( $o['agenti'] as $ag => $a ) {
+			$st[] = ( self::online( $o, $ag ) ? '🟢 ' : '🔴 ' ) . $ico( $a ) . ' <strong>' . esc_html( $ag ) . '</strong> (ultimo contatto ' . esc_html( human_time_diff( (int) $a['visto'] ) ) . ' fa)';
+		}
+		printf( '<p>%s <span class="ssfa-st-esito" style="margin-left:8px"></span></p>', $st ? 'Computer con l\'agente: ' . implode( ' · ', $st ) : '🔴 <strong>Nessun agente installato</strong> — installalo qui sotto sul computer collegato alle stampanti' ); // phpcs:ignore
+		echo '<p><button class="button button-primary">💾 Salva</button> <span class="ssfa-sotto">Prima di provare salva la stampante scelta.</span></p></form>';
+		printf(
+			'<details style="margin-top:10px"%s><summary style="cursor:pointer"><strong>Installa l\'agente</strong> (una volta sola per computer)</summary><p class="ssfa-sotto">Sul computer collegato alle stampanti incolla la riga, poi Invio. Parte da solo a ogni accensione e consuma pochissimo; usa le stampanti già installate.</p>'
+			. '<p><strong>🍎 Mac</strong> — apri <em>Terminale</em>:<input type="text" readonly value="%s" onclick="this.select()" style="width:100%%;font-family:monospace;font-size:12px"><small class="ssfa-sotto">Per toglierlo: <code>launchctl bootout gui/$(id -u)/it.ssfa.stampa; rm -rf ~/Library/LaunchAgents/it.ssfa.stampa.plist ~/Library/Application\ Support/ssfa-stampa</code></small></p>'
+			. '<p><strong>🪟 Windows</strong> — apri <em>Windows PowerShell</em> (non serve come amministratore). Scarica anche SumatraPDF, il programmino gratuito che stampa i PDF senza aprirli:<input type="text" readonly value="%s" onclick="this.select()" style="width:100%%;font-family:monospace;font-size:12px"><small class="ssfa-sotto">Per toglierlo: cancella <code>ssfa-stampa.vbs</code> da Esecuzione automatica (Win+R → <code>shell:startup</code>) e la cartella <code>%%LOCALAPPDATA%%\ssfa-stampa</code>, poi riavvia.</small></p></details>',
+			$o['agenti'] ? '' : ' open',
+			esc_attr( "curl -fsSL '" . $base . "' | bash" ),
+			esc_attr( "irm '" . $base . "&so=win' | iex" )
+		);
+		echo '</div>';
+		self::js();
+		?>
+<script>
+jQuery(function ($) {
+	$('.ssfa-st-prova').on('click', function () {
+		var $e = $('.ssfa-st-esito').text('Invio…');
+		$.post(ajaxurl, { action: 'ssfa_stampa_prova', _ajax_nonce: ssfaDir.n, tipo: $(this).data('tipo') }, function (r) {
+			if (r && r.success) { ssfaDir.segui(r.data); $e.text(''); } else { $e.text('❌ ' + (r && r.data ? r.data : 'errore')); }
+		});
+	});
+});
+</script>
+		<?php
+	}
+
+	/**
+	 * JS comune: window.ssfaStampa(url, tipo) prende il PDF e lo manda in coda.
+	 * Restituisce una promessa: true se è andato in stampa diretta, false se si è aperto/proposto il PDF.
+	 */
+	public static function js() {
+		static $fatto = false;
+		if ( $fatto ) {
+			return;
+		}
+		$fatto = true;
+		$o     = self::opt();
+		$pend  = array();
+		foreach ( (array) get_option( self::JOB, array() ) as $id => $j ) {
+			if ( (int) $j['u'] === get_current_user_id() && time() - $j['t'] < 90 ) {
+				$pend[] = array( 'job' => $id, 'stampante' => self::nome( $j['q'] ) );
+			}
+		}
+		$cfg = array(
+			'on'   => 'diretto' === $o['modo'],
+			'n'    => wp_create_nonce( 'ssfa_stampa' ),
+			'pend' => $pend,
+		);
+		?>
+<style>#ssfa-st-toast{position:fixed;right:18px;bottom:18px;z-index:99999;background:#1d2327;color:#fff;padding:10px 14px;border-radius:8px;font-size:14px;max-width:420px;box-shadow:0 4px 14px rgba(0,0,0,.25)}#ssfa-st-toast a{color:#72aee6}</style>
+<script>
+(function ($) {
+	var S = window.ssfaDir = <?php echo wp_json_encode( $cfg ); ?>;
+	function toast(h, via) {
+		var $t = $('#ssfa-st-toast');
+		if (!$t.length) { $t = $('<div id="ssfa-st-toast"></div>').appendTo('body'); }
+		$t.html(h + (S.extra || '')).show();
+		clearTimeout(S.tt);
+		if (via && !S.extra) { S.tt = setTimeout(function () { $t.fadeOut(); }, via); }
+	}
+	// Segue il lavoro in coda finché l'agente non dice com'è andata.
+	S.segui = function (d) {
+		var giri = 0;
+		toast('🖨️ Inviato a <strong>' + d.stampante + '</strong>…');
+		(function giro() {
+			$.post(ajaxurl, { action: 'ssfa_stampa_stato', _ajax_nonce: S.n, jobs: d.job }, function (r) {
+				var j = r && r.success && r.data[d.job];
+				if (j && j.stato === 'ok') { toast('✅ Stampato su <strong>' + j.stampante + '</strong>', 6000); return; }
+				if (j && j.stato !== 'coda') { toast('❌ Stampa non riuscita su ' + j.stampante + (j.msg ? ': ' + $('<i>').text(j.msg).html() : '') + '. Ristampa dal PDF.', 15000); return; }
+				if (++giri < 40) { setTimeout(giro, 2000); } else { toast('⏳ Ancora in coda: il computer con le stampanti è acceso?', 15000); }
+			});
+		})();
+	};
+	window.ssfaStampa = function (url, tipo) {
+		var d = $.Deferred();
+		if (!S.on) { window.open(url, '_blank'); return d.resolve(false).promise(); }
+		S.extra = '';
+		toast('🖨️ Preparo la stampa…');
+		fetch(url + '&diretta=1', { credentials: 'same-origin' }).then(function (r) {
+			// Distinte Amazon di Seller Central: non si possono stampare dal sito, restano come link.
+			var ap = (r.headers.get('X-Ssfa-Apri') || '').split(' ').filter(Boolean);
+			S.extra = $.map(ap, function (u, i) { return '<br>📦 <a href="' + $('<i>').text(u).html() + '" target="_blank">Ordini Amazon: apri la distinta di Seller Central' + (ap.length > 1 ? ' ' + (i + 1) : '') + '</a>'; }).join('');
+			if (r.ok && ap.length && !/pdf/i.test(r.headers.get('Content-Type') || '')) { throw 'solo-amazon'; }
+			if (!r.ok || !/pdf/i.test(r.headers.get('Content-Type') || '')) { throw ''; }
+			return r.blob();
+		}).then(function (b) {
+			var f = new FormData();
+			f.append('action', 'ssfa_stampa_coda'); f.append('_ajax_nonce', S.n); f.append('tipo', tipo); f.append('pdf', b, 'stampa.pdf');
+			return fetch(ajaxurl, { method: 'POST', credentials: 'same-origin', body: f }).then(function (r) { return r.json(); });
+		}).then(function (r) {
+			if (!r || !r.success) { throw (r && r.data) || 'errore'; }
+			S.segui(r.data); d.resolve(true);
+		}).catch(function (e) {
+			if (e === 'solo-amazon') { toast('Nessun ordine del sito da stampare.'); d.resolve(false); return; }
+			toast('⚠️ Stampa diretta non riuscita' + (e ? ': ' + $('<i>').text(String(e)).html() : '') + '. <a href="' + url + '" target="_blank">📄 Apri il PDF</a>');
+			d.resolve(false);
+		});
+		return d.promise();
+	};
+	$(function () { $.each(S.pend, function (i, d) { S.segui(d); }); });
+})(jQuery);
+</script>
+		<?php
+	}
+}

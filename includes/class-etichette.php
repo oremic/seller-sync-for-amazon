@@ -136,6 +136,21 @@ class SSFA_Etichette {
 		$rif    = array_values( array_unique( array_column( array_filter( $pagine, $is_amz ), 'rif' ) ) );
 		$altre  = array_values( array_filter( $pagine, fn( $pg ) => ! $is_amz( $pg ) ) );
 		$sc     = array_map( fn( $r ) => 'https://sellercentral.amazon.it/orders/packing-slip?orderId=' . implode( ',', $r ), array_chunk( $rif, 50 ) );
+		// Stampa diretta: sempre un PDF (o niente) e le distinte Amazon nell'intestazione X-Ssfa-Apri.
+		if ( ! empty( $_GET['diretta'] ) ) { // phpcs:ignore
+			$a4     = class_exists( 'SSFA_Stampa' ) && SSFA_Stampa::amz_a4();
+			$stampa = $a4 ? $pagine : $altre;
+			if ( ! $a4 && $sc ) {
+				header( 'X-Ssfa-Apri: ' . implode( ' ', $sc ) );
+			}
+			if ( ! $stampa ) {
+				header( 'Content-Type: text/plain; charset=utf-8' );
+				exit;
+			}
+			header( 'Content-Type: application/pdf' );
+			echo self::pdf_a4( $stampa ); // phpcs:ignore
+			exit;
+		}
 		if ( 1 === count( $sc ) && ! $altre ) {
 			wp_redirect( $sc[0] ); // phpcs:ignore
 			exit;
@@ -1895,7 +1910,7 @@ class SSFA_Etichette {
 		$c   = self::corrieri();
 		$q   = self::quando();
 		$s   = ssfa_settings();
-		$sub = in_array( $_GET['c'] ?? '', array( 'gls', 'sda', 'pesi', 'altri' ), true ) ? $_GET['c'] : 'gls'; // phpcs:ignore
+		$sub = in_array( $_GET['c'] ?? '', array( 'gls', 'sda', 'pesi', 'altri', 'stampa' ), true ) ? $_GET['c'] : 'gls'; // phpcs:ignore
 		echo self::CSS_PROD; // phpcs:ignore
 		// I pulsanti "Salva e prova" degli accessi sono in admin.js (come in Amazon Sync).
 		wp_enqueue_script( 'ssfa-admin', SSFA_URL . 'assets/admin.js', array( 'jquery' ), SSFA_VERSION, true );
@@ -1906,7 +1921,7 @@ class SSFA_Etichette {
 			echo '<div class="notice notice-success inline"><p>Impostazioni dei corrieri salvate.</p></div>';
 		}
 		echo '<div class="ssfa-barra" style="margin:0 0 12px">';
-		foreach ( array( 'gls' => '🟡 GLS', 'sda' => '🔵 SDA · spedireonline', 'pesi' => '📦 Pesi e volumi', 'altri' => '➕ Altri corrieri' ) as $k => $n ) {
+		foreach ( array( 'gls' => '🟡 GLS', 'sda' => '🔵 SDA · spedireonline', 'pesi' => '📦 Pesi e volumi', 'altri' => '➕ Altri corrieri', 'stampa' => '🖨️ Stampa' ) as $k => $n ) {
 			printf( '<a href="#" class="ssfa-chip ssfa-csub%s" data-c="%s">%s</a>', $sub === $k ? ' on' : '', esc_attr( $k ), esc_html( $n ) );
 		}
 		echo '</div>';
@@ -1990,6 +2005,11 @@ class SSFA_Etichette {
 		echo '<div class="ssfa-cp" data-c="altri"><div class="ssfa-box" style="margin:0 0 12px"><h3 style="margin:0 0 6px">➕ Altri corrieri (BRT, TNT, Poste…)</h3><p>Non ancora collegati. Quando hai un contratto, chiedi al corriere i dati del <strong>web service etichette</strong> (codice cliente, utente/password o chiave API, codice contratto): li aggiungo qui come sotto-scheda, con accesso, tariffe e automatismi come per GLS e SDA.</p></div></div>';
 
 		echo '<p class="ssfa-csalva"><button class="button button-primary">💾 Salva</button></p></form>';
+		echo '<div class="ssfa-cp" data-c="stampa">';
+		if ( class_exists( 'SSFA_Stampa' ) ) {
+			SSFA_Stampa::sezione();
+		}
+		echo '</div>';
 		echo '<div class="ssfa-cp" data-c="pesi">';
 		if ( class_exists( 'SSFA_Pesi' ) ) {
 			SSFA_Pesi::sezione();
@@ -2001,7 +2021,7 @@ class SSFA_Etichette {
 			SSFA_Spedizioni::sezione_sedi();
 		}
 		echo '</div></div>';
-		echo '<script>jQuery(function($){function vai(c){$(".ssfa-cp").removeClass("on").filter("[data-c="+c+"]").addClass("on");$(".ssfa-csub").removeClass("on").filter("[data-c="+c+"]").addClass("on");$("#ssfa-c-sub").val(c);$(".ssfa-csalva").toggle(c!=="pesi");try{localStorage.setItem("ssfaCorrSub",c)}catch(e){}var u=new URL(location.href);u.searchParams.set("c",c);history.replaceState(null,"",u);}$(document).on("click",".ssfa-csub",function(e){e.preventDefault();vai($(this).data("c"));});var c=new URLSearchParams(location.search).get("c");try{c=c||localStorage.getItem("ssfaCorrSub")}catch(e){}vai(c||"gls");$("details.ssfa-det").each(function(){var k="ssfaDet_"+$(this).data("k");try{if(localStorage.getItem(k)==="1")this.open=true;}catch(e){}$(this).on("toggle",function(){try{localStorage.setItem(k,this.open?"1":"0")}catch(e){}});});});</script>';
+		echo '<script>jQuery(function($){function vai(c){$(".ssfa-cp").removeClass("on").filter("[data-c="+c+"]").addClass("on");$(".ssfa-csub").removeClass("on").filter("[data-c="+c+"]").addClass("on");$("#ssfa-c-sub").val(c);$(".ssfa-csalva").toggle(c!=="pesi"&&c!=="stampa");try{localStorage.setItem("ssfaCorrSub",c)}catch(e){}var u=new URL(location.href);u.searchParams.set("c",c);history.replaceState(null,"",u);}$(document).on("click",".ssfa-csub",function(e){e.preventDefault();vai($(this).data("c"));});var c=new URLSearchParams(location.search).get("c");try{c=c||localStorage.getItem("ssfaCorrSub")}catch(e){}vai(c||"gls");$("details.ssfa-det").each(function(){var k="ssfaDet_"+$(this).data("k");try{if(localStorage.getItem(k)==="1")this.open=true;}catch(e){}$(this).on("toggle",function(){try{localStorage.setItem(k,this.open?"1":"0")}catch(e){}});});});</script>';
 	}
 
 	/* ---------- Pagina: schede GLS · SDA · Tracking · Affidate (stile Sell&Send) ---------- */
@@ -2639,6 +2659,9 @@ class SSFA_Etichette {
 	}
 
 	private static function script() {
+		if ( class_exists( 'SSFA_Stampa' ) ) {
+			SSFA_Stampa::js();
+		}
 		$nonce = wp_create_nonce( 'ssfa_etichette' );
 		$file  = admin_url( 'admin-post.php?action=ssfa_etichette_file&_wpnonce=' . $nonce );
 		?>
@@ -2684,10 +2707,12 @@ jQuery(function ($) {
 		var ids = scelti('#ssfa-et-att');
 		if (!confirm('Generare le lettere di vettura SDA di ' + ids.length + ' spedizioni e stamparle subito?\nSi apre un PDF unico e le spedizioni passano diritte al passo 3 – Ritiro.')) { return; }
 		// La finestra del PDF si apre al clic, così il browser non la blocca; poi si riempie.
-		var w = window.open('', 'ssfa-sda-pdf');
+		var dir = window.ssfaDir && ssfaDir.on, w = dir ? null : window.open('', 'ssfa-sda-pdf');
 		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Genero le LDV SDA e preparo il PDF…</p>'); }
 		chiama({ op: 'genera', stampa: 1, ids: ids }, $('.ssfa-et-esito'), $(this), function (r) {
 			var u = file + '&formato=pdf&ids=' + ((r.data && r.data.ids) || []).join(',');
+			// Stampa diretta: si passa al passo 3 solo se il PDF è andato in coda (altrimenti resta il link).
+			if (dir) { ssfaStampa(u, 'et').done(function (ok) { if (ok) { setTimeout(function () { location.href = sda + '&passo=3'; }, /Non generate/.test(r.data.msg || '') ? 6000 : 1000); } }); return; }
 			if (w) { w.location = u; } else { window.open(u, '_blank'); }
 			setTimeout(function () { location.href = sda + '&passo=3'; }, /Non generate/.test(r.data.msg || '') ? 6000 : 0);
 		}, function () { if (w) { w.close(); } });
@@ -2695,17 +2720,20 @@ jQuery(function ($) {
 	$('#ssfa-et-cestina').on('click', function () { chiama({ op: $('#ssfa-et-att').data('cestino') ? 'ripristina' : 'cestino', ids: scelti('#ssfa-et-att') }, $('.ssfa-et-esito'), $(this)); });
 	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this), function () { location.reload(); }); });
 	$('#ssfa-et-stampa').on('click', function () {
-		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-pronte').join(','), '_blank');
+		var f = $('#ssfa-et-formato').val(), u = file + '&formato=' + f + '&ids=' + scelti('#ssfa-et-pronte').join(',');
+		if (f === 'pdf') { ssfaStampa(u, 'et').done(function (ok) { if (ok || !ssfaDir.on) { setTimeout(function () { location.href = sda + '&passo=3'; }, ok ? 1000 : 3000); } }); return; }
+		window.open(u, '_blank');
 		setTimeout(function () { location.href = sda + '&passo=3'; }, 3000);
 	});
 	$('#ssfa-et-ristampa').on('click', function () {
-		window.open(file + '&formato=' + $('#ssfa-et-formato').val() + '&ids=' + scelti('#ssfa-et-stampate').join(','), '_blank');
+		var f = $('#ssfa-et-formato').val(), u = file + '&formato=' + f + '&ids=' + scelti('#ssfa-et-stampate').join(',');
+		if (f === 'pdf') { ssfaStampa(u, 'et'); } else { window.open(u, '_blank'); }
 	});
 	var conf = <?php echo wp_json_encode( admin_url( 'admin-post.php?action=ssfa_conferme&_wpnonce=' . $nonce ) ); ?>;
 	$(document).on('click', '.ssfa-conf', function () {
 		var tab = $(this).data('tab'), v = scelti(tab);
 		if (!v.length) { alert('Seleziona almeno un ordine nella tabella.'); return; }
-		window.open(conf + ($(this).data('amz') ? '&amz=1' : '') + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), '_blank');
+		ssfaStampa(conf + ($(this).data('amz') ? '&amz=1' : '') + ($(this).data('gls') ? '&trk=' : '&ids=') + v.join(','), 'conf');
 	});
 	$('.ssfa-et-segna').on('click', function () { var k = scelti($(this).data('tab')).length; if ($(this).data('op') === 'annulla' && !confirm('Annullare ' + k + ' LDV SDA su spedireonline? Le spedizioni tornano in "Genera LDV". Quei pacchi NON vanno consegnati al corriere (se viaggiano lo stesso vengono fatturati).')) { return; } if ($(this).data('op') === 'rimetti' && !confirm('Rimettere in "Genera LDV" le spedizioni scelte? Fallo solo dopo aver annullato la LDV nel portale spedireonline, altrimenti ne crei una doppia.')) { return; } chiama({ op: $(this).data('op'), ids: scelti($(this).data('tab')) }, $('.ssfa-et-esito2'), $(this)); });
 	$('#ssfa-et-affida').on('click', function () {
