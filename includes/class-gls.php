@@ -1107,7 +1107,7 @@ class SSFA_Gls {
 				$d[ $c ] = sanitize_text_field( wp_unslash( $_POST['dest'][ $c ] ?? '' ) ); // phpcs:ignore
 			}
 			$v = self::verifica( $d );
-			$v['msg'] = 'ok' === $v['esito'] ? 'GLS riconosce l\'indirizzo: premi Rifai GLS.' : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
+			$v['msg'] = 'ok' === $v['esito'] ? 'GLS riconosce l\'indirizzo.' : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
 			'ok' === $v['esito'] ? wp_send_json_success( $v ) : wp_send_json_error( $v );
 		}
 		if ( 'sistema' === $op ) {
@@ -1227,6 +1227,15 @@ class SSFA_Gls {
 				$nuovo[ $c ] = sanitize_text_field( wp_unslash( $_POST['dest'][ $c ] ) ); // phpcs:ignore
 			}
 		}
+		// Più spedizioni corrette insieme dal riquadro "Da sistemare": id => indirizzo provato.
+		$dests = array();
+		foreach ( (array) ( $_POST['dests'] ?? array() ) as $did => $dd ) { // phpcs:ignore
+			foreach ( array( 'indirizzo', 'localita', 'cap', 'provincia' ) as $c ) {
+				if ( isset( $dd[ $c ] ) ) {
+					$dests[ (int) $did ][ $c ] = sanitize_text_field( wp_unslash( $dd[ $c ] ) );
+				}
+			}
+		}
 		$ok  = array();
 		$err = array();
 		// Unisci: più ordini dello stesso cliente in una sola spedizione (la prima fa da etichetta, le altre la seguono).
@@ -1270,9 +1279,10 @@ class SSFA_Gls {
 			if ( ! in_array( (int) $s['id'], $ids, true ) ) {
 				continue;
 			}
-			if ( $nuovo && 1 === count( $ids ) ) {
+			$nd = $dests[ (int) $s['id'] ] ?? ( 1 === count( $ids ) ? $nuovo : array() );
+			if ( $nd ) {
 				$orig              = (array) ( $s['destinatario'] ?? array() );
-				$s['destinatario'] = array_merge( $orig, array_filter( $nuovo, 'strlen' ) );
+				$s['destinatario'] = array_merge( $orig, array_filter( $nd, 'strlen' ) );
 				// L'indirizzo dell'ordine resta salvato (per la riconsegna e per le email alle sedi).
 				$s['ind_ordine']   = trim( ( $orig['indirizzo'] ?? '' ) . ', ' . ( $orig['cap'] ?? '' ) . ' ' . ( $orig['localita'] ?? '' ) . ( ! empty( $orig['provincia'] ) ? ' (' . $orig['provincia'] . ')' : '' ), ' ,' );
 			}
@@ -1720,7 +1730,10 @@ class SSFA_Gls {
 
 		// 1. Rifiutate da GLS: indirizzo fuori stradario.
 		if ( 1 === $passo && $fix ) {
-			printf( '<h3>⚠️ Da sistemare <span class="ssfa-pill rosso">%d</span></h3><p class="ssfa-sotto">GLS non ha trovato l\'indirizzo nel suo stradario e ha dato un\'etichetta <strong>ERRORE</strong> (non valida, non stamparla). Scegli l\'indirizzo proposto da GLS e premi <strong>Rifai GLS</strong>, oppure <strong>Usa SDA</strong>: la generi dalla scheda 🔵 SDA.</p>', count( $fix ) );
+			printf( '<h3>⚠️ Da sistemare <span class="ssfa-pill rosso">%d</span></h3><p class="ssfa-sotto">GLS non ha trovato l\'indirizzo nel suo stradario e ha dato un\'etichetta <strong>ERRORE</strong> (non valida, non stamparla). Correggi l\'indirizzo (o scegli quello proposto da GLS) e premi <strong>🟡 Prova e crea</strong>: se GLS lo riconosce l\'etichetta viene creata con l\'indirizzo corretto, altrimenti la riga resta qui. Con più righe usa <strong>Prova e crea tutte</strong>. Oppure <strong>Usa SDA</strong>: la generi dalla scheda 🔵 SDA.</p>', count( $fix ) );
+			if ( count( $fix ) > 1 ) {
+				echo '<p><button type="button" class="button ssfa-grande gls" id="ssfa-gls-fix-tutte" style="min-width:0">🟡 Prova e crea tutte</button> <span id="ssfa-gls-fix-es" style="font-weight:600"></span></p>';
+			}
 			echo '<table class="widefat striped ssfa-tab" id="ssfa-gls-fix" style="margin-bottom:14px"><thead><tr><th>Ordine</th><th>Destinatario</th><th>Problema</th><th>Indirizzo per GLS</th><th></th></tr></thead><tbody>';
 			foreach ( $fix as $id => $f ) {
 				$d = $dest[ (int) $id ] ?? null;
@@ -1752,7 +1765,7 @@ class SSFA_Gls {
 				// Civico dell'indirizzo del cliente (anche "30/B", "12 A"), da aggiungere alla via proposta da GLS.
 				$civ = preg_match( '/\b(\d+\s*[a-z]?(?:\s*\/\s*[a-z0-9]+)?)\s*$/i', self::dividi( (string) ( $d['indirizzo'] ?? '' ) )[0], $m ) ? preg_replace( '/\s+/', '', $m[1] ) : '';
 				if ( 'ok' === $v['esito'] ) {
-					$prob = '<strong>' . ( 'modifica manuale' === $f['motivo'] ? '✏️ Modifica indirizzo' : 'Indirizzo ora riconosciuto' ) . '</strong><br><small>GLS riconosce l\'indirizzo attuale: cambialo se serve, poi 🔎 Prova e 🟡 Crea GLS.</small>';
+					$prob = '<strong>' . ( 'modifica manuale' === $f['motivo'] ? '✏️ Modifica indirizzo' : 'Indirizzo ora riconosciuto' ) . '</strong><br><small>GLS riconosce l\'indirizzo attuale: cambialo se serve, poi 🟡 Prova e crea.</small>';
 				} elseif ( 'comune' === $v['esito'] ) {
 					$prob = '<strong>Località non servita da GLS</strong> (non è nello stradario)' . ( $v['sugg'] ? '<br><small>Simili in provincia: ' . esc_html( implode( ', ', $v['sugg'] ) ) . '</small>' : '<br><small>Nessuna località simile in provincia: spediscila con SDA.</small>' );
 				} else {
@@ -1774,7 +1787,7 @@ class SSFA_Gls {
 					esc_attr( $ind ),
 					esc_attr( $lista ),
 					$opt, // phpcs:ignore
-					( 'comune' === $v['esito'] && ! $v['sugg'] ) ? '' : '<button type="button" class="button button-small ssfa-gls-rifai" style="background:#ffd100;border-color:#e0b800;color:#061ab1">🟡 Crea GLS</button> '
+					( 'comune' === $v['esito'] && ! $v['sugg'] ) ? '' : '<button type="button" class="button button-small ssfa-gls-rifai" style="background:#ffd100;border-color:#e0b800;color:#061ab1" title="Controlla l\'indirizzo su GLS e, se lo riconosce, crea l\'etichetta">🟡 Prova e crea</button> '
 				);
 			}
 			echo '</tbody></table><p class="ssfa-sotto">Il nuovo indirizzo vale solo per l\'etichetta GLS (il portale spedireonline non si modifica da qui). Se GLS lo rifiuta ancora, la riga resta qui.</p>';
@@ -1901,22 +1914,49 @@ jQuery(function ($) {
 		if (!confirm('Annullare l\'etichetta GLS ' + t + (rif ? ' (ordine ' + rif + ')' : '') + '? Viene cancellata su GLS e la spedizione torna al passo 1 – Crea.')) { return; }
 		chiama({ op: 'elimina', trk: [t] }, $(this));
 	});
-	$('.ssfa-gls-rifai').on('click', function () {
-		var $r = $(this).closest('tr');
-		var dest = { indirizzo: $r.find('.ssfa-fx-ind').val(), localita: $r.find('.ssfa-fx-loc').val(), cap: $r.find('.ssfa-fx-cap').val(), provincia: $r.find('.ssfa-fx-prov').val() };
-		if (!confirm('Creare l\'etichetta GLS con questo indirizzo?\n' + dest.indirizzo + ', ' + dest.cap + ' ' + dest.localita + ' (' + dest.provincia + ')')) { return; }
-		chiama({ op: 'genera', ids: [$r.data('id')], peso: $('#ssfa-et-peso').val() || 2, dest: dest }, $(this));
-	});
-	$('.ssfa-gls-prova').on('click', function () {
-		var $r = $(this).closest('tr'), $es = $r.find('.ssfa-fx-esito').text('Controllo su GLS…');
-		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', dest: { indirizzo: $r.find('.ssfa-fx-ind').val(), localita: $r.find('.ssfa-fx-loc').val(), cap: $r.find('.ssfa-fx-cap').val(), provincia: $r.find('.ssfa-fx-prov').val() } }, function (x) {
-			if (!x || !x.data) { $es.text('❌ errore'); return; }
+	// Indirizzo della riga "Da sistemare" e prova su GLS: promessa con l'indirizzo se GLS lo riconosce, altrimenti null.
+	function destDi($r) { return { indirizzo: $.trim($r.find('.ssfa-fx-ind').val()), localita: $.trim($r.find('.ssfa-fx-loc').val()), cap: $.trim($r.find('.ssfa-fx-cap').val()), provincia: $.trim($r.find('.ssfa-fx-prov').val()) }; }
+	function provaRiga($r) {
+		var d = $.Deferred(), dest = destDi($r), $es = $r.find('.ssfa-fx-esito').text('Controllo su GLS…');
+		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', dest: dest }, function (x) {
+			if (!x || !x.data) { $es.text('❌ errore'); d.resolve(null); return; }
 			$es.html((x.success ? '✅ ' : '❌ ') + $('<span>').text(x.data.msg).html());
 			var $dl = $r.find('datalist').empty();
 			$.each(x.data.sugg || [], function (i, g) { $dl.append($('<option>').attr('value', g)); });
 			if (!x.success && x.data.sugg && x.data.sugg.length) { $es.append($('<div>').text('Proposte: ' + x.data.sugg.slice(0, 5).join(' · ') + ' (clicca nel campo via per sceglierle)')); }
-		}).fail(function () { $es.text('❌ errore di rete'); });
+			d.resolve(x.success ? dest : null);
+		}).fail(function () { $es.text('❌ errore di rete'); d.resolve(null); });
+		return d.promise();
+	}
+	$('.ssfa-gls-rifai').on('click', function () {
+		var $b = $(this), $r = $b.closest('tr');
+		$b.prop('disabled', true);
+		provaRiga($r).then(function (dest) {
+			$b.prop('disabled', false);
+			if (!dest) { return; }
+			if (!confirm('GLS riconosce l\'indirizzo. Creare l\'etichetta con:\n' + dest.indirizzo + ', ' + dest.cap + ' ' + dest.localita + ' (' + dest.provincia + ')?')) { return; }
+			chiama({ op: 'genera', ids: [$r.data('id')], peso: $('#ssfa-et-peso').val() || 2, dest: dest }, $b);
+		});
 	});
+	// Tutte insieme: prova una riga alla volta, poi crea in un colpo solo quelle che passano.
+	$('#ssfa-gls-fix-tutte').on('click', function () {
+		var $b = $(this), righe = $('#ssfa-gls-fix tbody tr').filter(function () { return $(this).find('.ssfa-gls-rifai').length; }).get(), ok = {}, n = 0, no = 0, $es = $('#ssfa-gls-fix-es');
+		if (!righe.length) { return; }
+		$b.prop('disabled', true);
+		(function prossima(i) {
+			if (i >= righe.length) {
+				$b.prop('disabled', false);
+				$es.text(n + ' riconosciute da GLS' + (no ? ', ' + no + ' ancora da correggere' : '') + '.');
+				if (!n) { return; }
+				if (!confirm('GLS riconosce ' + n + ' indirizzi' + (no ? ' (' + no + ' no: restano qui)' : '') + '. Creare ' + n + ' etichette con gli indirizzi corretti?')) { return; }
+				chiama({ op: 'genera', ids: Object.keys(ok), dests: ok, peso: $('#ssfa-et-peso').val() || 2 }, $b);
+				return;
+			}
+			$es.text('Controllo ' + (i + 1) + ' di ' + righe.length + '…');
+			provaRiga($(righe[i])).then(function (dest) { if (dest) { ok[$(righe[i]).data('id')] = dest; n++; } else { no++; } prossima(i + 1); });
+		})(0);
+	});
+	$('.ssfa-gls-prova').on('click', function () { provaRiga($(this).closest('tr')); });
 	$(document).on('click', '.ssfa-et-modifica', function () { chiama({ op: 'sistema', id: $(this).data('id') }, $(this)); });
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$(document).on('click', '.ssfa-unisci', function () {
