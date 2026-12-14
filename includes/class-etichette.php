@@ -1233,6 +1233,7 @@ class SSFA_Etichette {
 		$pronte = (array) get_option( self::PRONTE, array() );
 		$tel    = (array) get_option( self::TEL, array() );
 		$ok     = 0;
+		$fatte  = array(); // id delle spedizioni con LDV generata ora
 		$err    = $tolti ? array( 'saltate perché ' . implode( ' · ', $tolti ) ) : array();
 		if ( self::basic() ) {
 			// API Basic: si indica il servizio (l'area di preparazione lo lascia vuoto e SDA rifiuta la LDV).
@@ -1303,6 +1304,7 @@ class SSFA_Etichette {
 				if ( '' !== $t ) {
 					$tel[ $r['ldv'] ] = array( 'tel' => $t, 'data' => current_time( 'Y-m-d' ), 'rif' => $rif ) + $dest;
 				}
+				$fatte[] = $id;
 				++$ok;
 			}
 			$ids = $area;
@@ -1347,12 +1349,22 @@ class SSFA_Etichette {
 						'email' => (string) ( $d['email'] ?? '' ),
 					);
 				}
+				$fatte[] = $id;
 				++$ok;
 			}
 		}
 		// Telefoni tenuti 13 mesi, come l'archivio delle consegne.
 		$limite = gmdate( 'Y-m-d', strtotime( '-13 months' ) );
 		$tel    = array_filter( $tel, fn( $x ) => ( $x['data'] ?? '' ) >= $limite );
+		if ( ! empty( $_POST['stampa'] ) && $fatte ) {
+			// "Genera e stampa": il PDF unico si apre subito, quindi passano diritte al passo 3.
+			foreach ( $fatte as $id ) {
+				$pronte[ $id ]['stampata'] = current_time( 'Y-m-d H:i:s' );
+			}
+			update_option( self::PRONTE, $pronte, false );
+			update_option( self::TEL, $tel, false );
+			wp_send_json_success( array( 'msg' => sprintf( '%d etichette generate e mandate in stampa.', $ok ) . ( $err ? ' Non generate: ' . implode( ' · ', $err ) : '' ), 'ids' => $fatte ) );
+		}
 		update_option( self::PRONTE, $pronte, false );
 		update_option( self::TEL, $tel, false );
 		if ( $err ) {
@@ -1532,6 +1544,30 @@ class SSFA_Etichette {
 		return sprintf( ' <a href="%s" target="_blank" title="Ristampa l\'etichetta" style="text-decoration:none">🖨️</a>', esc_url( admin_url( 'admin-post.php?action=ssfa_etichette_file&formato=pdf&ids=' . (int) $id . '&_wpnonce=' . wp_create_nonce( 'ssfa_etichette' ) ) ) );
 	}
 
+	/** Unisce più PDF in uno solo con Ghostscript ('' se non è possibile). */
+	private static function unisci_pdf( $files ) {
+		if ( ! $files ) {
+			return '';
+		}
+		if ( 1 === count( $files ) ) {
+			return (string) file_get_contents( $files[0] ); // phpcs:ignore
+		}
+		if ( ! function_exists( 'exec' ) ) {
+			return '';
+		}
+		$gs = array();
+		exec( 'command -v gs 2>/dev/null', $gs ); // phpcs:ignore
+		$gs = preg_match( '#^/[\w./-]+$#', (string) ( $gs[0] ?? '' ) ) ? $gs[0] : '';
+		if ( '' === $gs ) {
+			return '';
+		}
+		$out = tempnam( get_temp_dir(), 'sdaU' );
+		exec( escapeshellarg( $gs ) . ' -q -dBATCH -dNOPAUSE -dSAFER -sDEVICE=pdfwrite -sOutputFile=' . escapeshellarg( $out ) . ' ' . implode( ' ', array_map( 'escapeshellarg', $files ) ) . ' 2>&1', $log, $rc ); // phpcs:ignore
+		$pdf = 0 === $rc && file_exists( $out ) ? (string) file_get_contents( $out ) : ''; // phpcs:ignore
+		wp_delete_file( $out );
+		return 0 === strpos( $pdf, '%PDF' ) ? $pdf : '';
+	}
+
 	/** Etichette delle spedizioni scelte: un PDF unico, oppure ZPL per stampante termica. */
 	public static function file() {
 		if ( ! current_user_can( 'manage_woocommerce' ) || ! check_admin_referer( 'ssfa_etichette' ) || ! self::attivo() ) {
@@ -1593,7 +1629,35 @@ class SSFA_Etichette {
 					exit;
 				}
 			}
-			// Riserva (spedireonline non dà il PDF unico): una pagina con un PDF per spedizione.
+			// spedireonline non dà il PDF unico: si uniscono qui i PDF delle singole etichette.
+			$files = array();
+			$tmp   = array();
+			foreach ( $bas as $id ) {
+				$f1 = self::pdf_basic( $id, $pr );
+				if ( '' !== $f1 ) {
+					$files[] = $f1;
+				}
+			}
+			if ( $ids ) {
+				$f2 = self::api( 'POST', '/etichette', array( 'ids' => $ids ), 90, true );
+				if ( ! is_wp_error( $f2 ) && false !== stripos( (string) $f2['tipo'], 'pdf' ) ) {
+					$t = tempnam( get_temp_dir(), 'sda' );
+					file_put_contents( $t, $f2['raw'] ); // phpcs:ignore
+					$files[] = $t;
+					$tmp[]   = $t;
+				}
+			}
+			$uno = count( $files ) === count( $bas ) + ( $ids ? 1 : 0 ) ? self::unisci_pdf( $files ) : '';
+			foreach ( $tmp as $t ) {
+				wp_delete_file( $t );
+			}
+			if ( '' !== $uno ) {
+				header( 'Content-Type: application/pdf' );
+				header( 'Content-Disposition: inline; filename="etichette-sda-' . current_time( 'Y-m-d-His' ) . '.pdf"' );
+				echo $uno; // phpcs:ignore
+				exit;
+			}
+			// Riserva (manca Ghostscript o un'etichetta): una pagina con un PDF per spedizione.
 			$non = wp_create_nonce( 'ssfa_etichette' );
 			$u   = fn( $l ) => admin_url( 'admin-post.php?action=ssfa_etichette_file&formato=pdf&ids=' . implode( ',', (array) $l ) . '&_wpnonce=' . $non );
 			header( 'Content-Type: text/html; charset=utf-8' );
@@ -2099,7 +2163,7 @@ class SSFA_Etichette {
 		}
 		echo '</div>';
 		if ( $sda_ok ) {
-			$big = array( 1 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button>', 2 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button>', 3 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-affida" disabled>📦 Consegnate al corriere</button>' );
+			$big = array( 1 => '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="button ssfa-grande sda" id="ssfa-et-genera" disabled>🏷️ Genera LDV</button><button type="button" class="button ssfa-grande sda" id="ssfa-et-genera-stampa" disabled title="Genera le LDV, apre subito un PDF unico da stampare e le porta diritte al passo 3 – Ritiro">⚡ Genera e stampa</button></span>', 2 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-stampa" disabled>🖨️ Stampa etichette</button>', 3 => '<button type="button" class="button ssfa-grande sda" id="ssfa-et-affida" disabled>📦 Consegnate al corriere</button>' );
 		} else {
 			$big = array( 1 => '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls" disabled>🟡 Crea spedizioni</button><button type="button" class="button ssfa-grande gls" id="ssfa-et-gls-stampa" disabled title="Crea le etichette, apre subito il PDF da stampare e le porta diritte al passo 3 – Trasmetti">⚡ Crea e stampa</button></span>', 2 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="pdf">🖨️ Stampa etichette</button></span>', 3 => '<span class="ssfa-barra" style="background:none;border:0;padding:0;margin:0" data-tab="#ssfa-gls-tab2"><button type="button" class="button ssfa-grande gls ssfa-gls-b" data-op="chiudi">📤 Trasmetti a GLS</button></span>' );
 		}
@@ -2587,6 +2651,7 @@ jQuery(function ($) {
 	function aggiorna() {
 		var a = scelti('#ssfa-et-att').length, n = scelti('#ssfa-et-pronte').length, m = scelti('#ssfa-et-stampate').length;
 		$('#ssfa-et-genera').prop('disabled', !a).text('🏷️ Genera LDV (' + a + ')');
+		$('#ssfa-et-genera-stampa').prop('disabled', !a).text('⚡ Genera e stampa (' + a + ')');
 		$('#ssfa-et-gls').prop('disabled', !a).text('🟡 Crea spedizioni (' + a + ')');
 		$('#ssfa-et-gls-stampa').prop('disabled', !a).text('⚡ Crea e stampa (' + a + ')');
 		$('#ssfa-et-cestina').prop('disabled', !a).text(($('#ssfa-et-att').data('cestino') ? '♻️ Ripristina' : '🗑️ Nel cestino') + ' (' + a + ')');
@@ -2604,7 +2669,7 @@ jQuery(function ($) {
 	function chiama(dati, $es, $b, dopo, male) {
 		$b.prop('disabled', true); $es.text('Attendere…');
 		$.ajax({ url: ajaxurl, method: 'POST', timeout: 200000, data: $.extend({ action: 'ssfa_etichette', _ajax_nonce: nonce }, dati) }).done(function (r) {
-			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? r.data : 'errore'));
+			$es.text((r && r.success ? '✅ ' : '❌ ') + (r && r.data ? (r.data.msg || r.data) : 'errore'));
 			if (r && r.success && dopo) { setTimeout(function () { dopo(r); }, 1500); return; }
 			if (!(r && r.success) && male) { male(); }
 			if (r && r.success && dati.op !== 'scarica') { setTimeout(function () { location.reload(); }, 1800); } else { $b.prop('disabled', false); }
@@ -2614,6 +2679,18 @@ jQuery(function ($) {
 		var ids = scelti('#ssfa-et-att');
 		if (!confirm('Generare le lettere di vettura SDA di ' + ids.length + ' spedizioni? Si possono annullare da qui finché non sono ritirate.')) { return; }
 		chiama({ op: 'genera', ids: ids }, $('.ssfa-et-esito'), $(this), function () { location.href = sda + '&passo=2'; });
+	});
+	$('#ssfa-et-genera-stampa').on('click', function () {
+		var ids = scelti('#ssfa-et-att');
+		if (!confirm('Generare le lettere di vettura SDA di ' + ids.length + ' spedizioni e stamparle subito?\nSi apre un PDF unico e le spedizioni passano diritte al passo 3 – Ritiro.')) { return; }
+		// La finestra del PDF si apre al clic, così il browser non la blocca; poi si riempie.
+		var w = window.open('', 'ssfa-sda-pdf');
+		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Genero le LDV SDA e preparo il PDF…</p>'); }
+		chiama({ op: 'genera', stampa: 1, ids: ids }, $('.ssfa-et-esito'), $(this), function (r) {
+			var u = file + '&formato=pdf&ids=' + ((r.data && r.data.ids) || []).join(',');
+			if (w) { w.location = u; } else { window.open(u, '_blank'); }
+			setTimeout(function () { location.href = sda + '&passo=3'; }, /Non generate/.test(r.data.msg || '') ? 6000 : 0);
+		}, function () { if (w) { w.close(); } });
 	});
 	$('#ssfa-et-cestina').on('click', function () { chiama({ op: $('#ssfa-et-att').data('cestino') ? 'ripristina' : 'cestino', ids: scelti('#ssfa-et-att') }, $('.ssfa-et-esito'), $(this)); });
 	$('#ssfa-et-scarica').on('click', function () { chiama({ op: 'scarica' }, $('.ssfa-et-esito'), $(this), function () { location.reload(); }); });
