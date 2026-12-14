@@ -1394,6 +1394,8 @@ class SSFA_Spedizioni {
 		$h   .= '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' . ( $p['tracking'] ? '<a class="button" href="' . esc_url( self::link( $p['tracking'], $p['corriere'] ) ) . '" target="_blank">Tracking pubblico</a>' : '' ) . '</div>'; // svincolo e FlexDelivery sono già nel riquadro del cliente qui sotto
 		if ( $p['tracking'] && in_array( $p['stato'] ?? '', array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) || ( $p['entro'] && $p['entro'] < current_time( 'Y-m-d' ) && 'consegnato' !== ( $p['stato'] ?? '' ) ) ) {
 			$h .= '<div style="margin-top:8px">' . self::bottone_cliente( $p ) . '</div>';
+		} elseif ( $p['tracking'] && 'consegnato' === ( $p['stato'] ?? '' ) ) {
+			$h .= '<div style="margin-top:10px;padding:8px 10px;background:#edfaef;border-radius:4px"><div style="font-weight:600;margin-bottom:4px">💬 Messaggio di cortesia: consegna avvenuta</div>' . self::bottone_cliente( $p ) . '</div>';
 		}
 		$h .= '</div><div style="padding:8px 12px;border-top:1px solid #e5e7eb"><div style="font-size:15px;font-weight:600;margin-bottom:6px">Tracking</div>';
 		if ( empty( $ev['ev'] ) ) {
@@ -1596,6 +1598,28 @@ jQuery(function ($) {
 	/** Testo per il cliente, secondo lo stato del pacco. */
 	public static function testo_cliente( $p, $risposta = false ) {
 		$neg  = get_bloginfo( 'name' );
+		if ( 'consegnato' === ( $p['stato'] ?? '' ) ) {
+			// Messaggio di cortesia dopo la consegna: niente corriere né codici prodotto.
+			$c     = (string) ( $p['consegnato'] ?? '' );
+			$quando = '' === $c ? '' : ( current_time( 'Y-m-d' ) === $c ? ' oggi' : ( wp_date( 'Y-m-d', strtotime( '-1 day', current_time( 'timestamp' ) ) ) === $c ? ' ieri' : ' il ' . wp_date( 'd/m', strtotime( $c ) ) ) ); // phpcs:ignore
+			if ( ! empty( $p['nome_cli'] ) ) {
+				$nm = (string) $p['nome_cli'];
+			} else {
+				$mm = self::nomi( array( $p ) ); // etichetta, dati di consegna del corriere o ordine
+				$nm = self::nome( $mm[ 't:' . strtoupper( (string) ( $p['tracking'] ?? '' ) ) ] ?? ( $mm[ 'o:' . $p['ordine'] ] ?? '' ) );
+			}
+			return implode(
+				"\n",
+				array(
+					'Buongiorno' . ( '' !== $nm ? ' ' . $nm : '' ) . ',',
+					( $risposta ? 'grazie per averci scritto! ' : '' ) . 'Ci risulta che il suo ordine ' . $p['ordine'] . ' è stato consegnato' . $quando . ' 📦',
+					'Speriamo che sia arrivato tutto in perfette condizioni e che le teglie le piacciano!',
+					'Per qualsiasi dubbio sull\'uso o sulla cura delle teglie ci scriva pure qui: siamo a disposizione.',
+					'Buone pizze e grazie per averci scelto 🍕',
+					$neg,
+				)
+			);
+		}
 		$gls  = false !== stripos( (string) ( $p['corriere'] ?? '' ), 'gls' );
 		$ciao = 'Buongiorno' . ( ! empty( $p['nome_cli'] ) ? ' ' . $p['nome_cli'] : '' ) . ( $risposta ? ', grazie per averci contattato per il suo ordine ' : ', le scriviamo per il suo ordine ' ) . $p['ordine'] . ' (' . $p['prodotti'] . ').';
 		$righe = array( $ciao );
