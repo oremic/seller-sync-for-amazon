@@ -16,6 +16,7 @@ class SSFA_Gls {
 	const NS   = 'https://labelservice.gls-italy.com/';
 	const OPZ  = 'ssfa_gls_sped';   // tracking => dati della spedizione creata da qui
 	const CONT = 'ssfa_gls_contatore';
+	const CORR = 'ssfa_gls_corretti'; // id spedireonline => indirizzo corretto e provato su GLS (usato all'etichetta)
 	const FIX  = 'ssfa_gls_fix';    // id spedireonline => etichetta rifiutata da GLS (indirizzo fuori stradario)
 
 	public static function init() {
@@ -414,6 +415,23 @@ class SSFA_Gls {
 	}
 
 	/** Spedizioni rifiutate da GLS (etichetta "ERRORE"), da correggere o mandare con SDA. */
+	/** Indirizzo corretto e provato su GLS per la spedizione $id (array vuoto se non c'è). */
+	public static function corretto( $id ) {
+		return (array) ( ( (array) get_option( self::CORR, array() ) )[ (int) $id ] ?? array() );
+	}
+
+	/** Toglie gli indirizzi corretti delle spedizioni $ids (etichetta fatta, o di nuovo da sistemare). */
+	private static function togli_corretti( $ids ) {
+		$c = (array) get_option( self::CORR, array() );
+		$n = count( $c );
+		foreach ( (array) $ids as $i ) {
+			unset( $c[ (int) $i ] );
+		}
+		if ( count( $c ) !== $n ) {
+			update_option( self::CORR, $c, false );
+		}
+	}
+
 	public static function da_sistemare() {
 		$f = (array) get_option( self::FIX, array() );
 		// Le vecchie etichette di errore salvate come buone (numero senza sigla sede) passano qui.
@@ -1106,8 +1124,19 @@ class SSFA_Gls {
 			foreach ( array( 'indirizzo', 'localita', 'cap', 'provincia' ) as $c ) {
 				$d[ $c ] = sanitize_text_field( wp_unslash( $_POST['dest'][ $c ] ?? '' ) ); // phpcs:ignore
 			}
-			$v = self::verifica( $d );
-			$v['msg'] = 'ok' === $v['esito'] ? 'GLS riconosce l\'indirizzo.' : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
+			$v  = self::verifica( $d );
+			$id = (int) ( $_POST['id'] ?? 0 );
+			if ( 'ok' === $v['esito'] && $id ) {
+				// Prova riuscita: l'indirizzo è segnato come corretto e la spedizione esce da "Da sistemare".
+				$c        = (array) get_option( self::CORR, array() );
+				$c[ $id ] = $d + array( 'data' => current_time( 'Y-m-d H:i' ) );
+				update_option( self::CORR, $c, false );
+				$fix = (array) get_option( self::FIX, array() );
+				unset( $fix[ $id ] );
+				update_option( self::FIX, $fix, false );
+				$v['salvata'] = 1;
+			}
+			$v['msg'] = 'ok' === $v['esito'] ? ( ! empty( $v['salvata'] ) ? 'Corretto: GLS riconosce l\'indirizzo. La spedizione torna tra quelle da creare.' : 'GLS riconosce l\'indirizzo.' ) : ( 'comune' === $v['esito'] ? 'Località non trovata da GLS (' . $v['msg'] . ')' : 'Via non trovata da GLS.' );
 			'ok' === $v['esito'] ? wp_send_json_success( $v ) : wp_send_json_error( $v );
 		}
 		if ( 'sistema' === $op ) {
@@ -1279,7 +1308,7 @@ class SSFA_Gls {
 			if ( ! in_array( (int) $s['id'], $ids, true ) ) {
 				continue;
 			}
-			$nd = $dests[ (int) $s['id'] ] ?? ( 1 === count( $ids ) ? $nuovo : array() );
+			$nd = $dests[ (int) $s['id'] ] ?? ( 1 === count( $ids ) && $nuovo ? $nuovo : array_intersect_key( self::corretto( $s['id'] ), array_flip( array( 'indirizzo', 'localita', 'cap', 'provincia' ) ) ) );
 			if ( $nd ) {
 				$orig              = (array) ( $s['destinatario'] ?? array() );
 				$s['destinatario'] = array_merge( $orig, array_filter( $nd, 'strlen' ) );
@@ -1317,6 +1346,7 @@ class SSFA_Gls {
 					'data'   => current_time( 'Y-m-d' ),
 				);
 				$err[] = $rif . ': indirizzo non trovato da GLS, vedi "Da sistemare"';
+				self::togli_corretti( array( $s['id'] ) );
 				continue;
 			}
 			if ( is_wp_error( $r ) ) {
@@ -1329,6 +1359,7 @@ class SSFA_Gls {
 			$ok[]    = $r[0] . ( $r[1] ? ' (' . $r[1] . ')' : '' );
 			$nuove[] = (string) $r[0];
 			unset( $fix[ (int) $s['id'] ] );
+			self::togli_corretti( array( $s['id'] ) );
 		}
 		update_option( self::FIX, $fix, false );
 		if ( ! empty( $_POST['stampa'] ) && $nuove ) {
@@ -1722,7 +1753,7 @@ class SSFA_Gls {
 		$ap  = count( $st );
 		$dest = array();
 		foreach ( (array) $att as $s ) {
-			$dest[ (int) $s['id'] ] = (array) ( $s['destinatario'] ?? array() );
+			$dest[ (int) $s['id'] ] = array_merge( (array) ( $s['destinatario'] ?? array() ), array_intersect_key( self::corretto( $s['id'] ), array_flip( array( 'indirizzo', 'localita', 'cap', 'provincia' ) ) ) );
 		}
 
 		echo '<div class="ssfa-gls-esito" style="font-weight:600;margin:6px 14px"></div>';
@@ -1918,12 +1949,13 @@ jQuery(function ($) {
 	function destDi($r) { return { indirizzo: $.trim($r.find('.ssfa-fx-ind').val()), localita: $.trim($r.find('.ssfa-fx-loc').val()), cap: $.trim($r.find('.ssfa-fx-cap').val()), provincia: $.trim($r.find('.ssfa-fx-prov').val()) }; }
 	function provaRiga($r) {
 		var d = $.Deferred(), dest = destDi($r), $es = $r.find('.ssfa-fx-esito').text('Controllo su GLS…');
-		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', dest: dest }, function (x) {
+		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', id: $r.data('id') || 0, dest: dest }, function (x) {
 			if (!x || !x.data) { $es.text('❌ errore'); d.resolve(null); return; }
 			$es.html((x.success ? '✅ ' : '❌ ') + $('<span>').text(x.data.msg).html());
 			var $dl = $r.find('datalist').empty();
 			$.each(x.data.sugg || [], function (i, g) { $dl.append($('<option>').attr('value', g)); });
 			if (!x.success && x.data.sugg && x.data.sugg.length) { $es.append($('<div>').text('Proposte: ' + x.data.sugg.slice(0, 5).join(' · ') + ' (clicca nel campo via per sceglierle)')); }
+			if (x.success && x.data.salvata) { $r.css('background', '#edfaef').find('td').first().append(' <span class="ssfa-pill verde">✅ corretto</span>'); }
 			d.resolve(x.success ? dest : null);
 		}).fail(function () { $es.text('❌ errore di rete'); d.resolve(null); });
 		return d.promise();
@@ -1956,7 +1988,9 @@ jQuery(function ($) {
 			provaRiga($(righe[i])).then(function (dest) { if (dest) { ok[$(righe[i]).data('id')] = dest; n++; } else { no++; } prossima(i + 1); });
 		})(0);
 	});
-	$('.ssfa-gls-prova').on('click', function () { provaRiga($(this).closest('tr')); });
+	$('.ssfa-gls-prova').on('click', function () {
+		provaRiga($(this).closest('tr')).then(function (dest) { if (dest) { setTimeout(function () { location.reload(); }, 1800); } });
+	});
 	$(document).on('click', '.ssfa-et-modifica', function () { chiama({ op: 'sistema', id: $(this).data('id') }, $(this)); });
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$(document).on('click', '.ssfa-unisci', function () {
