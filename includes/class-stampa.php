@@ -267,6 +267,11 @@ while true; do
 				if curl -sf -m 90 -o "$tmp" "$CODA/$f"; then
 					if msg=$(lp -d "$q" -o fit-to-page "$tmp" 2>&1); then
 						esito=ok; echo "$job" >> "$FATTI"
+						# Stampante condivisa da Windows che chiede la password: il lavoro resterebbe fermo in coda.
+						jid=$(echo "$msg" | grep -o "$q-[0-9]*" | head -1); sleep 3
+						if [ -n "$jid" ] && lpstat -l -o "$q" 2>/dev/null | grep -A3 "^$jid " | grep -q 'held-for-authentication'; then
+							cancel "$jid"; esito=errore; msg='la stampante condivisa chiede la password: installa l agente sul PC Windows dove e collegata'
+						fi
 					else
 						esito=errore
 					fi
