@@ -17,7 +17,7 @@ class SSFA_Stampa {
 	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
 	const SCADE = 900;
 	/** Versione dell'agente Windows: se quella installata è diversa, l'agente si aggiorna da solo. */
-	const VER_WIN = '5';
+	const VER_WIN = '6';
 	/** SumatraPDF portatile (versione che va ancora su Windows 7): su Windows stampa i PDF senza aprirli. */
 	const SUMATRA = 'https://files.sumatrapdfreader.org/software/sumatrapdf/rel/3.5.2/SumatraPDF-3.5.2';
 
@@ -210,7 +210,8 @@ class SSFA_Stampa {
 		$ag = '' === $ag ? 'pc' : $ag;
 		$a  = $o['agenti'][ $ag ] ?? array( 'st' => array() );
 		if ( 'ciao' === $op ) {
-			$a['st'] = array_slice( array_values( array_filter( array_map( 'sanitize_text_field', explode( ',', (string) wp_unslash( $_POST['stampanti'] ?? '' ) ) ) ) ), 0, 30 ); // phpcs:ignore
+			$nuove   = array_slice( array_values( array_filter( array_map( 'sanitize_text_field', explode( ',', (string) wp_unslash( $_POST['stampanti'] ?? '' ) ) ) ) ), 0, 30 ); // phpcs:ignore
+			$a['st'] = $nuove ? $nuove : (array) ( $a['st'] ?? array() ); // elenco vuoto: tiene quello di prima
 			$a['so']    = 'win' === ( $_POST['so'] ?? '' ) ? 'win' : 'mac'; // phpcs:ignore
 			$a['err']   = mb_substr( sanitize_text_field( wp_unslash( $_POST['err'] ?? '' ) ), 0, 300 ); // phpcs:ignore
 			$a['righe'] = (int) ( $_POST['righe'] ?? 0 ); // phpcs:ignore
@@ -386,7 +387,13 @@ while ($true) {
 	try {
 		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
-			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
+			$st = ''
+			try { $st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ',' } catch { }
+			if (-not $st) {
+				# Riserva: elenco stampanti di .NET (se WMI non risponde).
+				Add-Type -AssemblyName System.Drawing
+				$st = @([Drawing.Printing.PrinterSettings]::InstalledPrinters) -join ','
+			}
 			$h = @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '__VER__'; action = 'ssfa_stampa_agente'; k = $K; id = $ID }
 			$r = Http $AJAX (($h.Keys | ForEach-Object { $_ + '=' + [Uri]::EscapeDataString([string]$h[$_]) }) -join '&')
 			$ultimo = Get-Date
@@ -412,9 +419,10 @@ while ($true) {
 					[IO.File]::WriteAllBytes($tmp, [byte[]](Http "$CODA/$($c[3])" $null).responseBody)
 					Nota "stampo $job su $($c[2])"
 					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -PassThru -WindowStyle Hidden
+					$null = $p.Handle  # senza questo su PowerShell 2 il codice di uscita resta vuoto
 					if (-not $p.WaitForExit(90000)) {
 						$p.Kill(); $esito = 'errore'; $msg = 'SumatraPDF non risponde'
-					} elseif ($p.ExitCode -eq 0) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
+					} elseif ($p.ExitCode -eq 0 -or $p.ExitCode -eq $null) { $esito = 'ok'; Add-Content -Path $FATTI -Value $job } else { $esito = 'errore'; $msg = "SumatraPDF codice $($p.ExitCode)" }
 				} catch { $esito = 'errore'; $msg = $_.Exception.Message }
 				Nota "esito $job : $esito $msg"
 				Remove-Item $tmp -Force -ErrorAction SilentlyContinue
