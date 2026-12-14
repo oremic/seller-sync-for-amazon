@@ -16,6 +16,8 @@ class SSFA_Stampa {
 	const ONLINE = 300;
 	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
 	const SCADE = 900;
+	/** Versione dell'agente Windows: se quella installata è diversa, l'agente si aggiorna da solo. */
+	const VER_WIN = '5';
 	/** SumatraPDF portatile (versione che va ancora su Windows 7): su Windows stampa i PDF senza aprirli. */
 	const SUMATRA = 'https://files.sumatrapdfreader.org/software/sumatrapdf/rel/3.5.2/SumatraPDF-3.5.2';
 
@@ -229,7 +231,7 @@ class SSFA_Stampa {
 		$o['agenti'][ $ag ] = $a;
 		update_option( self::OPT, $o, false );
 		self::lavori();
-		wp_send_json_success();
+		wp_send_json_success( array( 'v' => self::VER_WIN ) );
 	}
 
 	/** Script che installa l'agente: bash + launchd sul Mac, PowerShell + avvio automatico su Windows. */
@@ -239,6 +241,7 @@ class SSFA_Stampa {
 			'__K__'    => $o['k'],
 			'__CODA__' => trailingslashit( $up['baseurl'] ) . 'ssfa-stampa/' . $o['k'],
 			'__AJAX__' => admin_url( 'admin-ajax.php' ),
+			'__VER__'   => self::VER_WIN,
 			'__SUM32__' => self::SUMATRA . '.exe',
 			'__SUM64__' => self::SUMATRA . '-64.exe',
 		);
@@ -378,14 +381,20 @@ Nota "avvio agente $ID, PowerShell $($PSVersionTable.PSVersion)"
 # Se l'installatore riscrive questo file, l'agente si riavvia da solo con la versione nuova.
 $ME = $MyInvocation.MyCommand.Path; $T0 = (Get-Item $ME).LastWriteTime
 $VBS = Join-Path ([Environment]::GetFolderPath('Startup')) 'ssfa-stampa.vbs'
-$ultimo = [datetime]::MinValue
+$ultimo = [datetime]::MinValue; $agg = [datetime]::MinValue
 while ($true) {
 	try {
 		$ora = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds)
 		if (((Get-Date) - $ultimo).TotalSeconds -ge 120) {
 			$st = (Get-WmiObject Win32_Printer | ForEach-Object { $_.Name }) -join ','
-			Invia @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '4' }
+			$h = @{ op = 'ciao'; so = 'win'; stampanti = $st; err = $err; righe = $righe; v = '__VER__'; action = 'ssfa_stampa_agente'; k = $K; id = $ID }
+			$r = Http $AJAX (($h.Keys | ForEach-Object { $_ + '=' + [Uri]::EscapeDataString([string]$h[$_]) }) -join '&')
 			$ultimo = Get-Date
+			# Aggiornamento automatico: se il sito ha una versione nuova, rilancia l'installatore (al massimo una volta l'ora).
+			if ($r.responseText -match '"v":"(\d+)"' -and $matches[1] -ne '__VER__' -and ((Get-Date) - $agg).TotalMinutes -ge 60) {
+				$agg = Get-Date; Nota "aggiorno alla versione $($matches[1])"
+				Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"`$x=New-Object -Com MSXML2.XMLHTTP.6.0;`$x.open('GET','$($AJAX)?action=ssfa_stampa_agente&op=installa&so=win&k=$($K)',0);`$x.send();iex `$x.responseText`""
+			}
 		}
 		$testo = [string](Http "$CODA/coda.txt?$ora" $null).responseText
 		foreach ($l in ($testo -split "`n")) {
