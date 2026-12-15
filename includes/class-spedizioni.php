@@ -773,6 +773,9 @@ class SSFA_Spedizioni {
 	public static function gruppi() {
 		$oggi = current_time( 'Y-m-d' );
 		$ieri = gmdate( 'Y-m-d', strtotime( $oggi ) - DAY_IN_SECONDS );
+		// GLS mostra il pacco solo dopo il primo passaggio in sede (anche ore dopo il ritiro, o il lunedì per le etichette
+		// del venerdì): «non trovato» è un problema solo se è partito da più di 3 giorni.
+		$fresco = gmdate( 'Y-m-d', strtotime( $oggi ) - 3 * DAY_IN_SECONDS );
 		$g    = array_fill_keys( array_keys( self::titoli() ), array() );
 		foreach ( self::dati()['pacchi'] as $k => $p ) {
 			$stato = $p['stato'] ?? '';
@@ -780,6 +783,8 @@ class SSFA_Spedizioni {
 				$g['spedire'][ $k ] = $p;
 			} elseif ( 'giacenza' === $stato && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
 				$g['viaggio'][ $k ] = $p; // giacenza già svincolata: si aspetta la riconsegna
+			} elseif ( 'non trovato' === $stato && ( $p['spedito'] ?? '' ) >= $fresco ) {
+				$g['viaggio'][ $k ] = $p; // appena spedito: GLS non lo mostra ancora
 			} elseif ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
 				$g['problemi'][ $k ] = $p;
 			} elseif ( 'consegnato' !== $stato ) {
@@ -1588,6 +1593,9 @@ jQuery(function ($) {
 		$st  = $p['stato'] ?? ( ! $p['tracking'] ? 'non spedito' : ( self::supportato( $p ) ? 'da controllare' : 'non controllato' ) );
 		if ( 'giacenza' === $st && $p['tracking'] && class_exists( 'SSFA_Gls' ) && SSFA_Gls::svincolato( $p['tracking'] ) ) {
 			return '<span class="ssfa-pill blu">Giacenza svincolata</span>';
+		}
+		if ( 'non trovato' === $st && ( $p['spedito'] ?? '' ) >= gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - 3 * DAY_IN_SECONDS ) ) {
+			return '<span class="ssfa-pill giallo" title="Il corriere lo mostra dopo il primo passaggio in sede">⏳ Non ancora in rete</span>';
 		}
 		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : ( 'non spedito' === $st ? 'giallo' : 'blu' ) );
 		return '<span class="ssfa-pill ' . $col . '">' . esc_html( ucfirst( $st ) ) . '</span>';
