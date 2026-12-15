@@ -1245,16 +1245,21 @@ class SSFA_Etichette {
 			wp_send_json_success( $t );
 		}
 		if ( 'rimetti' === $op ) {
-			// LDV annullata nel portale: la spedizione torna in "Genera LDV".
-			$pr = (array) get_option( self::PRONTE, array() );
-			$n  = 0;
+			// LDV annullata nel portale (anche quelle generate dall'area di preparazione): la spedizione torna in "Genera LDV".
+			$pr  = (array) get_option( self::PRONTE, array() );
+			$tel = (array) get_option( self::TEL, array() );
+			$n   = 0;
 			foreach ( $ids as $id ) {
-				if ( ! empty( $pr[ $id ]['basic'] ) && '' === $pr[ $id ]['ritiro'] ) {
-					unset( $pr[ $id ] );
+				if ( isset( $pr[ $id ] ) && '' === $pr[ $id ]['ritiro'] ) {
+					if ( ! empty( $pr[ $id ]['pdf'] ) ) {
+						wp_delete_file( SSFA_Resi::cartella() . '/' . basename( $pr[ $id ]['pdf'] ) );
+					}
+					unset( $tel[ $pr[ $id ]['ldv'] ?? '' ], $pr[ $id ] );
 					++$n;
 				}
 			}
 			update_option( self::PRONTE, $pr, false );
+			update_option( self::TEL, $tel, false );
 			wp_send_json_success( $n . ' rimesse in "Genera LDV".' );
 		}
 		if ( 'stampate' === $op || 'dastampare' === $op ) {
@@ -2707,7 +2712,7 @@ class SSFA_Etichette {
 		}
 		$lista = array_filter( $pronte, fn( $p ) => ! empty( $p['stampata'] ) && '' === $p['ritiro'] );
 		printf(
-			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate">🧾 Stampa conferme d’ordine</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>'
+			'<div class="ssfa-barra"><button type="button" class="button" id="ssfa-et-ristampa" disabled>🖨️ Ristampa</button><input type="hidden" id="ssfa-et-formato" value="pdf"><button type="button" class="button ssfa-conf" data-tab="#ssfa-et-stampate">🧾 Stampa conferme d’ordine</button><button type="button" class="button ssfa-et-segna" data-op="dastampare" data-tab="#ssfa-et-stampate">↺ Rimetti da stampare</button><button type="button" class="button ssfa-et-segna" data-op="annulla" data-tab="#ssfa-et-stampate" title="Annulla la LDV su spedireonline e rimette la spedizione in Genera LDV">❌ Annulla LDV</button><button type="button" class="button ssfa-et-segna" data-op="rimetti" data-tab="#ssfa-et-stampate" title="Solo per le LDV già annullate nel portale spedireonline">↩️ Rimetti in Genera LDV</button><span class="ssfa-et-esito2" style="margin-left:auto"></span></div>'
 		);
 		echo '<table class="widefat striped ssfa-tab" id="ssfa-et-stampate">' . $testa; // phpcs:ignore
 		foreach ( $lista as $id => $p ) {
