@@ -30,6 +30,7 @@ class SSFA_Etichette {
 		add_action( 'ssfa_cron_blocchi', array( 'SSFA_Gls', 'aggiorna_bloccati' ) );
 		add_action( 'admin_init', array( __CLASS__, 'pianifica' ) );
 		add_action( 'wp_ajax_ssfa_et_rinfresca', array( __CLASS__, 'ajax_rinfresca' ) );
+		add_action( 'wp_ajax_ssfa_et_firma', array( __CLASS__, 'ajax_firma' ) );
 	}
 
 	/**
@@ -1055,6 +1056,49 @@ class SSFA_Etichette {
 		if ( (int) get_option( self::DAFARE, -1 ) !== $n ) {
 			update_option( self::DAFARE, $n, true );
 		}
+		// Diviso per scheda: GLS tutto quello che GLS serve, SDA isole minori e comuni bloccati (o tutto, se GLS è spento).
+		$gls = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo();
+		$d   = array( 'gls' => 0, 'sda' => 0 );
+		foreach ( $att as $s ) {
+			if ( '' !== self::gia_spedito( $s, $amz ) || isset( $ces[ (int) $s['id'] ] ) ) {
+				continue;
+			}
+			$no_gls = $gls ? '' !== SSFA_Gls::sconsigliata( (array) ( $s['destinatario'] ?? array() ) ) : true;
+			if ( $gls && ! $no_gls ) {
+				++$d['gls'];
+			} elseif ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) {
+				++$d['sda'];
+			}
+		}
+		if ( get_option( self::DAFARE2 ) !== $d ) {
+			update_option( self::DAFARE2, $d, true );
+		}
+	}
+
+	const DAFARE2 = 'ssfa_et_dafare2'; // array( 'gls' => n, 'sda' => n ) etichette ancora da fare, per le schede
+
+	/**
+	 * «Impronta» di quello che c'è da spedire, solo da dati salvati (nessuna chiamata esterna): ordini Amazon
+	 * da spedire (riletti dal controllo ogni 5 minuti), ordini del sito in lavorazione, etichette aperte e pronte.
+	 * Se cambia, la pagina ferma si ricarica da sola.
+	 */
+	public static function firma() {
+		$c   = get_option( self::CACHE_DASPED );
+		$amz = is_array( $c ) && is_array( $c['v'] ?? null ) ? array_keys( $c['v'] ) : array();
+		sort( $amz );
+		$sito = function_exists( 'wc_get_orders' ) ? wc_get_orders( array( 'status' => 'processing', 'limit' => 100, 'return' => 'ids' ) ) : array();
+		sort( $sito );
+		$gls = class_exists( 'SSFA_Gls' ) && SSFA_Gls::attivo() ? SSFA_Gls::conteggi() : array();
+		$pr  = array_filter( self::pronte(), fn( $p ) => '' === $p['ritiro'] );
+		return md5( wp_json_encode( array( $amz, $sito, $gls, count( $pr ), get_option( self::DAFARE2 ) ) ) );
+	}
+
+	public static function ajax_firma() {
+		check_ajax_referer( 'ssfa_etichette' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error();
+		}
+		wp_send_json_success( self::firma() );
 	}
 
 	/** Numero per il menu: spedizioni da creare + etichette GLS e SDA da stampare. Solo dati salvati (nessuna chiamata). */
@@ -2040,7 +2084,7 @@ class SSFA_Etichette {
 	private static function css() {
 		return '<style>
 .ssfa-tabs{display:flex;gap:4px;border-bottom:1px solid #c3c4c7;margin:12px 0 0}.ssfa-tabs a{padding:9px 16px;background:#e5e5e5;border:1px solid #c3c4c7;border-bottom:0;border-radius:6px 6px 0 0;text-decoration:none;color:#50575e;font-weight:600}
-.ssfa-tabs a.on{background:#fff;color:#1d2327;position:relative;top:1px}.ssfa-tabs .n{background:#061ab1;color:#fff;border-radius:10px;padding:0 7px;font-size:11px;margin-left:6px}.ssfa-tabs .n.r{background:#d63638}
+.ssfa-tabs a.on{background:#fff;color:#1d2327;position:relative;top:1px}.ssfa-tabs .n{background:#061ab1;color:#fff;border-radius:10px;padding:0 7px;font-size:11px;margin-left:6px}.ssfa-tabs .n.r{background:#d63638}.ssfa-tabs .n.f{background:#dba617;color:#1d2327}
 .ssfa-pan{background:#fff;border:1px solid #c3c4c7;border-top:0;padding:0 0 14px;overflow-x:auto}
 .ssfa-testa{display:flex;align-items:center;gap:16px;padding:12px 16px;border-bottom:4px solid #061ab1;flex-wrap:wrap}.ssfa-testa.sda{border-bottom-color:#0b5fa5}
 .ssfa-logo{width:58px;height:58px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;color:#fff;background:#061ab1}.ssfa-logo b{color:#ffd100}.ssfa-logo.sda{background:#0b5fa5}
@@ -2071,7 +2115,16 @@ class SSFA_Etichette {
 		echo '<div class="wrap ssfa-wrap"><h1 class="wp-heading-inline">🏷️ Etichette e spedizioni</h1>';
 		echo SSFA_Ordini_Amz::stile() . self::css(); // phpcs:ignore
 
+		// Nelle schede GLS e SDA si leggono subito le spedizioni, così i numeri delle schede sono quelli veri.
+		$att = null;
+		if ( in_array( $vista, array( 'gls', 'sda' ), true ) && self::attivo() ) {
+			$att = self::in_attesa();
+			if ( ! is_wp_error( $att ) ) {
+				self::salva_da_creare( $att );
+			}
+		}
 		// Conteggi per le schede.
+		$d2     = wp_parse_args( (array) get_option( self::DAFARE2, array() ), array( 'gls' => 0, 'sda' => 0 ) );
 		$pronte = self::pronte();
 		$el     = $gls_on ? SSFA_Gls::elenco() : array();
 		$n_gls  = count( array_filter( $el, fn( $x ) => 'aperta' === $x['stato'] ) );
@@ -2081,8 +2134,8 @@ class SSFA_Etichette {
 		$n_aff  = count( array_filter( $pronte, fn( $p ) => '' !== $p['ritiro'] ) ) + count( $el ) - $n_gls;
 		echo '<nav class="ssfa-tabs">';
 		foreach ( array(
-			'gls'      => array( '🟡 GLS', $n_gls, false ),
-			'sda'      => array( '🔵 SDA', $n_sda, false ),
+			'gls'      => array( '🟡 GLS', $n_gls, false, (int) $d2['gls'] ),
+			'sda'      => array( '🔵 SDA', $n_sda, false, (int) $d2['sda'] ),
 			'tracking' => array( '📍 Tracking', $n_prob, true ),
 			'affidate' => array( '📦 Affidate', $n_aff, false ),
 			'corrieri' => array( '⚙️ Corrieri', 0, false ),
@@ -2090,9 +2143,18 @@ class SSFA_Etichette {
 			if ( 'gls' === $k && ! $gls_on ) {
 				continue;
 			}
-			printf( '<a href="%s" class="%s">%s%s</a>', esc_url( self::url( array( 'vista' => $k ) ) ), $vista === $k ? 'on' : '', esc_html( $t[0] ), $t[1] ? '<span class="n' . ( $t[2] ? ' r' : '' ) . '">' . (int) $t[1] . '</span>' : '' );
+			$fare = empty( $t[3] ) ? '' : '<span class="n f" title="Etichette ancora da fare">' . (int) $t[3] . '</span>';
+			$tit  = isset( $t[3] ) ? ' title="' . ( 'gls' === $k ? 'Etichette create, da stampare o trasmettere' : 'LDV generate, da stampare o consegnare al corriere' ) . '"' : '';
+			printf( '<a href="%s" class="%s">%s%s%s</a>', esc_url( self::url( array( 'vista' => $k ) ) ), $vista === $k ? 'on' : '', esc_html( $t[0] ), $fare, $t[1] ? '<span class="n' . ( $t[2] ? ' r' : '' ) . '"' . $tit . '>' . (int) $t[1] . '</span>' : '' ); // phpcs:ignore
 		}
 		echo '</nav><div class="ssfa-pan">';
+		// Pagina ferma: ogni minuto un controllo leggero; se arrivano ordini nuovi (o cambiano le etichette) si ricarica,
+		// ma solo se non stai facendo niente (nessuna spunta, nessun campo aperto, nessuna operazione in corso).
+		printf(
+			'<script>jQuery(function($){var f=%s,n=%s,mosso=Date.now();$(document).on("mousedown keydown input","*",function(){mosso=Date.now();});function libero(){return !$(".ssfa-pan input[type=checkbox]:checked").length&&!$("input:focus,textarea:focus,select:focus").length&&!$("#ssfa-ordp:visible,#ssfa-mod:visible,#ssfa-pz:visible,.ssfa-pan tbody input[type=text]:visible").length&&!$.active&&Date.now()-mosso>45000;}function guarda(){if(document.hidden&&Date.now()-mosso<45000){return;}$.post(ajaxurl,{action:"ssfa_et_firma",_ajax_nonce:n}).done(function(r){if(!r||!r.success||r.data===f){return;}if(libero()){location.reload();return;}if(!$("#ssfa-novita").length){$(".ssfa-tabs").before(\'<div id="ssfa-novita" class="notice notice-info inline" style="margin:10px 0 0"><p>🔔 Ci sono novità negli ordini da spedire. <a href="#" onclick="location.reload();return false">🔄 Aggiorna la pagina</a></p></div>\');}});}setInterval(guarda,60000);});</script>',
+			wp_json_encode( self::firma() ),
+			wp_json_encode( wp_create_nonce( 'ssfa_etichette' ) )
+		);
 
 		if ( 'tracking' === $vista ) {
 			self::anteprima_js();
@@ -2119,7 +2181,7 @@ class SSFA_Etichette {
 			echo '<p style="padding:14px">Serve il <strong>token API</strong> di spedireonline: inseriscilo nelle impostazioni di Amazon Sync, alla voce spedireonline.net (SDA).</p></div></div>';
 			return;
 		}
-		$att = self::in_attesa();
+		$att = null === $att ? self::in_attesa() : $att;
 		$err = is_wp_error( $att ) ? $att->get_error_message() : '';
 		$att = is_wp_error( $att ) ? array() : $att;
 		$amz = self::stato_amazon( $att );
@@ -2159,7 +2221,6 @@ class SSFA_Etichette {
 			$pan .= '</div>';
 			$tri  = ' <button type="button" id="ssfa-rit-b" title="Ordini Amazon da spedire oggi: clicca per vedere quali e cosa manca" style="margin-left:8px;padding:2px 10px;border:1px solid #d63638;border-radius:12px;background:' . ( $sc ? '#d63638;color:#fff' : '#fcf0f1;color:#8a1f11' ) . ';font-size:13px;font-weight:700;cursor:pointer;vertical-align:middle" onclick="var p=document.getElementById(\'ssfa-rit\');p.style.display=p.style.display===\'none\'?\'block\':\'none\'">⚠️ ' . count( $rit ) . '</button>';
 		}
-		self::salva_da_creare( $att );
 		$ces = self::cestino();
 		$lav = array_filter( $att, fn( $s ) => '' === self::gia_spedito( $s, $amz ) && ! isset( $ces[ (int) $s['id'] ] ) && ( 'sda' !== $vista || ( empty( $s['sito'] ) && empty( $s['annullata'] ) ) ) );
 		$sda_ok = 'sda' === $vista;
