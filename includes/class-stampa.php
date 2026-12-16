@@ -17,7 +17,7 @@ class SSFA_Stampa {
 	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
 	const SCADE = 900;
 	/** Versione dell'agente Windows: se quella installata è diversa, l'agente si aggiorna da solo. */
-	const VER_WIN = '8';
+	const VER_WIN = '9';
 	/** SumatraPDF portatile (versione che va ancora su Windows 7): su Windows stampa i PDF senza aprirli. */
 	const SUMATRA = 'https://files.sumatrapdfreader.org/software/sumatrapdf/rel/3.5.2/SumatraPDF-3.5.2';
 
@@ -265,7 +265,7 @@ AJAX='__AJAX__'
 ID=$( (scutil --get LocalHostName 2>/dev/null || hostname -s) | tr -cd 'A-Za-z0-9-')
 FATTI="$HOME/Library/Application Support/ssfa-stampa/fatti.txt"
 touch "$FATTI"
-ultimo=0; ultcal=0
+ultimo=0
 while true; do
 	ora=$(date +%s)
 	if [ $((ora - ultimo)) -ge 120 ]; then
@@ -284,11 +284,9 @@ while true; do
 			else
 				tmp="${TMPDIR:-/tmp}/ssfa-$job.pdf"
 				if curl -sf -m 90 -o "$tmp" "$CODA/$f"; then
-					# Phomemo (TSPL): alla prima stampa del giorno la calibriamo (GAPDETECT), altrimenti la prima etichetta esce spostata.
+					# Phomemo (TSPL): prima di ogni stampa la calibriamo (GAPDETECT), altrimenti la prima etichetta può uscire spostata.
 					case "$q" in *PM*241*|*[Pp]homemo*)
-						oggi=$(date +%F)
-						[ "$ultcal" != "$oggi" ] && { printf 'GAPDETECT\r\n' | lp -d "$q" -o raw >/dev/null 2>&1; sleep 3; }
-						ultcal=$oggi;;
+						printf 'GAPDETECT\r\n' | lp -d "$q" -o raw >/dev/null 2>&1; sleep 3;;
 					esac
 					if msg=$(lp -d "$q" -o fit-to-page "$tmp" 2>&1); then
 						esito=ok; echo "$job" >> "$FATTI"
@@ -386,7 +384,7 @@ function Nota($t) {
 }
 Nota "avvio agente $ID, PowerShell $($PSVersionTable.PSVersion)"
 # Stampanti termiche Phomemo (TSPL): dopo l'accensione non sanno dove inizia l'etichetta e la prima esce spostata.
-# Alla prima stampa del giorno le mandiamo GAPDETECT (la stessa "etichetta di apprendimento" del tasto): poi va bene tutto il giorno.
+# Prima di ogni stampa le mandiamo GAPDETECT (la stessa "etichetta di apprendimento" del tasto).
 $RAWCS = "
 using System; using System.Runtime.InteropServices;
 public class SsfaRaw {
@@ -408,12 +406,8 @@ public class SsfaRaw {
 		} finally { ClosePrinter(h); }
 	}
 }"
-$CAL = @{}
 function Calibra($q) {
 	if ($q -notmatch 'PM.?241|phomemo') { return }
-	$oggi = (Get-Date).ToString('yyyyMMdd')
-	if ($CAL[$q] -eq $oggi) { return }
-	$CAL[$q] = $oggi
 	try {
 		if (-not ('SsfaRaw' -as [type])) { Add-Type -TypeDefinition $RAWCS }
 		[SsfaRaw]::Invia($q, [Text.Encoding]::ASCII.GetBytes("GAPDETECT`r`n"))
