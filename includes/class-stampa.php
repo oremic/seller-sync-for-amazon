@@ -17,7 +17,7 @@ class SSFA_Stampa {
 	/** Un lavoro non stampato entro 15 minuti scade (niente stampe a sorpresa più tardi). */
 	const SCADE = 900;
 	/** Versione dell'agente Windows: se quella installata è diversa, l'agente si aggiorna da solo. */
-	const VER_WIN = '6';
+	const VER_WIN = '8';
 	/** SumatraPDF portatile (versione che va ancora su Windows 7): su Windows stampa i PDF senza aprirli. */
 	const SUMATRA = 'https://files.sumatrapdfreader.org/software/sumatrapdf/rel/3.5.2/SumatraPDF-3.5.2';
 
@@ -265,7 +265,7 @@ AJAX='__AJAX__'
 ID=$( (scutil --get LocalHostName 2>/dev/null || hostname -s) | tr -cd 'A-Za-z0-9-')
 FATTI="$HOME/Library/Application Support/ssfa-stampa/fatti.txt"
 touch "$FATTI"
-ultimo=0
+ultimo=0; ultcal=0
 while true; do
 	ora=$(date +%s)
 	if [ $((ora - ultimo)) -ge 120 ]; then
@@ -284,6 +284,12 @@ while true; do
 			else
 				tmp="${TMPDIR:-/tmp}/ssfa-$job.pdf"
 				if curl -sf -m 90 -o "$tmp" "$CODA/$f"; then
+					# Phomemo (TSPL): alla prima stampa del giorno la calibriamo (GAPDETECT), altrimenti la prima etichetta esce spostata.
+					case "$q" in *PM*241*|*[Pp]homemo*)
+						oggi=$(date +%F)
+						[ "$ultcal" != "$oggi" ] && { printf 'GAPDETECT\r\n' | lp -d "$q" -o raw >/dev/null 2>&1; sleep 3; }
+						ultcal=$oggi;;
+					esac
 					if msg=$(lp -d "$q" -o fit-to-page "$tmp" 2>&1); then
 						esito=ok; echo "$job" >> "$FATTI"
 						# Stampante condivisa da Windows che chiede la password: il lavoro resterebbe fermo in coda.
@@ -379,6 +385,41 @@ function Nota($t) {
 	if ((Get-Item $LOG).Length -gt 100000) { Remove-Item $LOG -Force }
 }
 Nota "avvio agente $ID, PowerShell $($PSVersionTable.PSVersion)"
+# Stampanti termiche Phomemo (TSPL): dopo l'accensione non sanno dove inizia l'etichetta e la prima esce spostata.
+# Alla prima stampa del giorno le mandiamo GAPDETECT (la stessa "etichetta di apprendimento" del tasto): poi va bene tutto il giorno.
+$RAWCS = "
+using System; using System.Runtime.InteropServices;
+public class SsfaRaw {
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public class DI { public string nome; public string file; public string tipo; }
+	[DllImport(`"winspool.drv`", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string p, out IntPtr h, IntPtr d);
+	[DllImport(`"winspool.drv`")] static extern bool ClosePrinter(IntPtr h);
+	[DllImport(`"winspool.drv`", CharSet = CharSet.Unicode, SetLastError = true)] static extern int StartDocPrinter(IntPtr h, int l, [In] DI d);
+	[DllImport(`"winspool.drv`")] static extern bool EndDocPrinter(IntPtr h);
+	[DllImport(`"winspool.drv`")] static extern bool StartPagePrinter(IntPtr h);
+	[DllImport(`"winspool.drv`")] static extern bool EndPagePrinter(IntPtr h);
+	[DllImport(`"winspool.drv`", SetLastError = true)] static extern bool WritePrinter(IntPtr h, byte[] b, int n, out int w);
+	public static void Invia(string p, byte[] b) {
+		IntPtr h;
+		if (!OpenPrinter(p, out h, IntPtr.Zero)) { throw new Exception(`"stampante non trovata`"); }
+		try {
+			DI d = new DI(); d.nome = `"Calibrazione etichette`"; d.tipo = `"RAW`";
+			if (StartDocPrinter(h, 1, d) == 0) { throw new Exception(`"la stampante non accetta comandi diretti`"); }
+			int w; StartPagePrinter(h); WritePrinter(h, b, b.Length, out w); EndPagePrinter(h); EndDocPrinter(h);
+		} finally { ClosePrinter(h); }
+	}
+}"
+$CAL = @{}
+function Calibra($q) {
+	if ($q -notmatch 'PM.?241|phomemo') { return }
+	$oggi = (Get-Date).ToString('yyyyMMdd')
+	if ($CAL[$q] -eq $oggi) { return }
+	$CAL[$q] = $oggi
+	try {
+		if (-not ('SsfaRaw' -as [type])) { Add-Type -TypeDefinition $RAWCS }
+		[SsfaRaw]::Invia($q, [Text.Encoding]::ASCII.GetBytes("GAPDETECT`r`n"))
+		Nota "calibrazione $q"; Start-Sleep -Seconds 3
+	} catch { Nota "calibrazione non riuscita: $($_.Exception.Message)" }
+}
 # Se l'installatore riscrive questo file, l'agente si riavvia da solo con la versione nuova.
 $ME = $MyInvocation.MyCommand.Path; $T0 = (Get-Item $ME).LastWriteTime
 $VBS = Join-Path ([Environment]::GetFolderPath('Startup')) 'ssfa-stampa.vbs'
@@ -418,6 +459,7 @@ while ($true) {
 				try {
 					[IO.File]::WriteAllBytes($tmp, [byte[]](Http "$CODA/$($c[3])" $null).responseBody)
 					Nota "stampo $job su $($c[2])"
+						Calibra $c[2]
 					$p = Start-Process -FilePath $SUM -ArgumentList "-print-to `"$($c[2])`" -print-settings fit -silent `"$tmp`"" -PassThru -WindowStyle Hidden
 					$null = $p.Handle  # senza questo su PowerShell 2 il codice di uscita resta vuoto
 					if (-not $p.WaitForExit(90000)) {
@@ -547,6 +589,7 @@ jQuery(function ($) {
 			'on'   => 'diretto' === $o['modo'],
 			'n'    => wp_create_nonce( 'ssfa_stampa' ),
 			'pend' => $pend,
+			'a4'   => self::amz_a4(),
 		);
 		?>
 <style>#ssfa-st-toast{position:fixed;right:18px;bottom:18px;z-index:99999;background:#1d2327;color:#fff;padding:10px 14px;border-radius:8px;font-size:14px;max-width:420px;box-shadow:0 4px 14px rgba(0,0,0,.25)}#ssfa-st-toast a{color:#72aee6}</style>
@@ -577,11 +620,22 @@ jQuery(function ($) {
 		var d = $.Deferred();
 		if (!S.on) { window.open(url, '_blank'); return d.resolve(false).promise(); }
 		S.extra = '';
+		// Conferme d'ordine: la scheda per la distinta Amazon si apre subito al clic (dopo, il browser la bloccherebbe)
+		// e si chiude da sola se tra gli ordini scelti non ce ne sono di Amazon.
+		var w = tipo === 'conf' && !S.a4 ? window.open('', '_blank') : null;
+		if (w) { try { w.document.write('<p style="font:16px Arial,sans-serif;margin:24px">📦 Apro la distinta Amazon di Seller Central…</p>'); } catch (x) {} }
+		var chiudi = function () { if (w) { try { w.close(); } catch (x) {} w = null; } };
 		toast('🖨️ Preparo la stampa…');
 		fetch(url + '&diretta=1', { credentials: 'same-origin' }).then(function (r) {
-			// Distinte Amazon di Seller Central: non si possono stampare dal sito, restano come link.
+			// Distinte Amazon di Seller Central: non si possono stampare dal sito, si aprono nella scheda preparata al clic.
 			var ap = (r.headers.get('X-Ssfa-Apri') || '').split(' ').filter(Boolean);
-			S.extra = $.map(ap, function (u, i) { return '<br>📦 <a href="' + $('<i>').text(u).html() + '" target="_blank">Ordini Amazon: apri la distinta di Seller Central' + (ap.length > 1 ? ' ' + (i + 1) : '') + '</a>'; }).join('');
+			// Si aprono da sole; resta il link solo per quelle che il browser non ha lasciato aprire.
+			S.extra = $.map(ap, function (u, i) {
+				if (i === 0 && w) { w.location.href = u; w = null; return ''; }
+				if (i > 0 && window.open(u, '_blank')) { return ''; }
+				return '<br>📦 <a href="' + $('<i>').text(u).html() + '" target="_blank">Ordini Amazon: apri la distinta di Seller Central' + (ap.length > 1 ? ' ' + (i + 1) : '') + '</a>';
+			}).join('');
+			chiudi();
 			if (r.ok && ap.length && !/pdf/i.test(r.headers.get('Content-Type') || '')) { throw 'solo-amazon'; }
 			if (!r.ok || !/pdf/i.test(r.headers.get('Content-Type') || '')) { throw ''; }
 			return r.blob();
@@ -593,7 +647,8 @@ jQuery(function ($) {
 			if (!r || !r.success) { throw (r && r.data) || 'errore'; }
 			S.segui(r.data); d.resolve(true);
 		}).catch(function (e) {
-			if (e === 'solo-amazon') { toast('Nessun ordine del sito da stampare.'); d.resolve(false); return; }
+			chiudi();
+			if (e === 'solo-amazon') { toast(S.extra ? 'Nessun ordine del sito da stampare.' : '📦 Distinta Amazon aperta in Seller Central.', 6000); d.resolve(false); return; }
 			toast('⚠️ Stampa diretta non riuscita' + (e ? ': ' + $('<i>').text(String(e)).html() : '') + '. <a href="' + url + '" target="_blank">📄 Apri il PDF</a>');
 			d.resolve(false);
 		});
