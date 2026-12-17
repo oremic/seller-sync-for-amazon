@@ -757,9 +757,14 @@ class SSFA_Gls {
 		$rif   = (string) ( $s['riferimento'] ?? $s['id'] );
 		list( $via, $extra ) = self::dividi( $d['indirizzo'] ?? '' );
 		// Bda (n° documento, max 11) unico: id spedireonline, con suffisso se si rifà dopo una cancellazione.
-		$n = (int) get_option( 'ssfa_gls_bda_' . (int) $s['id'], 0 );
-		update_option( 'ssfa_gls_bda_' . (int) $s['id'], $n + 1, false );
-		$bda = substr( (string) (int) $s['id'] . ( $n ? 'R' . $n : '' ), 0, 11 );
+		// Etichetta manuale (id 0): Bda "M" + contatore, così non si confonde con le spedizioni di spedireonline.
+		if ( (int) $s['id'] ) {
+			$n = (int) get_option( 'ssfa_gls_bda_' . (int) $s['id'], 0 );
+			update_option( 'ssfa_gls_bda_' . (int) $s['id'], $n + 1, false );
+			$bda = substr( (string) (int) $s['id'] . ( $n ? 'R' . $n : '' ), 0, 11 );
+		} else {
+			$bda = 'M' . ( (int) get_option( self::CONT, 1000 ) + 1 );
+		}
 		// Note sotto l'indirizzo (le legge l'autista, max 40): telefono, aggiunte all'indirizzo (scala, piano…), ordine se ci sta.
 		$nota = trim( ( '' !== $tel ? 'tel:' . $tel : '' ) . ' ' . $extra );
 		$nota = mb_substr( $nota, 0, 40 );
@@ -1118,6 +1123,9 @@ class SSFA_Gls {
 		if ( 'genera' === $op ) {
 			self::genera();
 		}
+		if ( 'manuale' === $op ) {
+			self::manuale();
+		}
 		if ( 'prova' === $op ) {
 			// Solo verifica sullo stradario GLS: non crea nulla.
 			$d = array();
@@ -1376,6 +1384,246 @@ class SSFA_Gls {
 		}
 		$msg = sprintf( '%d etichette GLS create.', count( $ok ) ) . ( $err ? ' Non create: ' . implode( ' · ', $err ) . '.' : '' ) . ( $ok ? ' Ricordati di chiudere la giornata prima del ritiro.' : '' );
 		$ok ? wp_send_json_success( $msg ) : wp_send_json_error( $msg );
+	}
+
+	/** Etichetta GLS con i dati scritti a mano (scheda GLS, passo 1): non serve una spedizione di spedireonline. */
+	private static function manuale() {
+		$in = (array) wp_unslash( $_POST['m'] ?? array() ); // phpcs:ignore
+		$m  = array();
+		foreach ( array( 'nome', 'referente', 'indirizzo', 'cap', 'localita', 'provincia', 'tel', 'email', 'rif', 'contenuto', 'colli', 'peso', 'cod' ) as $c ) {
+			$m[ $c ] = sanitize_text_field( (string) ( $in[ $c ] ?? '' ) );
+		}
+		$m['cap']       = preg_replace( '/\D/', '', $m['cap'] );
+		$m['provincia'] = strtoupper( $m['provincia'] );
+		$colli          = max( 1, min( 20, (int) $m['colli'] ) );
+		$peso           = (float) str_replace( ',', '.', $m['peso'] );
+		$cod            = max( 0, (float) str_replace( ',', '.', $m['cod'] ) );
+		$manca          = array();
+		foreach ( array( 'nome' => 'nome', 'indirizzo' => 'indirizzo', 'localita' => 'località' ) as $c => $n ) {
+			if ( '' === $m[ $c ] ) {
+				$manca[] = $n;
+			}
+		}
+		if ( 5 !== strlen( $m['cap'] ) ) {
+			$manca[] = 'CAP (5 cifre)';
+		}
+		if ( ! SSFA_Etichette::provincia_ok( $m['provincia'] ) ) {
+			$manca[] = 'provincia (sigla di 2 lettere)';
+		}
+		if ( $peso <= 0 || $peso > 100 * $colli ) {
+			$manca[] = 'peso in kg';
+		}
+		if ( '' !== $m['email'] && ! is_email( $m['email'] ) ) {
+			$manca[] = 'email valida (o lasciala vuota)';
+		}
+		if ( $manca ) {
+			wp_send_json_error( 'Controlla: ' . implode( ', ', $manca ) . '.' );
+		}
+		$d  = array(
+			'ragioneSociale' => $m['nome'],
+			'referente'      => '' !== $m['referente'] ? $m['referente'] : $m['nome'],
+			'indirizzo'      => $m['indirizzo'],
+			'cap'            => $m['cap'],
+			'localita'       => $m['localita'],
+			'provincia'      => $m['provincia'],
+			'cellulare'      => $m['tel'],
+			'email'          => $m['email'],
+		);
+		$sc = self::sconsigliata( $d );
+		if ( '' !== $sc ) {
+			wp_send_json_error( 'Destinazione non adatta a GLS (' . $sc . '): spediscila con SDA.' );
+		}
+		// Prima la prova sullo stradario (gratis): se GLS non riconosce l'indirizzo non si crea nulla.
+		$v = self::verifica( $d );
+		if ( 'ok' !== $v['esito'] ) {
+			wp_send_json_error(
+				array(
+					'msg'  => ( 'comune' === $v['esito'] ? 'Località non trovata da GLS' : 'Via non trovata da GLS' ) . ( $v['sugg'] ? ': scegli una delle proposte e riprova.' : '.' ),
+					'sugg' => $v['sugg'],
+					'tipo' => $v['esito'],
+				)
+			);
+		}
+		$s = array(
+			'id'           => 0,
+			'riferimento'  => '' !== $m['rif'] ? $m['rif'] : 'Manuale ' . current_time( 'd/m H:i' ),
+			'colli'        => $colli,
+			'peso'         => $peso,
+			'contrassegno' => $cod,
+			'contenuto'    => $m['contenuto'],
+			'destinatario' => $d,
+		);
+		// Spedizione di un ordine (✏️ dalla tabella Crea) con i dati modificati: resta legata all'ordine.
+		$so = (int) ( $in['so'] ?? 0 );
+		if ( $so ) {
+			$att  = SSFA_Etichette::in_attesa();
+			$orig = null;
+			foreach ( is_wp_error( $att ) ? array() : $att as $x ) {
+				if ( (int) $x['id'] === $so ) {
+					$orig = $x;
+				}
+			}
+			if ( ! $orig ) {
+				wp_send_json_error( 'Spedizione non più tra quelle da creare: ricarica la pagina.' );
+			}
+			if ( isset( self::da_so()[ $so ] ) || '' !== SSFA_Etichette::gia_spedito( $orig, SSFA_Etichette::stato_amazon( array( $orig ) ) ) ) {
+				wp_send_json_error( 'Questa spedizione è già stata fatta.' );
+			}
+			$od                = (array) ( $orig['destinatario'] ?? array() );
+			$s['id']           = $so;
+			$s['riferimento']  = (string) ( $orig['riferimento'] ?? $so );
+			$s['sito']         = (int) ( $orig['sito'] ?? 0 );
+			$s['prodotto']     = '' !== $m['contenuto'] ? $m['contenuto'] : (string) ( $orig['prodotto'] ?? $orig['contenuto'] ?? '' );
+			$s['ind_ordine']   = trim( ( $od['indirizzo'] ?? '' ) . ', ' . ( $od['cap'] ?? '' ) . ' ' . ( $od['localita'] ?? '' ) . ( ! empty( $od['provincia'] ) ? ' (' . $od['provincia'] . ')' : '' ), ' ,' );
+		}
+		$r = self::crea( $s, $peso / $colli );
+		if ( is_wp_error( $r ) ) {
+			wp_send_json_error( 'Etichetta non creata: ' . $r->get_error_message() );
+		}
+		if ( $so ) {
+			$fix = (array) get_option( self::FIX, array() );
+			unset( $fix[ $so ] );
+			update_option( self::FIX, $fix, false );
+			self::togli_corretti( array( $so ) );
+		}
+		$tutte = (array) get_option( self::OPZ, array() );
+		if ( isset( $tutte[ $r[0] ] ) ) {
+			$tutte[ $r[0] ]['man'] = $so ? 2 : 1; // 1 = scritta a mano, 2 = ordine con dati modificati
+			if ( ! empty( $_POST['stampa'] ) ) {
+				$tutte[ $r[0] ]['stampata'] = current_time( 'Y-m-d H:i:s' ); // "Crea e stampa": dritta al passo 3
+			}
+			update_option( self::OPZ, $tutte, false );
+		}
+		wp_send_json_success(
+			array(
+				'msg' => 'Etichetta GLS ' . $r[0] . ' creata per ' . $m['nome'] . ( $so ? ' (ordine ' . $s['riferimento'] . ')' : '' ) . ( $r[1] ? ' (' . $r[1] . ')' : '' ) . '.',
+				'trk' => array( $r[0] ),
+			)
+		);
+	}
+
+	/** Modulo "Etichetta manuale" (scheda GLS, passo 1): spedizione con i dati scritti a mano. */
+	public static function manuale_form( $att = array(), $amz = array() ) {
+		if ( ! self::attivo() ) {
+			return;
+		}
+		// Dati delle spedizioni da creare: la ✏️ di una riga apre il modulo già compilato.
+		$pre = array();
+		$gia = self::da_so();
+		foreach ( (array) $att as $x ) {
+			if ( ! empty( $x['solo_amz'] ) || isset( $gia[ (int) $x['id'] ] ) || '' !== SSFA_Etichette::gia_spedito( $x, $amz ) ) {
+				continue; // già fatte: niente da modificare
+			}
+			$d  = array_merge( (array) ( $x['destinatario'] ?? array() ), array_intersect_key( self::corretto( $x['id'] ), array_flip( array( 'indirizzo', 'localita', 'cap', 'provincia' ) ) ) );
+			$kg = (float) ( $x['peso'] ?? 0 );
+			if ( ! $kg && class_exists( 'SSFA_Pesi' ) ) {
+				$ps = SSFA_Pesi::di( $x, $amz );
+				$kg = $ps ? (float) $ps['reale'] : 0;
+			}
+			$pre[ (int) $x['id'] ] = array(
+				'nome'      => (string) ( $d['ragioneSociale'] ?? '' ),
+				'referente' => (string) ( $d['referente'] ?? '' ),
+				'indirizzo' => (string) ( $d['indirizzo'] ?? '' ),
+				'cap'       => (string) ( $d['cap'] ?? '' ),
+				'localita'  => (string) ( $d['localita'] ?? '' ),
+				'provincia' => (string) ( $d['provincia'] ?? '' ),
+				'tel'       => (string) ( $d['cellulare'] ?? $d['telefono'] ?? '' ),
+				'email'     => (string) ( $d['email'] ?? '' ),
+				'rif'       => (string) ( $x['riferimento'] ?? $x['id'] ),
+				'contenuto' => (string) ( $x['prodotto'] ?? $x['contenuto'] ?? '' ),
+				'colli'     => max( 1, (int) ( $x['colli'] ?? 1 ) ),
+				'peso'      => $kg ? str_replace( '.', ',', (string) round( $kg, 1 ) ) : '',
+				'cod'       => (float) ( $x['contrassegno'] ?? 0 ) ? str_replace( '.', ',', (string) (float) $x['contrassegno'] ) : '',
+			);
+		}
+		$non  = wp_create_nonce( 'ssfa_etichette' );
+		$mm   = (string) ( get_user_meta( get_current_user_id(), 'ssfa_etichetta_mm', true ) ?: '100x150' );
+		$file = admin_url( 'admin-post.php?action=ssfa_gls_file&_wpnonce=' . $non );
+		$base = admin_url( 'admin.php?page=ssfa-etichette&vista=gls' );
+		$in   = function ( $k, $ph, $w, $extra = '' ) {
+			return '<input type="text" data-k="' . esc_attr( $k ) . '" placeholder="' . esc_attr( $ph ) . '" style="width:' . esc_attr( $w ) . '"' . $extra . '>';
+		};
+		echo '<details id="ssfa-gls-man" style="margin:14px;padding:10px 14px;background:#fff;border:1px solid #c3c4c7;border-left:4px solid #ffd100"><summary style="cursor:pointer;font-weight:600;font-size:14px"><span class="ssfa-man-tit">✍️ Etichetta manuale</span> <span class="ssfa-sotto ssfa-man-sot" style="font-weight:400">— spedizione con i dati scritti a mano (per un ordine in elenco usa la ✏️ sulla sua riga)</span></summary>';
+		echo '<div style="display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:760px">';
+		echo '<div>' . $in( 'nome', 'Nome e cognome / ragione sociale *', '48%' ) . ' ' . $in( 'referente', 'Persona di riferimento (facoltativo)', '48%' ) . '</div>'; // phpcs:ignore
+		echo '<div>' . $in( 'indirizzo', 'Via e civico * (scala, piano… dopo una virgola)', '97%', ' list="ssfa-man-sugg"' ) . '<datalist id="ssfa-man-sugg"></datalist></div>'; // phpcs:ignore
+		echo '<div>' . $in( 'cap', 'CAP *', '14%', ' maxlength="5" inputmode="numeric"' ) . ' ' . $in( 'localita', 'Località *', '60%', ' list="ssfa-man-loc"' ) . '<datalist id="ssfa-man-loc"></datalist> ' . $in( 'provincia', 'PR *', '10%', ' maxlength="2" style="text-transform:uppercase"' ) . '</div>'; // phpcs:ignore
+		echo '<div>' . $in( 'tel', 'Cellulare (per l\'autista)', '30%', ' inputmode="tel"' ) . ' ' . $in( 'email', 'Email (avvisi GLS, facoltativa)', '40%' ) . '</div>'; // phpcs:ignore
+		echo '<div>' . $in( 'rif', 'Riferimento / n° ordine (facoltativo)', '30%' ) . ' ' . $in( 'contenuto', 'Contenuto (facoltativo)', '40%' ) . '</div>'; // phpcs:ignore
+		echo '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><label>Colli <input type="number" data-k="colli" value="1" min="1" max="20" style="width:60px"></label><label>Peso totale kg * <input type="text" data-k="peso" inputmode="decimal" style="width:70px"></label><label>Contrassegno € <input type="text" data-k="cod" inputmode="decimal" placeholder="0" style="width:80px"></label></div>';
+		echo '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px"><button type="button" class="button ssfa-man-prova">🔎 Prova indirizzo</button><button type="button" class="button ssfa-grande gls ssfa-man-crea" style="min-width:0">🟡 Crea etichetta</button><button type="button" class="button ssfa-grande gls ssfa-man-crea" data-stampa="1" style="min-width:0">⚡ Crea e stampa</button><button type="button" class="button ssfa-man-nuova" style="display:none">✖ Annulla modifica</button><span class="ssfa-man-es" style="font-weight:600"></span></div>';
+		echo '<p class="ssfa-sotto" style="margin:4px 0 0">* obbligatori. Prima di creare l\'indirizzo viene provato sullo stradario GLS: se non lo trova non si crea nulla e compaiono le proposte. Se nel riferimento scrivi un <strong>numero d\'ordine Amazon</strong>, alla trasmissione l\'ordine viene confermato con il tracking. L\'etichetta poi segue i soliti passi 2 – Stampa e 3 – Trasmetti.</p></div></details>';
+		?>
+<script>
+jQuery(function ($) {
+	var $f = $('#ssfa-gls-man'), $es = $f.find('.ssfa-man-es'), nonce = <?php echo wp_json_encode( $non ); ?>;
+	var file = <?php echo wp_json_encode( $file ); ?>, mm = <?php echo wp_json_encode( preg_replace( '/[^0-9x]/', '', $mm ) ); ?>, base = <?php echo wp_json_encode( $base ); ?>;
+	var pre = <?php echo wp_json_encode( (object) $pre ); ?>, so = 0;
+	function dati() { var m = { so: so }; $f.find('[data-k]').each(function () { m[$(this).data('k')] = $.trim($(this).val()); }); return m; }
+	// ✏️ sulla riga di un ordine: modulo compilato con i suoi dati, l'etichetta resta legata all'ordine.
+	function apri(id) {
+		var p = pre[id];
+		if (!p) { return; }
+		so = id;
+		$f.find('[data-k]').each(function () { var k = $(this).data('k'); $(this).val(p[k] !== undefined ? p[k] : ''); });
+		$f.find('[data-k=rif]').prop('readonly', true);
+		$f.find('.ssfa-man-tit').text('✏️ Modifica spedizione ordine ' + p.rif);
+		$f.find('.ssfa-man-sot').text('— cambia i dati che servono e crea l\'etichetta: resta legata all\'ordine (conferma Amazon / ordine del sito alla trasmissione)');
+		$f.find('.ssfa-man-nuova').show();
+		$es.text('');
+		$f.prop('open', true)[0].scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+	$(document).on('click', '.ssfa-et-modifica', function (e) { e.preventDefault(); apri($(this).data('id')); });
+	$f.find('.ssfa-man-nuova').on('click', function () {
+		so = 0;
+		$f.find('[data-k]').val('').prop('readonly', false);
+		$f.find('[data-k=colli]').val(1);
+		$f.find('.ssfa-man-tit').text('✍️ Etichetta manuale');
+		$f.find('.ssfa-man-sot').text('— spedizione con i dati scritti a mano (per un ordine in elenco usa la ✏️ sulla sua riga)');
+		$(this).hide();
+		$es.text('');
+	});
+	function proposte(x) {
+		var $dl = $('#' + (x.tipo === 'comune' ? 'ssfa-man-loc' : 'ssfa-man-sugg')).empty();
+		$.each(x.sugg || [], function (i, g) { $dl.append($('<option>').attr('value', x.tipo === 'comune' ? g.replace(/\s*\(.*$/, '') : g)); });
+		return x.sugg && x.sugg.length ? ' Proposte GLS: ' + x.sugg.slice(0, 5).join(' · ') : '';
+	}
+	$f.find('.ssfa-man-prova').on('click', function () {
+		var m = dati(), $b = $(this).prop('disabled', true);
+		$es.text('🔎 Controllo su GLS…');
+		$.post(ajaxurl, { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'prova', id: 0, dest: { indirizzo: m.indirizzo, localita: m.localita, cap: m.cap, provincia: m.provincia } }, function (x) {
+			$b.prop('disabled', false);
+			var d = (x && x.data) || {};
+			$es.text((x && x.success ? '✅ ' : '❌ ') + (d.msg || 'errore') + (x && x.success ? '' : proposte({ tipo: d.esito, sugg: d.sugg })));
+		}).fail(function () { $b.prop('disabled', false); $es.text('❌ errore di rete'); });
+	});
+	$f.find('.ssfa-man-crea').on('click', function () {
+		var m = dati(), subito = !!$(this).data('stampa'), $b = $f.find('button');
+		if (!m.nome || !m.indirizzo || !m.cap || !m.localita || !m.provincia || !m.peso) { $es.text('❌ Compila i campi con *.'); return; }
+		if (!confirm('Creare l\'etichetta GLS per ' + m.nome + ' – ' + m.localita + ' (' + m.provincia.toUpperCase() + '), ' + (m.colli || 1) + ' colli, ' + m.peso + ' kg' + (parseFloat(String(m.cod).replace(',', '.')) > 0 ? ', contrassegno ' + m.cod + ' €' : '') + '?')) { return; }
+		var dir = window.ssfaDir && ssfaDir.on, w = subito && !dir ? window.open('', 'ssfa-gls-pdf') : null;
+		if (w) { w.document.write('<p style="font-family:Arial;padding:20px">Creo l\'etichetta GLS e preparo il PDF…</p>'); }
+		$b.prop('disabled', true);
+		$es.text('⏳ Creo l\'etichetta GLS…');
+		$.ajax({ url: ajaxurl, method: 'POST', timeout: 180000, data: { action: 'ssfa_gls_ws', _ajax_nonce: nonce, op: 'manuale', stampa: subito ? 1 : 0, m: m } }).done(function (r) {
+			if (!r || !r.success) {
+				if (w) { w.close(); }
+				var d = r && r.data;
+				$es.text('❌ ' + (d && d.msg ? d.msg + proposte(d) : (d || 'errore')));
+				$b.prop('disabled', false);
+				return;
+			}
+			$es.text('✅ ' + r.data.msg);
+			if (!subito) { setTimeout(function () { location.href = base + '&passo=2'; }, 1500); return; }
+			var u = file + '&formato=unico&mm=' + mm + '&trk=' + r.data.trk.join(',');
+			if (dir) { ssfaStampa(u, 'et').always(function () { setTimeout(function () { location.href = base + '&passo=3'; }, 1500); }); return; }
+			if (w) { w.location = u; } else { window.open(u, '_blank'); }
+			setTimeout(function () { location.href = base + '&passo=3'; }, 1500);
+		}).fail(function () { if (w) { w.close(); } $b.prop('disabled', false); $es.text('❌ errore di rete: ricarica la pagina e guarda nel passo 2 se è stata creata'); });
+	});
+});
+</script>
+		<?php
 	}
 
 	/** Svincolo di una giacenza GLS (ReleaseShipmentStock). */
@@ -1993,7 +2241,6 @@ jQuery(function ($) {
 	$('.ssfa-gls-prova').on('click', function () {
 		provaRiga($(this).closest('tr')).then(function (dest) { if (dest) { setTimeout(function () { location.reload(); }, 1800); } });
 	});
-	$(document).on('click', '.ssfa-et-modifica', function () { chiama({ op: 'sistema', id: $(this).data('id') }, $(this)); });
 	$('.ssfa-gls-sda').on('click', function () { chiama({ op: 'sda', id: $(this).data('id') }, $(this)); });
 	$(document).on('click', '.ssfa-unisci', function () {
 		var $b = $(this), ids = String($b.data('ids') || '').split(',').filter(Boolean), trk = String($b.data('trk') || '').split(',').filter(Boolean), so = String($b.data('so') || '').split(',').filter(Boolean);
