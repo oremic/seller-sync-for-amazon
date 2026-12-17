@@ -436,6 +436,13 @@ class SSFA_Spedizioni {
 	/** Stato semplice dall'ultimo evento del corriere. */
 	public static function stato_da( $testo ) {
 		$t = mb_strtolower( $testo );
+		if ( preg_match( '/^spedizione (cancellata|annullata)/u', $t ) ) {
+			return 'annullata';
+		}
+		// Torna indietro: restituita al mittente, o non più disponibile al GLS Point (non ritirata).
+		if ( preg_match( "/restitu\\w*[^.]*mittente|res[oa] (al )?mittente|(ritorn|rientr|consegnat)\\w*[^.]*al mittente|non [eè]'? pi[uù]'? disponibile/u", $t ) ) {
+			return 'reso al mittente';
+		}
 		if ( preg_match( '/^consegnat|stata consegnata|è stato consegnato/u', $t ) && ! preg_match( '/non .*consegn|mancata/u', $t ) ) {
 			return 'consegnato';
 		}
@@ -756,6 +763,7 @@ class SSFA_Spedizioni {
 			}
 			return $d;
 		}
+		self::aggiorna_archivio( $d );
 		$d['fine']      = current_time( 'mysql' );
 		$d['messaggio'] = 'Controllo completato.';
 		$email          = $d['email'];
@@ -765,6 +773,32 @@ class SSFA_Spedizioni {
 			self::invia_email();
 		}
 		return $d;
+	}
+
+	/**
+	 * Pacchi usciti dalla lista in corso ma non ancora arrivati (ultimi 40 giorni): ogni giorno rilegge il corriere
+	 * e aggiorna lo stato nell'archivio, così la ricerca non mostra «in viaggio» un pacco consegnato o tornato indietro.
+	 */
+	private static function aggiorna_archivio( $d ) {
+		$live = array();
+		foreach ( $d['pacchi'] as $p ) {
+			$live[ strtoupper( (string) $p['tracking'] ) ] = 1;
+		}
+		$prima = gmdate( 'Y-m-d H:i:s', current_time( 'timestamp' ) - 20 * HOUR_IN_SECONDS );
+		$fatti = 0;
+		foreach ( self::archivio_pacchi( 40 ) as $p ) {
+			if ( $fatti >= 15 || isset( $live[ strtoupper( $p['tracking'] ) ] ) || in_array( $p['stato'], array( 'consegnato', 'reso al mittente', 'annullata' ), true ) || ( $p['letto'] ?? '' ) > $prima || ! self::supportato( $p ) ) {
+				continue;
+			}
+			$g = self::eventi( $p );
+			++$fatti;
+			if ( is_wp_error( $g ) || empty( $g['ev'] ) ) {
+				continue;
+			}
+			$p['stato'] = self::stato_da( $g['ev'][0][2] );
+			self::archivia( $p, $g );
+			usleep( 700000 );
+		}
 	}
 
 	/* ---------- Riepilogo ---------- */
@@ -785,7 +819,7 @@ class SSFA_Spedizioni {
 				$g['viaggio'][ $k ] = $p; // giacenza già svincolata: si aspetta la riconsegna
 			} elseif ( 'non trovato' === $stato && ( $p['spedito'] ?? '' ) >= $fresco ) {
 				$g['viaggio'][ $k ] = $p; // appena spedito: GLS non lo mostra ancora
-			} elseif ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point' ), true ) ) {
+			} elseif ( in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'da ritirare al point', 'reso al mittente' ), true ) ) {
 				$g['problemi'][ $k ] = $p;
 			} elseif ( 'consegnato' !== $stato ) {
 				if ( $p['entro'] && $p['entro'] < $oggi ) {
@@ -1169,6 +1203,7 @@ class SSFA_Spedizioni {
 					'evento'     => (string) ( $ev[2] ?? '' ),
 					'citta'      => (string) ( $ev[1] ?? '' ),
 					'prova'      => (array) ( $a['prova'] ?? array() ),
+					'letto'      => (string) ( $a['letto'] ?? '' ),
 					'archivio'   => 1,
 				);
 			}
@@ -1409,7 +1444,7 @@ class SSFA_Spedizioni {
 		foreach ( array_slice( (array) ( $ev['ev'] ?? array() ), 0, 20 ) as $i => $e ) {
 			$e     = array_map( fn( $x ) => html_entity_decode( (string) $x, ENT_QUOTES, 'UTF-8' ), $e );
 			$stato = self::stato_da( $e[2] . ' ' . ( $e[3] ?? '' ) );
-			$cerch = in_array( $stato, array( 'giacenza', 'problema', 'non trovato' ), true ) ? '#c62828' : ( 'consegnato' === $stato ? '#2e7d32' : $col );
+			$cerch = in_array( $stato, array( 'giacenza', 'problema', 'non trovato', 'reso al mittente' ), true ) ? '#c62828' : ( 'consegnato' === $stato ? '#2e7d32' : $col );
 			$h    .= '<div style="display:flex;gap:10px;padding:5px 0;' . ( $i ? 'opacity:.85' : '' ) . '"><span style="flex:0 0 12px;height:12px;border-radius:50%;background:' . $cerch . ';margin-top:4px"></span><div style="flex:1"><div style="display:flex;justify-content:space-between;gap:8px"><strong style="font-size:12px">' . esc_html( $e[2] ) . '</strong><small style="white-space:nowrap">' . esc_html( $e[0] ) . '</small></div><small>' . esc_html( trim( ( $e[3] ?? '' ) . ' ' . $e[1] ) ) . '</small></div></div>';
 		}
 		$h .= '</div></div>';
@@ -1597,7 +1632,7 @@ jQuery(function ($) {
 		if ( 'non trovato' === $st && ( $p['spedito'] ?? '' ) >= gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) ) - 3 * DAY_IN_SECONDS ) ) {
 			return '<span class="ssfa-pill giallo" title="Il corriere lo mostra dopo il primo passaggio in sede">⏳ Non ancora in rete</span>';
 		}
-		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato' ), true ) ? 'rosso' : ( 'non spedito' === $st ? 'giallo' : 'blu' ) );
+		$col = 'consegnato' === $st ? 'verde' : ( in_array( $st, array( 'giacenza', 'problema', 'da ritirare al point', 'non trovato', 'reso al mittente' ), true ) ? 'rosso' : ( in_array( $st, array( 'non spedito', 'annullata' ), true ) ? 'giallo' : 'blu' ) );
 		return '<span class="ssfa-pill ' . $col . '">' . esc_html( ucfirst( $st ) ) . '</span>';
 	}
 
@@ -1636,6 +1671,10 @@ jQuery(function ($) {
 				$righe[] = 'Il pacco ' . $p['tracking'] . ' è disponibile per il ritiro presso il GLS Point:';
 				$righe[] = ! empty( $p['point'] ) ? $p['point'] : '(indirizzo nel messaggio GLS ricevuto via email/SMS)';
 				$righe[] = 'Per ritirarlo serve il codice ricevuto da GLS via email o SMS e un documento. Se non viene ritirato entro pochi giorni torna indietro.';
+				break;
+			case 'reso al mittente':
+				$righe[] = 'Il corriere non è riuscito a consegnare il pacco ' . $p['tracking'] . ' e ce lo sta riportando indietro.';
+				$righe[] = 'Ci risponda per dirci se preferisce una nuova spedizione (ci confermi indirizzo e un numero di telefono) oppure il rimborso.';
 				break;
 			case 'problema':
 			case 'giacenza':
