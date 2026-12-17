@@ -2402,8 +2402,11 @@ class SSFA_Etichette {
 				'<tr%s data-nogls="%s" data-altro="%s"><th class="check-column"><input type="checkbox" value="%d"%s></th><td style="white-space:nowrap"><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td style="white-space:nowrap"><small>%s</small><br>%s</td><td>%s</td></tr>',
 				$solo ? ' style="background:#fcf9e8"' : ( $err || ! $pok || isset( $fixgls[ $id ] ) ? ' style="background:#fcf0f1"' : ( '' !== $isola ? ' style="background:#eef6fc"' : ( $dis_qui ? ' style="background:#fff1e0" title="Località disagiata: supplemento del corriere"' : '' ) ) ),
 				'' !== $isola ? '1' : '',
-				// Conviene l'altro corriere: "seleziona tutti" la salta (si può sempre spuntare a mano).
-				count( $prezzi ) > 1 && isset( $prezzi[ $modo ] ) && $prezzi[ $modo ] > min( $prezzi ) + 0.009 ? '1' : '',
+				// Adatta all'altro corriere: "seleziona tutti" la salta (si può sempre spuntare a mano).
+				// GLS: salta quelle dove SDA costa meno. SDA: prende solo isole minori e quelle dove SDA costa meno di GLS.
+				( 'sda' === $modo
+					? ! empty( $s['sito'] ) || ! empty( $s['annullata'] ) || ( $gls_on && '' === $isola && ! ( isset( $prezzi['sda'], $prezzi['gls'] ) && $prezzi['sda'] < $prezzi['gls'] - 0.009 ) )
+					: count( $prezzi ) > 1 && isset( $prezzi[ $modo ] ) && $prezzi[ $modo ] > min( $prezzi ) + 0.009 ) ? '1' : '',
 				$id,
 				$no || $solo ? ' disabled' : '',
 				self::link_ordine( (string) ( $s['riferimento'] ?? $id ), (int) ( $s['sito'] ?? 0 ) ) . ( empty( $s['sito'] ) ? '' : ' <a class="ssfa-pill verde" href="' . esc_url( admin_url( 'post.php?post=' . (int) $s['sito'] . '&action=edit' ) ) . '" title="Ordine del sito In lavorazione: etichetta GLS diretta, alla trasmissione diventa Completato con il tracking">sito</a>' ) . ( empty( $s['annullata'] ) ? '' : ' <span class="ssfa-pill giallo" title="Etichetta GLS annullata: rimessa qui con l\'indirizzo dell\'etichetta (solo GLS)">annullata</span>' ),
