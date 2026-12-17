@@ -1257,6 +1257,15 @@ class SSFA_Spedizioni {
 			'problemi'   => array( 'Giacenze e problemi', '#c62828', $g['problemi'] ),
 			'consegnati' => array( 'Consegnati', '#2e7d32', $g['consegnati'] ),
 		);
+		// Resi al mittente (ultimi 60 giorni): quelli in corso e quelli già usciti dalla lista (archivio).
+		$resi = array_filter( $tutti, fn( $p ) => 'reso al mittente' === ( $p['stato'] ?? '' ) );
+		$in   = array_flip( array_map( fn( $p ) => strtoupper( (string) $p['tracking'] ), $resi ) );
+		foreach ( self::archivio_pacchi( 60 ) as $kz => $pz ) {
+			if ( 'reso al mittente' === $pz['stato'] && ! isset( $in[ strtoupper( $pz['tracking'] ) ] ) ) {
+				$resi[ $kz ] = $pz;
+			}
+		}
+		$filtri['resi'] = array( 'Resi al mittente', '#8e24aa', $resi );
 		if ( ! isset( $filtri[ $f ] ) ) {
 			$f = $g['problemi'] ? 'attenzione' : ( $g['ritardo'] ? 'ritardo' : 'viaggio' );
 		}
@@ -1309,7 +1318,7 @@ class SSFA_Spedizioni {
 		echo '<h4 style="margin:10px 12px 6px">Corriere</h4>';
 		array_map( $riga_f, array( 'gls', 'sda' ) );
 		echo '<h4 style="margin:10px 12px 6px">Stati</h4>';
-		array_map( $riga_f, array( 'spedire', 'viaggio', 'problemi', 'consegnati' ) );
+		array_map( $riga_f, array( 'spedire', 'viaggio', 'problemi', 'resi', 'consegnati' ) );
 		echo '</div></div>';
 
 		// Elenco.
